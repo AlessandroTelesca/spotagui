@@ -10,11 +10,13 @@ mod lyrics;
 mod omni;
 pub mod strip;
 mod table;
+mod visualizer;
 
 #[cfg(test)]
 pub use collection::content_of;
 pub use collection::Content;
 pub use lyrics::Env as LyricsEnv;
+pub use visualizer::Env as VizEnv;
 
 use super::cache::Covers;
 use super::keys::Cmd;
@@ -40,6 +42,7 @@ pub struct State {
   pub strip: strip::State,
   pub library: library::State,
   lyrics: lyrics::State,
+  viz: visualizer::State,
   collection: collection::State,
   /// When Home and Library were last asked of the engine.
   refreshed: [Option<Instant>; 2],
@@ -134,6 +137,9 @@ impl State {
     if page == Page::Lyrics {
       self.lyrics.enter();
     }
+    if page == Page::Visualizer {
+      self.viz.enter();
+    }
     let own = match &page {
       Page::Playlist(target) => view
         .library
@@ -188,8 +194,8 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
   match page {
     Page::Home => view.stale.home,
     Page::Library => view.stale.library,
-    // The lyrics page has no saved copy to refresh.
-    Page::Lyrics => false,
+    // The lyrics and visualizer pages have no saved copy to refresh.
+    Page::Lyrics | Page::Visualizer => false,
     // A collection page is up to date once the engine's own content is on it.
     _ => !matches!(collection::content_of(page, view), Content::Live(_)),
   }
@@ -217,6 +223,7 @@ pub fn show(
   covers: &Covers,
   palette: &Palette,
   lyrics: &LyricsEnv,
+  viz: &VizEnv,
   at: Instant,
   between: &mut dyn FnMut(&mut Ui),
 ) -> Outcome {
@@ -287,6 +294,9 @@ pub fn show(
   ui.set_opacity(opacity);
   let mut picks = Vec::new();
   let current = state.nav.current().clone();
+  if current != Page::Visualizer {
+    viz.slot.unwatch();
+  }
   match &current {
     Page::Home => home::show(ui, view, covers, palette, &mut picks),
     Page::Library => library::show(
@@ -305,6 +315,16 @@ pub fn show(
       covers,
       palette,
       lyrics,
+      at,
+      &mut out.commands,
+    ),
+    Page::Visualizer => visualizer::show(
+      ui,
+      view,
+      &mut state.viz,
+      covers,
+      lyrics,
+      viz,
       at,
       &mut out.commands,
     ),
@@ -496,5 +516,6 @@ mod tests {
     view.stale.library = true;
     assert!(is_busy(&Page::Library, &view));
     assert!(!is_busy(&Page::Lyrics, &view));
+    assert!(!is_busy(&Page::Visualizer, &view));
   }
 }

@@ -10,6 +10,7 @@ use super::model::{
   Position, Question, RowButton, RowValue, SettingRow, SettingsView, Snapshot, Stale,
 };
 use super::publish::soloist_texts;
+use super::viz::Synthetic;
 use crate::core::action::{Action, SettingInput};
 use crate::core::plugin_api::TrackInfo;
 use std::sync::Arc;
@@ -22,6 +23,18 @@ pub(super) const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
 /// `unsynced` (plain text), `episode`, `nothing` (nothing plays), `playing` (the playhead runs),
 /// `at=MS` (the playhead starts there). Without the variable the demo track has synced lyrics.
 const LYRICS_ENV: &str = "SPOTAGUI_OFFLINE_LYRICS";
+
+/// What the visualizer hears offline, there being no capture: `beat` (the default, a slow beat
+/// like the mock's fake audio), `silence` or `loud`.
+const VIZ_ENV: &str = "SPOTAGUI_OFFLINE_VIZ";
+
+/// The synthetic level source of `--offline` ([`VIZ_ENV`]).
+pub fn viz_source() -> Synthetic {
+  std::env::var(VIZ_ENV)
+    .ok()
+    .and_then(|value| Synthetic::parse(&value))
+    .unwrap_or(Synthetic::Beat)
+}
 
 /// Seeds the lyrics page's state from the flags of [`LYRICS_ENV`].
 fn seed_lyrics(snapshot: &mut Snapshot, flags: &[&str], now: Instant) {

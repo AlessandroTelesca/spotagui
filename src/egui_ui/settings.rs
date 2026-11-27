@@ -23,6 +23,23 @@ pub enum Colouring {
   Off,
 }
 
+/// The visualizer page's look: the mock's `Bars` (cava style) and `Glow` (the ambient wallpaper).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VizStyle {
+  Bars,
+  Glow,
+}
+
+impl VizStyle {
+  pub fn other(self) -> VizStyle {
+    match self {
+      VizStyle::Bars => VizStyle::Glow,
+      VizStyle::Glow => VizStyle::Bars,
+    }
+  }
+}
+
 macro_rules! settings {
   ($($(#[$meta:meta])* $name:ident : $ty:ty = $default:expr),* $(,)?) => {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,6 +70,8 @@ settings! {
   /// The lyrics timing nudge of the lyrics page's sync menu: positive shows the lyrics later.
   /// The engine keeps a nudge of its own that this window never touches.
   lyrics_offset_ms: i64 = 0,
+  /// The visualizer page's style.
+  viz_style: VizStyle = VizStyle::Bars,
 }
 
 /// Reads `<dir>/settings.yml`. A missing file gives the defaults; a broken one is renamed to
@@ -231,6 +250,17 @@ mod tests {
     handle.update(|s| s.lyrics_offset_ms = -1500);
     handle.wait_saved();
     assert_eq!(load(dir.path()).lyrics_offset_ms, -1500);
+  }
+
+  #[test]
+  fn the_visualizer_style_defaults_to_bars_survives_a_round_trip_and_switches() {
+    assert_eq!(Settings::default().viz_style, VizStyle::Bars);
+    let dir = tempfile::tempdir().unwrap();
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), load(dir.path()));
+    handle.update(|s| s.viz_style = s.viz_style.other());
+    handle.wait_saved();
+    assert_eq!(load(dir.path()).viz_style, VizStyle::Glow);
+    assert_eq!(VizStyle::Glow.other(), VizStyle::Bars);
   }
 
   #[test]

@@ -19,6 +19,7 @@ pub enum Icon {
   Speaker,
   Mute,
   Lyrics,
+  Visualizer,
   Expand,
   AddToQueue,
   Close,
@@ -38,7 +39,7 @@ pub enum Icon {
   Clock,
 }
 
-const ALL: [Icon; 29] = [
+const ALL: [Icon; 30] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -51,6 +52,7 @@ const ALL: [Icon; 29] = [
   Icon::Speaker,
   Icon::Mute,
   Icon::Lyrics,
+  Icon::Visualizer,
   Icon::Expand,
   Icon::AddToQueue,
   Icon::Close,
@@ -133,6 +135,7 @@ impl Icon {
       ],
       Icon::Mute => vec![line("M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5")],
       Icon::Lyrics => vec![line("M5 7h14M5 12h14M5 17h8")],
+      Icon::Visualizer => vec![line("M6 18V10M10 18V5M14 18V8M18 18V12")],
       Icon::Expand => vec![line("M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")],
       Icon::AddToQueue => vec![line("M4 6h11M4 11h11M4 16h6M17 13v7M13.5 16.5h7")],
       Icon::Close => vec![line("M6 6l12 12M18 6L6 18")],

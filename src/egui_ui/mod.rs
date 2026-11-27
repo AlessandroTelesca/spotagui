@@ -27,6 +27,7 @@ mod soloist;
 mod style;
 mod theme;
 mod trace;
+pub mod viz;
 mod widgets;
 
 use cache::Covers;
@@ -293,6 +294,16 @@ impl Window {
           // The theme reads the setting each frame: one more frame shows it.
           ctx.request_repaint();
         }
+        Command::VizStyle(style) => {
+          self.settings.update(|settings| settings.viz_style = style);
+          ctx.request_repaint();
+        }
+        Command::ToggleVizStyle => {
+          self
+            .settings
+            .update(|settings| settings.viz_style = settings.viz_style.other());
+          ctx.request_repaint();
+        }
         Command::LyricsOffset(ms) => {
           self
             .settings
@@ -368,14 +379,20 @@ impl eframe::App for Window {
         .and_then(|item| item.image_url.as_deref()),
     };
     let theme = self.themer.frame(ui.ctx(), &self.covers, sources, now);
-    let lyrics_offset_ms = self.settings.get().lyrics_offset_ms;
+    let settings = self.settings.get();
+    let viz = pages::VizEnv {
+      slot: &self.link.shared.viz,
+      style: settings.viz_style,
+      synthetic: self.offline.then(offline::viz_source),
+    };
     let commands = shell::show(
       ui,
       &view,
       &mut self.shell,
       &self.covers,
       &theme,
-      lyrics_offset_ms,
+      settings.lyrics_offset_ms,
+      &viz,
       now,
     );
     self.dispatch(ui.ctx(), commands);
@@ -428,6 +445,49 @@ mod window_tests {
     assert_eq!(
       settings::load(dir.path()).colouring,
       settings::Colouring::Off
+    );
+  }
+}
+
+#[cfg(test)]
+mod viz_style_tests {
+  use super::*;
+
+  #[test]
+  fn the_style_commands_set_and_switch_the_saved_visualizer_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+    let ctx = egui::Context::default();
+    let pages = Arc::new(cache::Pages::open(
+      dir.path().join("pages"),
+      1 << 20,
+      Duration::from_millis(1),
+    ));
+    let (ui_link, _engine) = pair(
+      ctx.clone(),
+      crate::core::i18n::Language::En,
+      Arc::clone(&pages),
+      Arc::clone(&settings),
+    );
+    let window = Window::new(
+      ui_link,
+      Covers::off(),
+      Arc::clone(&settings),
+      false,
+      Instant::now(),
+      pages,
+    );
+    assert_eq!(settings.get().viz_style, settings::VizStyle::Bars);
+    window.dispatch(&ctx, vec![Command::ToggleVizStyle]);
+    assert_eq!(settings.get().viz_style, settings::VizStyle::Glow);
+    window.dispatch(&ctx, vec![Command::VizStyle(settings::VizStyle::Bars)]);
+    assert_eq!(settings.get().viz_style, settings::VizStyle::Bars);
+    window.dispatch(&ctx, vec![Command::ToggleVizStyle]);
+    settings.wait_saved();
+    assert_eq!(
+      settings::load(dir.path()).viz_style,
+      settings::VizStyle::Glow
     );
   }
 }

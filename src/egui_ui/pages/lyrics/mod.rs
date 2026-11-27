@@ -7,8 +7,9 @@
 //! Timing is the playhead the bar shows (interpolated between the engine's updates) minus
 //! spotagui's own offset; the engine's lyric nudge is never touched.
 
-mod backdrop;
-mod layout;
+pub mod backdrop;
+pub mod layout;
+pub mod stack;
 mod sync;
 pub mod timing;
 
@@ -317,7 +318,15 @@ pub fn show(
         .item
         .as_ref()
         .and_then(|item| item.image_url.as_deref());
-      state.backdrop.paint(ui, area, covers, cover, &track, time);
+      state.backdrop.paint(
+        ui,
+        area,
+        covers,
+        cover,
+        &track,
+        time,
+        backdrop::Look::LYRICS,
+      );
     }
     None => state.backdrop.clear(),
   }
@@ -540,7 +549,7 @@ fn lines(
       match sweep {
         Some(p) => {
           let own = ((p * total - before) / row.width.max(1.0)).clamp(0.0, 1.0);
-          sweep_colours(&mut shape, own, row.width, opacity);
+          sweep_colours(&mut shape, own, row.width, opacity, layout::FONT);
         }
         None => shape.opacity_factor = opacity,
       }
@@ -563,9 +572,15 @@ fn lines(
 
 /// The soft sweep over a row: left of the edge the text is full white, right of it 58%, with a
 /// feathered edge `.95em` either side (the mock's gradient on `.rw`). `row_progress` (0 to 1)
-/// is how far the sweep has got across this row.
-fn sweep_colours(shape: &mut TextShape, row_progress: f32, row_width: f32, opacity: f32) {
-  let feather = layout::FONT * layout::FEATHER;
+/// is how far the sweep has got across this row, which is set in `font` points.
+pub fn sweep_colours(
+  shape: &mut TextShape,
+  row_progress: f32,
+  row_width: f32,
+  opacity: f32,
+  font: f32,
+) {
+  let feather = font * layout::FEATHER;
   let edge = -feather + row_progress * (row_width + 2.0 * feather);
   let galley = Arc::make_mut(&mut shape.galley);
   for placed in &mut galley.rows {

@@ -162,6 +162,10 @@ pub struct Palette {
   pub knob: Color32,
   /// An error line.
   pub error: Color32,
+  /// The cover's first three colours as the visualizer's bars take them (the mock's `tint`).
+  pub bars: [Color32; 3],
+  /// The same colours as the glow takes them: darker (the mock's `gtint`).
+  pub glow: [Color32; 3],
 }
 
 impl Palette {
@@ -189,6 +193,8 @@ impl Palette {
     popup: Color32::from_rgb(0x0e, 0x0f, 0x12),
     knob: Color32::WHITE,
     error: Color32::from_rgb(0xff, 0x96, 0x87),
+    bars: [Color32::from_rgb(234, 234, 234); 3],
+    glow: [Color32::from_rgb(89, 89, 89); 3],
   };
 }
 
@@ -201,6 +207,8 @@ impl Palette {
   /// `from` moved `t` (0 to 1) of the way to `to`, every colour on its own.
   pub fn lerp(from: &Palette, to: &Palette, t: f32) -> Palette {
     let m = |f: fn(&Palette) -> Color32| mix(f(from), f(to), t);
+    let three =
+      |f: fn(&Palette) -> [Color32; 3]| std::array::from_fn(|i| mix(f(from)[i], f(to)[i], t));
     Palette {
       window_top: m(|p| p.window_top),
       window_bottom: m(|p| p.window_bottom),
@@ -223,6 +231,8 @@ impl Palette {
       popup: m(|p| p.popup),
       knob: m(|p| p.knob),
       error: m(|p| p.error),
+      bars: three(|p| p.bars),
+      glow: three(|p| p.glow),
     }
   }
 }

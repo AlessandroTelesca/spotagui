@@ -2,7 +2,7 @@
 //! ([`poll`]) and the cheat sheet both read it, so a key that works is a key that is listed.
 //! The mock's keys that have a target today are here, with its case rules: the letters `n` `p`
 //! `q` `h` `d` `b` take either case, `f` is Like (and, on the lyrics page, "resume following")
-//! while `F` always likes. The visualizer, mini mode and the party have no target yet.
+//! while `F` always likes. Mini mode and the party have no target yet.
 //!
 //! No key fires while a text field has the keyboard (the omnibox, a filter, the playlist name,
 //! the Soloist key); the field handles its own keys, Escape included. `Ctrl+K` is the one
@@ -28,6 +28,10 @@ pub enum Cmd {
   LikeOrFollow,
   /// Open the lyrics page.
   Lyrics,
+  /// Open the visualizer page.
+  Visualizer,
+  /// Switch the visualizer between Bars and Glow.
+  VizStyle,
   Shuffle,
   Repeat,
   ClearQueue,
@@ -213,6 +217,16 @@ pub const ENTRIES: &[Entry] = &[
     what: "Lyrics",
     chips: &["B"],
     binds: &[bind(Key::B, Cmd::Lyrics)],
+  },
+  Entry {
+    what: "Visualizer",
+    chips: &["v"],
+    binds: &[plain(Key::V, Cmd::Visualizer)],
+  },
+  Entry {
+    what: "Switch visualizer style",
+    chips: &["V"],
+    binds: &[shifted(Key::V, Cmd::VizStyle)],
   },
   Entry {
     what: "Help",
@@ -490,6 +504,19 @@ mod tests {
     assert_eq!(
       frame(&ctx, vec![press(Key::F, Modifiers::SHIFT)], |_| {}),
       vec![Cmd::Like]
+    );
+  }
+
+  #[test]
+  fn plain_v_opens_the_visualizer_and_a_capital_v_switches_its_style() {
+    let ctx = Context::default();
+    assert_eq!(
+      frame(&ctx, vec![press(Key::V, Modifiers::NONE)], |_| {}),
+      vec![Cmd::Visualizer]
+    );
+    assert_eq!(
+      frame(&ctx, vec![press(Key::V, Modifiers::SHIFT)], |_| {}),
+      vec![Cmd::VizStyle]
     );
   }
 

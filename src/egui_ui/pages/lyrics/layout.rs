@@ -5,7 +5,7 @@
 
 use crate::egui_ui::model::LyricLine;
 use crate::egui_ui::style;
-use eframe::egui::{Color32, Painter};
+use eframe::egui::{Color32, FontId, Painter};
 use std::sync::Arc;
 
 /// `.ly-line` font size, as 2.9em of the page's 14 px.
@@ -116,36 +116,68 @@ pub fn row_top(k: usize) -> f32 {
   FONT * (PAD + k as f32 * LINE_HEIGHT)
 }
 
+/// Text set at one font size, in white: the lines of the lyrics page and of the lyric stack.
+pub struct Measure<'a> {
+  painter: &'a Painter,
+  font: FontId,
+  /// The width of a space.
+  space: f32,
+}
+
+impl<'a> Measure<'a> {
+  pub fn new(painter: &'a Painter, font: FontId) -> Self {
+    let mut measure = Measure {
+      painter,
+      font,
+      space: 0.0,
+    };
+    measure.space = measure.galley("a b").size().x - measure.galley("ab").size().x;
+    measure
+  }
+
+  fn galley(&self, text: &str) -> Arc<eframe::egui::Galley> {
+    self
+      .painter
+      .layout_no_wrap(text.to_owned(), self.font.clone(), Color32::WHITE)
+  }
+
+  /// `text` broken into balanced rows no wider than `column` (see [`balanced_rows`]). An empty
+  /// text (an instrumental gap) is one blank row, so it keeps its height.
+  pub fn rows(&self, text: &str, column: f32) -> Vec<Row> {
+    let words: Vec<&str> = text.split(' ').collect();
+    let widths: Vec<f32> = words
+      .iter()
+      .map(|word| self.galley(word).size().x)
+      .collect();
+    let mut rows = Vec::new();
+    let mut from = 0;
+    for count in balanced_rows(&widths, self.space, column) {
+      let galley = self.galley(&words[from..from + count].join(" "));
+      let width = galley.size().x;
+      rows.push(Row { galley, width });
+      from += count;
+    }
+    if rows.is_empty() {
+      rows.push(Row {
+        galley: self.galley(" "),
+        width: 0.0,
+      });
+    }
+    rows
+  }
+}
+
 impl Layout {
   /// Sets every line. `column` is the lines' box width (at most 760) and `float` the room
   /// above the first line and below the last.
   pub fn build(painter: &Painter, lines: &[LyricLine], column: f32, float: f32) -> Layout {
-    let font = style::serif(FONT);
-    let measure =
-      |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
-    let space = measure("a b").size().x - measure("ab").size().x;
+    let measure = Measure::new(painter, style::serif(FONT));
     let margin = FONT * MARGIN;
     let mut set = Vec::with_capacity(lines.len());
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = float + margin;
     for line in lines {
-      let words: Vec<&str> = line.text.split(' ').collect();
-      let widths: Vec<f32> = words.iter().map(|word| measure(word).size().x).collect();
-      let mut rows = Vec::new();
-      let mut from = 0;
-      for count in balanced_rows(&widths, space, column) {
-        let galley = measure(&words[from..from + count].join(" "));
-        let width = galley.size().x;
-        rows.push(Row { galley, width });
-        from += count;
-      }
-      if rows.is_empty() {
-        // An empty line (an instrumental gap) keeps its height.
-        rows.push(Row {
-          galley: measure(" "),
-          width: 0.0,
-        });
-      }
+      let rows = measure.rows(&line.text, column);
       let height = line_height(rows.len());
       tops.push(y);
       y += height + margin;

@@ -8,7 +8,7 @@ use super::keys::{self, Cmd};
 use super::link::Command;
 use super::model::{Phase, Snapshot};
 use super::nav::Page;
-use super::pages::LyricsEnv;
+use super::pages::{LyricsEnv, VizEnv};
 use super::theme::Theme;
 use super::{bar, cheat, content, now, style};
 use crate::core::action::Action;
@@ -81,6 +81,8 @@ impl State {
       Cmd::Devices => bar::toggle_devices(ctx, out),
       Cmd::Cheat => self.cheat = true,
       Cmd::Lyrics => go(self, Page::Lyrics, out),
+      Cmd::Visualizer => go(self, Page::Visualizer, out),
+      Cmd::VizStyle => out.push(Command::ToggleVizStyle),
       // The mock: on the lyrics page `f` resumes following, anywhere else it likes the track.
       Cmd::LikeOrFollow => {
         if pages && *self.content.pages.nav.current() == Page::Lyrics {
@@ -112,6 +114,7 @@ impl State {
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,
@@ -119,6 +122,7 @@ pub fn show(
   covers: &Covers,
   theme: &Theme,
   lyrics_offset_ms: i64,
+  viz: &VizEnv,
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
@@ -197,6 +201,7 @@ pub fn show(
           track: theme.track,
           offset_ms: lyrics_offset_ms,
         },
+        viz,
         at,
       ));
     });
@@ -291,6 +296,18 @@ mod tests {
     assert_eq!(*state.content.pages.nav.current(), Page::LikedSongs);
     run(&mut state, &view, Cmd::Home);
     assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn the_visualizer_command_opens_its_page_and_the_style_command_asks_for_the_switch() {
+    let mut state = State::default();
+    let view = running();
+    assert!(run(&mut state, &view, Cmd::Visualizer).is_empty());
+    assert_eq!(*state.content.pages.nav.current(), Page::Visualizer);
+    assert_eq!(
+      run(&mut state, &view, Cmd::VizStyle),
+      vec![Command::ToggleVizStyle]
+    );
   }
 
   #[test]

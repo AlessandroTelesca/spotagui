@@ -34,14 +34,22 @@ pub fn progress(lines: &[LyricLine], active: usize, time_ms: i64, duration_ms: u
   let Some(line) = lines.get(active) else {
     return 0.0;
   };
-  let span = match lines.get(active + 1) {
+  let span = sweep_span_ms(lines, active, duration_ms);
+  let into = time_ms.saturating_sub(i64::try_from(line.at_ms).unwrap_or(i64::MAX));
+  (into as f32 / span.max(1) as f32).clamp(0.0, 1.0)
+}
+
+/// How long line `active`'s sweep lasts, in milliseconds (see [`progress`]).
+pub fn sweep_span_ms(lines: &[LyricLine], active: usize, duration_ms: u64) -> u64 {
+  let Some(line) = lines.get(active) else {
+    return 0;
+  };
+  match lines.get(active + 1) {
     Some(next) => next.at_ms.saturating_sub(line.at_ms).min(SWEEP_MAX_MS),
     None => duration_ms
       .saturating_sub(line.at_ms)
       .clamp(LAST_SWEEP_MIN_MS, LAST_SWEEP_MAX_MS),
-  };
-  let into = time_ms.saturating_sub(i64::try_from(line.at_ms).unwrap_or(i64::MAX));
-  (into as f32 / span.max(1) as f32).clamp(0.0, 1.0)
+  }
 }
 
 /// The position a click on `line` seeks to: where the line becomes the active one under the

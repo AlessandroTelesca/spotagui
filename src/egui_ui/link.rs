@@ -5,6 +5,7 @@
 use super::cache::{PageKey, Pages};
 use super::model::Snapshot;
 use super::onboarding::Questions;
+use super::viz::VizSlot;
 use crate::core::action::Action;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,10 @@ pub enum Command {
   Colour(super::settings::Colouring),
   /// The lyrics timing offset in milliseconds, spotagui's own setting.
   LyricsOffset(i64),
+  /// The visualizer page's style, spotagui's own setting.
+  VizStyle(super::settings::VizStyle),
+  /// The other visualizer style (the `V` key and the command).
+  ToggleVizStyle,
 }
 
 /// The pages whose data the engine refreshes when the window opens them.
@@ -57,6 +62,8 @@ pub struct Shared {
   snapshot: Mutex<Snapshot>,
   ctx: egui::Context,
   closed: AtomicBool,
+  /// The visualizer's levels and watch flag: frame-rate data, outside the snapshot.
+  pub viz: VizSlot,
 }
 
 impl Shared {
@@ -65,6 +72,7 @@ impl Shared {
       snapshot: Mutex::new(Snapshot::default()),
       ctx,
       closed: AtomicBool::new(false),
+      viz: VizSlot::default(),
     })
   }
 

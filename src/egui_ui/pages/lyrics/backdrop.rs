@@ -11,14 +11,31 @@ use std::f64::consts::TAU;
 
 /// How long a new cover takes to come in.
 const FADE_SECONDS: f64 = 2.5;
-/// `makeBD(…, {amp:.12, dark:1})`: the drift reaches 12% of the page's size.
-const AMPLITUDE: f32 = 0.12;
 /// The drift's periods along x and y, in seconds (`sin(t*2π/64)`, `sin(t*2π/96)`).
 const PERIOD_X: f64 = 64.0;
 const PERIOD_Y: f64 = 96.0;
 
-/// The `.scrim` of a dark backdrop (`.bd.dk`): black at 65%, 70% (at 55% down) and 80%.
-const SCRIM: [(f32, u8); 3] = [(0.0, 0xa6), (0.55, 0xb3), (1.0, 0xcc)];
+/// How a backdrop looks: the mock's `makeBD` options.
+#[derive(Debug, Clone, Copy)]
+pub struct Look {
+  /// How far the cover drifts, as a share of the page's size (`amp`).
+  pub amplitude: f32,
+  /// The `.scrim`: black at each alpha at each share of the height.
+  pub scrim: &'static [(f32, u8)],
+}
+
+impl Look {
+  /// The lyrics page: `{amp:.12, dark:1}`, a dark scrim of 65%, 70% (at 55% down) and 80%.
+  pub const LYRICS: Look = Look {
+    amplitude: 0.12,
+    scrim: &[(0.0, 0xa6), (0.55, 0xb3), (1.0, 0xcc)],
+  };
+  /// The visualizer's glow: `{glow:true}` (`amp` .3) under the lighter scrim of a plain backdrop.
+  pub const GLOW: Look = Look {
+    amplitude: 0.3,
+    scrim: &[(0.0, 0x59), (0.55, 0x66), (1.0, 0x8c)],
+  };
+}
 
 struct Layer {
   url: String,
@@ -93,6 +110,7 @@ impl Backdrop {
 
   /// Paints the backdrop over `rect`: the track's colours, the cover(s) and the scrim. `url` is
   /// the playing track's cover; `time` is the clock the drift and the fade run on.
+  #[allow(clippy::too_many_arguments)]
   pub fn paint(
     &mut self,
     ui: &Ui,
@@ -101,6 +119,7 @@ impl Backdrop {
     url: Option<&str>,
     track: &Palette,
     time: f64,
+    look: Look,
   ) {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     style::gradient(&painter, rect, track.window_top, track.window_bottom);
@@ -108,19 +127,20 @@ impl Backdrop {
     let wanted = url.and_then(|url| covers.backdrop(url).map(|texture| (url, texture)));
     let fade = self.step(wanted, time);
     if self.shown.is_none() && self.incoming.is_none() {
-      scrim(&painter, rect);
+      veil(&painter, rect, look.scrim);
       return;
     }
+    let amplitude = look.amplitude;
     let side =
-      (2.4 * rect.width()).max((1.0 + 2.0 * AMPLITUDE) * rect.width().max(rect.height()) * 1.15);
+      (2.4 * rect.width()).max((1.0 + 2.0 * amplitude) * rect.width().max(rect.height()) * 1.15);
     if let Some(last) = self.last_frame {
       self.drift_clock += (time - last).clamp(0.0, MAX_DRIFT_STEP);
     }
     self.last_frame = Some(time);
     let clock = self.drift_clock;
     let drift = vec2(
-      (clock * TAU / PERIOD_X).sin() as f32 * AMPLITUDE * rect.width(),
-      (clock * TAU / PERIOD_Y).sin() as f32 * AMPLITUDE * rect.height(),
+      (clock * TAU / PERIOD_X).sin() as f32 * amplitude * rect.width(),
+      (clock * TAU / PERIOD_Y).sin() as f32 * amplitude * rect.height(),
     );
     let pan = Rect::from_center_size(rect.center() + drift, vec2(side, side));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -135,14 +155,16 @@ impl Backdrop {
         Color32::WHITE.gamma_multiply(fade),
       );
     }
-    scrim(&painter, rect);
+    veil(&painter, rect, look.scrim);
   }
 }
 
-/// The dark veil that keeps the text legible on any cover.
-fn scrim(painter: &eframe::egui::Painter, rect: Rect) {
+/// A black veil over `rect` that is `alpha` dark at each share of the height (a CSS
+/// `linear-gradient` of black stops): keeps the text legible on any cover.
+pub fn veil(painter: &eframe::egui::Painter, rect: Rect, stops: &[(f32, u8)]) {
   let mut mesh = Mesh::default();
-  for (at, alpha) in SCRIM {
+  for (at, alpha) in stops {
+    let (at, alpha) = (*at, *alpha);
     let y = rect.top() + at * rect.height();
     let colour = Color32::from_black_alpha(alpha);
     for x in [rect.left(), rect.right()] {
@@ -153,7 +175,7 @@ fn scrim(painter: &eframe::egui::Painter, rect: Rect) {
       });
     }
   }
-  for row in 0..SCRIM.len() as u32 - 1 {
+  for row in 0..stops.len() as u32 - 1 {
     let top = row * 2;
     mesh
       .indices

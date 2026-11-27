@@ -36,6 +36,7 @@ fn padded<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,
@@ -43,6 +44,7 @@ pub fn show(
   covers: &Covers,
   palette: &Palette,
   lyrics: &pages::LyricsEnv,
+  viz: &pages::VizEnv,
   at: Instant,
 ) -> Vec<Command> {
   if *view.phase == Phase::Running
@@ -66,6 +68,7 @@ pub fn show(
     covers,
     palette,
     lyrics,
+    viz,
     at,
     &mut |ui| {
       padded(ui, |ui| {
@@ -415,6 +418,7 @@ pub fn split_links(line: &str) -> Vec<Part<'_>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::egui_ui::viz::VizSlot;
 
   #[test]
   fn an_address_in_a_pairing_line_becomes_a_link_between_two_texts() {
@@ -525,6 +529,11 @@ mod tests {
         &pages::LyricsEnv {
           track: None,
           offset_ms: 0,
+        },
+        &pages::VizEnv {
+          slot: &VizSlot::default(),
+          style: crate::egui_ui::settings::VizStyle::Bars,
+          synthetic: None,
         },
         Instant::now(),
       );

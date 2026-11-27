@@ -7,10 +7,11 @@
 use super::bootstrap::{self, BootOptions};
 use super::instance;
 use super::startup::{prepare_frontend, shutdown_frontend, FrontendHandles};
-use crate::core::app::App;
-use crate::core::driver::{Driver, TickEnv};
+use crate::core::app::{App, PlaybackOwner};
+use crate::core::driver::{Driver, TickEnv, VizNeed};
 use crate::core::i18n::system_language;
 use crate::egui_ui::publish::Publisher;
+use crate::egui_ui::viz::{self, Feed, BARS};
 use crate::egui_ui::{self, Engine, EngineLink, Inbound, Load, Mode, Phase};
 use crate::infra::network::IoEvent;
 use anyhow::Result;
@@ -39,6 +40,13 @@ pub fn run_spotagui() -> Result<()> {
   if has("--probe-first-frame") {
     // Safe at any time: no log file, no instance lock, no login, no network.
     return egui_ui::run_window(Mode::Probe, began);
+  }
+  if has("--probe-viz") {
+    // The engine's audio capture alone: no login, no Spotify, no window, no instance lock.
+    let seconds = flag_value(&args, "--probe-viz")
+      .and_then(|value| value.parse().ok())
+      .unwrap_or(5);
+    return probe_viz(seconds);
   }
   // Development flags, hidden from `--help`: no engine, no lock, no login, no network through it.
   if let Some(dir) = flag_value(&args, "--write-demo-pages") {
@@ -147,7 +155,7 @@ async fn engine(link: EngineLink) -> Result<()> {
   let tick_rate = Duration::from_millis(user_config.behavior.tick_rate_milliseconds);
   let mut driver = Driver::new(mpris, discord);
   let mut publisher = Publisher::new(Arc::clone(&shared), pages);
-  let stop = serve_until_quit(&app, &mut driver, inbox, tick_rate, &mut publisher).await;
+  let stop = serve_until_quit(&app, &mut driver, inbox, tick_rate, &mut publisher, &shared).await;
   // Save where the playhead ended and let the page writer finish before the process goes.
   publisher.finish(&*app.lock().await);
   app.lock().await.close_io_channel();
@@ -257,6 +265,7 @@ async fn serve_until_quit(
   mut inbox: UnboundedReceiver<Inbound>,
   tick_rate: Duration,
   publisher: &mut Publisher,
+  shared: &Arc<egui_ui::link::Shared>,
 ) -> Stop {
   driver.dispatch_startup(&mut *app.lock().await);
   // Nothing in the startup route loads the history the left column shows, so ask for it here;
@@ -269,6 +278,12 @@ async fn serve_until_quit(
   let mut ticks = tokio::time::interval(tick_rate);
   ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut last_tick = Instant::now();
+  // The visualizer: the capture runs only while its page is on screen and sound plays (see
+  // `viz::Feed`), and its frames are read on their own clock, not at the tick rate.
+  let available = crate::gui::visualizer::AVAILABLE;
+  let mut feed = Feed::default();
+  let mut frames = tokio::time::interval(VIZ_FRAME);
+  frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   // Never completes when the handler cannot register: a completed future must not be polled again.
   let ctrl_c = async {
     if let Err(e) = tokio::signal::ctrl_c().await {
@@ -282,7 +297,18 @@ async fn serve_until_quit(
       _ = ticks.tick() => {
         let now = Instant::now();
         let mut app = app.lock().await;
-        driver.tick(&mut app, now - last_tick, tick_env(now));
+        feed.note(
+          shared.viz.watched(now),
+          sounding(&app),
+          app.audio_capture_active,
+          now,
+        );
+        let need = feed.wants_capture(available, now).then_some(VizNeed::Samples);
+        driver.tick(&mut app, now - last_tick, tick_env(now, need));
+        shared.viz.set_capture(feed.status(available, now));
+        if !app.audio_capture_active {
+          shared.viz.clear();
+        }
         last_tick = now;
         if !catalogue_loaded && app.spotify_connected {
           catalogue_loaded = true;
@@ -294,6 +320,11 @@ async fn serve_until_quit(
           request_history(&mut app);
         }
         publisher.publish(&app, now);
+      }
+      _ = frames.tick(), if feed.streaming(available, Instant::now()) => {
+        if let Some(spectrum) = driver.spectrum(BARS) {
+          shared.viz.publish(&spectrum.bands, Instant::now());
+        }
       }
       // A command or a request that the pump has answered shows at once, not at the next tick.
       _ = super::pump::events_handled().notified() => {
@@ -348,12 +379,107 @@ fn request_history(app: &mut App) {
   }
 }
 
-/// What the driver needs from the frontend on each tick. The visualizer capture and the cover
-/// decoding are off for now; a later step switches them on here.
-fn tick_env(now: Instant) -> TickEnv {
+/// What the driver needs from the frontend on each tick: the audio capture the visualizer page
+/// asks for (the cover decoding is off for now).
+fn tick_env(now: Instant, viz: Option<VizNeed>) -> TickEnv {
   TickEnv {
     now,
-    viz: None,
+    viz,
     cover_art_full_image_support: false,
   }
+}
+
+/// How often the visualizer's frames are read while the capture runs: the mock's 30 Hz.
+const VIZ_FRAME: Duration = Duration::from_millis(33);
+
+/// Whether this process makes sound the capture would hear: a player here owns playback, it is
+/// playing, and the volume is above zero (the capture hears the whole computer).
+fn sounding(app: &App) -> bool {
+  let owns = matches!(
+    app.playback_owner(),
+    PlaybackOwner::Queue | PlaybackOwner::Decoded | PlaybackOwner::NativeSpotify
+  ) || app.soloist_is_target();
+  owns
+    && app.desired_volume() > 0
+    && app
+      .playback_view()
+      .0
+      .as_ref()
+      .is_some_and(|snapshot| snapshot.is_playing)
+}
+
+/// `--probe-viz [SECONDS]`: opens the engine's audio capture (the visualizer's own: PipeWire, the
+/// cpal fallback) without logging in or starting Spotify, and prints one line a second with the
+/// peak bar and the three band averages, then closes it and exits. Returns an error when the
+/// capture never opened.
+fn probe_viz(seconds: u64) -> Result<()> {
+  bootstrap::init_audio_backend();
+  let available = crate::gui::visualizer::AVAILABLE;
+  println!("[probe-viz] capture available on this build: {available}; reading for {seconds} s");
+  let mut app = App::default();
+  let mut driver = Driver::new(None, None);
+  let began = Instant::now();
+  let mut last_tick = began;
+  let mut last_line = began;
+  let (mut peak, mut sums, mut reads) = (0.0_f32, [0.0_f32; 3], 0_u32);
+  let (mut opened, mut seen_audio) = (false, false);
+  while began.elapsed() < Duration::from_secs(seconds) {
+    std::thread::sleep(VIZ_FRAME);
+    let now = Instant::now();
+    // The tick opens, polls and closes the capture; its rate is the engine's, 250 ms here.
+    if now.duration_since(last_tick) >= Duration::from_millis(250) || !opened {
+      driver.tick(
+        &mut app,
+        now - last_tick,
+        tick_env(now, available.then_some(VizNeed::Samples)),
+      );
+      last_tick = now;
+    }
+    opened |= app.audio_capture_active;
+    if let Some(spectrum) = driver.spectrum(BARS) {
+      let bands = viz::fold_bands(&spectrum.bands);
+      peak = peak.max(spectrum.bands.iter().copied().fold(0.0, f32::max));
+      for (sum, band) in sums.iter_mut().zip(bands) {
+        *sum += band;
+      }
+      reads += 1;
+    }
+    if now.duration_since(last_line) >= Duration::from_secs(1) {
+      last_line = now;
+      let mean = |k: usize| {
+        if reads == 0 {
+          0.0
+        } else {
+          sums[k] / reads as f32
+        }
+      };
+      seen_audio |= peak > 0.001;
+      println!(
+        "[probe-viz] t={:>2}s capture={} peak={:.3} bass={:.3} mids={:.3} highs={:.3} reads={}",
+        began.elapsed().as_secs(),
+        if app.audio_capture_active {
+          "open"
+        } else {
+          "closed"
+        },
+        peak,
+        mean(0),
+        mean(1),
+        mean(2),
+        reads,
+      );
+      (peak, sums, reads) = (0.0, [0.0; 3], 0);
+    }
+  }
+  // Closing it: a tick with nothing wanted drops the capture.
+  driver.tick(
+    &mut app,
+    last_tick.elapsed(),
+    tick_env(Instant::now(), None),
+  );
+  println!(
+    "[probe-viz] closed: capture active after close = {}; heard audio = {seen_audio}; opened = {opened}",
+    app.audio_capture_active
+  );
+  Ok(())
 }

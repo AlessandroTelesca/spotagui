@@ -446,6 +446,18 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
     Icon::Lyrics,
     Cmd::Lyrics,
   ),
+  (
+    "Go to Visualizer",
+    "Bars or Glow",
+    Icon::Visualizer,
+    Cmd::Visualizer,
+  ),
+  (
+    "Switch visualizer style",
+    "Bars / Glow",
+    Icon::Visualizer,
+    Cmd::VizStyle,
+  ),
   ("Go back", "The page before", Icon::Back, Cmd::GoBack),
   (
     "Go forward",
@@ -638,7 +650,7 @@ fn context_uri(page: &Page) -> Option<String> {
     Page::Album(target) => Some(format!("spotify:album:{}", target.id)),
     Page::Artist(target) => Some(format!("spotify:artist:{}", target.id)),
     Page::Podcast(target) => Some(format!("spotify:show:{}", target.id)),
-    Page::Home | Page::Library | Page::LikedSongs | Page::Lyrics => None,
+    Page::Home | Page::Library | Page::LikedSongs | Page::Lyrics | Page::Visualizer => None,
   }
 }
 

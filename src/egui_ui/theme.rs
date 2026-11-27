@@ -237,6 +237,14 @@ pub fn derive(colours: &[Hsl]) -> Palette {
     card_left: hsl_to_color(dim(at(1), 0.27)),
     card_right: hsl_to_color(dim(at(0), 0.16)),
     error: legible(neutral.error, &worst),
+    bars: std::array::from_fn(|i| hsl_to_color(at(i))),
+    glow: std::array::from_fn(|i| {
+      let c = at(i);
+      hsl_to_color(Hsl {
+        l: if c.grey { 0.35 } else { c.l.min(0.5) },
+        ..c
+      })
+    }),
     ..neutral
   }
 }
