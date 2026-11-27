@@ -336,6 +336,10 @@ pub struct CollectionView {
   pub saved: bool,
   /// An artist's albums.
   pub albums: Vec<Card>,
+  /// Each album's `album_type` (`album`, `single`, `compilation`), parallel to `albums`; empty
+  /// in a snapshot saved before the artist page had shelves.
+  #[serde(default)]
+  pub album_kinds: Vec<String>,
   /// The artists related to an artist.
   pub related: Vec<Card>,
   /// The ids of the rows that were liked when the view was built: a snapshot read back at the
