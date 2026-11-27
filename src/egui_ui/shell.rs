@@ -836,14 +836,24 @@ mod tests {
   fn frames_at(
     state: &mut State,
     ctx: &Context,
+    size: (f32, f32),
+    frames: usize,
+  ) -> (Vec<Command>, std::time::Duration) {
+    frames_with(state, ctx, size, frames, &running())
+  }
+
+  /// `frames_at` for any snapshot; also returns how soon the last frame asked to be drawn again.
+  fn frames_with(
+    state: &mut State,
+    ctx: &Context,
     (width, height): (f32, f32),
     frames: usize,
+    view: &Snapshot,
   ) -> (Vec<Command>, std::time::Duration) {
     use crate::egui_ui::pages::VizEnv;
     use crate::egui_ui::settings::VizStyle;
     use crate::egui_ui::style::Palette;
     let slot = crate::egui_ui::viz::VizSlot::default();
-    let view = running();
     let theme = Theme {
       app: Palette::NEUTRAL,
       page: Palette::NEUTRAL,
@@ -870,7 +880,7 @@ mod tests {
       let mut output = ctx.run_ui(input, |ui| {
         commands = show(
           ui,
-          &view,
+          view,
           state,
           &covers,
           &theme,
@@ -894,6 +904,33 @@ mod tests {
     let ctx = Context::default();
     super::super::style::install(&ctx);
     ctx
+  }
+
+  #[test]
+  fn a_playing_home_page_asks_for_no_immediate_frame_once_it_has_settled() {
+    use crate::egui_ui::model::NowPlaying;
+    let mut view = running();
+    Arc::make_mut(&mut view.playback).item = Some(NowPlaying {
+      title: "Song".into(),
+      artists: vec!["Artist".into()],
+      album: "Album".into(),
+      image_url: None,
+      duration_ms: 200_000,
+      uri: Some("spotify:track:t".into()),
+      is_playing: true,
+      is_live: false,
+    });
+    assert!(view.is_playing());
+    for size in [(1200.0, 750.0), (360.0, 640.0)] {
+      let ctx = fresh_ctx();
+      let mut state = State::default();
+      // Many frames, so every fade and tween of the first ones is over.
+      let (_, delay) = frames_with(&mut state, &ctx, size, 60, &view);
+      assert!(
+        delay >= std::time::Duration::from_millis(100),
+        "{size:?}: a playing page asks to be drawn again after {delay:?}"
+      );
+    }
   }
 
   #[test]

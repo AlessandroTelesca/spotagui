@@ -31,7 +31,7 @@ Playback ownership and what these actions do in the engine: see the root [AGENTS
 - **Sizes.** Transport buttons 36 (gap 14, narrow 6), play 42; the small layout passes 38 and 48 (`SMALL_BUTTONS`) and spreads them with `spread_gap` so they never overlap. Left column: 16 left pad, 56-point cover, 14 gap, text block 45 high (title 15.1 semibold, artists 12.9), heart 34. Right column: 14 right pad, buttons added right to left: fullscreen, lyrics, gap 12 (narrow 4), slider 96, speaker 28, device 34.
 - **Artist line.** The artists ellipsise first; the codec text (` • FLAC 44.1`, from `quality_label`) stays whole and is left out entirely when it alone does not fit (`artist_line`, `artist_budget`).
 - **Device popup.** 300 wide (border box), 12 margin, rows 50 high, closes on a click outside (`PopupCloseBehavior::CloseOnClickOutside`). Heading "Playing on NAME" or "Spotify Connect"; "No devices found" when empty; a device without an `id` is dimmed and not clickable; the type label comes from `kind_label` (unknown kinds shown raw with a capital). The popup ends in the shared volume row.
-- **Repainting.** The window repaints twice a second while playing (`model::PLAYHEAD_REPAINT`), nothing while paused.
+- **Repainting.** The window repaints twice a second while playing (`model::PLAYHEAD_REPAINT`), nothing while paused. Twice, not once, because the two clocks change at different instants: the elapsed time at whole seconds, the remaining time (`remaining_clock`, rounded to the nearest second) half a second off. Pages that animate add their own faster cadence (lyrics, visualizer, the playing row's bars); see [../../architecture/performance.md](../../architecture/performance.md).
 
 ## Tests that pin it
 

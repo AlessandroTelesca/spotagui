@@ -35,8 +35,15 @@ const WIDE: f32 = 640.0;
 const DIGIT: f32 = 8.0;
 /// The play triangle (or pause) that replaces the number under the pointer.
 const PLAY: f32 = 16.0;
-/// How often the playing bars redraw: smooth enough to read as motion.
-const BARS_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
+/// How often the playing bars redraw: ten times a second reads as motion for three 3 point bars
+/// and keeps an idle playing window cheap (each frame repaints the whole window).
+const BARS_FRAME: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What the playing bars ask of the window: a wake-up after `BARS_FRAME` while they are on
+/// screen, nothing when their row is scrolled out of view (nothing would change on screen).
+fn bars_wake(on_screen: bool) -> Option<std::time::Duration> {
+  on_screen.then_some(BARS_FRAME)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Column {
@@ -757,6 +764,9 @@ fn number_cell(playing: Option<bool>, hovered: bool) -> NumberCell {
 
 /// `.eq`: three 3 point bars that rise and fall, only while playing (paused shows the number).
 fn bars(ui: &Ui, palette: &Palette, cell: Rect) {
+  let Some(wake) = bars_wake(ui.is_rect_visible(cell)) else {
+    return;
+  };
   let time = ui.input(|input| input.time) as f32;
   let height = 14.0;
   let right = cell.right();
@@ -774,7 +784,7 @@ fn bars(ui: &Ui, palette: &Palette, cell: Rect) {
     ui.painter()
       .rect_filled(bar, CornerRadius::same(2), palette.highlight_text);
   }
-  ui.ctx().request_repaint_after(BARS_FRAME);
+  ui.ctx().request_repaint_after(wake);
 }
 
 /// The arrow a header cell shows: the sorted column's direction. The list in its default order
@@ -909,6 +919,33 @@ mod tests {
     );
     assert_eq!(sort_arrow(Column::Time, by(Column::Title, true)), None);
     assert_eq!(sort_arrow(Column::Title, Sort::default()), None);
+  }
+
+  #[test]
+  fn the_playing_bars_ask_for_a_frame_at_most_every_100_ms_and_a_paused_row_for_none() {
+    let view = sample();
+    let uri = view.tracks[0].uri.clone().unwrap();
+    let mut rig = Rig::new();
+    // Let the first frames (layout, fades) pass, then look at what a settled frame asks.
+    for _ in 0..5 {
+      rig.frame(&view, Some((&uri, true)), vec![]);
+    }
+    assert!(
+      (std::time::Duration::from_millis(100)..std::time::Duration::from_secs(1))
+        .contains(&rig.repaint_delay),
+      "playing bars repaint after {:?}",
+      rig.repaint_delay
+    );
+    for _ in 0..5 {
+      rig.frame(&view, Some((&uri, false)), vec![]);
+    }
+    assert_eq!(rig.repaint_delay, std::time::Duration::MAX);
+  }
+
+  #[test]
+  fn bars_scrolled_out_of_view_ask_for_no_frame() {
+    assert_eq!(bars_wake(true), Some(BARS_FRAME));
+    assert_eq!(bars_wake(false), None);
   }
 
   #[test]
@@ -1181,6 +1218,8 @@ mod tests {
     ctx: egui::Context,
     time: f64,
     selected: Option<usize>,
+    /// How soon the last frame asked to be drawn again.
+    repaint_delay: std::time::Duration,
   }
 
   impl Rig {
@@ -1191,6 +1230,7 @@ mod tests {
         ctx,
         time: 1.0,
         selected: None,
+        repaint_delay: std::time::Duration::MAX,
       }
     }
 
@@ -1228,6 +1268,7 @@ mod tests {
         out = show(ui, &Palette::NEUTRAL, &Covers::off(), &props, selected);
       });
       output.textures_delta.clear();
+      self.repaint_delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
       out
     }
 

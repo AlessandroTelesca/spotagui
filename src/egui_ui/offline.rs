@@ -686,6 +686,31 @@ mod tests {
   }
 
   #[test]
+  fn a_fresh_demo_window_is_paused_at_the_saved_playhead_so_icon_and_clock_agree() {
+    let dir = tempfile::tempdir().unwrap();
+    demo::write_pages(dir.path()).unwrap();
+    let pages = super::super::cache::Pages::open(
+      dir.path().to_path_buf(),
+      64 << 20,
+      std::time::Duration::from_millis(1),
+    );
+    let began = Instant::now();
+    let mut snapshot = Snapshot::default();
+    // The same two steps the window takes at start (`mod.rs`): the saved session, then the seed.
+    super::super::publish::restore(&mut snapshot, &pages, began);
+    seed(&mut snapshot);
+    // The play/pause icon reads `is_playing`, the window's repaint reads the same flag, and the
+    // playhead runs only with it: all three say "paused" together.
+    assert!(!snapshot.is_playing());
+    let at = snapshot.position_now(began);
+    assert!(at > 0);
+    assert_eq!(
+      snapshot.position_now(began + std::time::Duration::from_secs(30)),
+      at
+    );
+  }
+
+  #[test]
   fn the_echo_plays_and_pauses_and_the_playhead_runs_only_while_playing() {
     let mut snapshot = demo_snapshot();
     let base = Instant::now();

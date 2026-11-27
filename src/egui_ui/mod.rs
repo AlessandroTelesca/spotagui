@@ -243,6 +243,7 @@ struct Window {
   /// No engine: commands go to the in-memory echo.
   offline: bool,
   first_frame: FirstFrame,
+  repaints: trace::RepaintTrace,
   /// The page snapshots on disk, read when a collection page opens.
   pages: Arc<cache::Pages>,
   /// What opening the remembered page asks of the engine, held until the engine runs.
@@ -314,6 +315,7 @@ impl Window {
         REMEMBER_GAP,
       ),
       probe,
+      repaints: trace::RepaintTrace::new(Instant::now()),
       first_frame: FirstFrame {
         probe,
         began,
@@ -538,6 +540,7 @@ impl eframe::App for Window {
       ui.ctx().request_repaint_after(PLAYHEAD_REPAINT);
     }
     self.first_frame.ui_ran(ui.ctx());
+    self.repaints.frame(ui.ctx(), now);
   }
 
   fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

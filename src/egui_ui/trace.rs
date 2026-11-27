@@ -31,6 +31,56 @@ pub fn first_frame_line(age: Duration) -> String {
   format!("spotagui: first frame after {} ms", age.as_millis())
 }
 
+/// Setting this variable prints, once a second on stderr, how many frames were drawn and which
+/// call sites asked for them (`Context::repaint_causes`), to find what keeps a window repainting.
+pub const REPAINT_ENV: &str = "SPOTAGUI_TRACE_REPAINT";
+
+/// Counts frames and, when `REPAINT_ENV` is set, reports their causes once a second.
+pub struct RepaintTrace {
+  on: bool,
+  since: Instant,
+  frames: u32,
+  causes: std::collections::BTreeMap<String, u32>,
+}
+
+impl RepaintTrace {
+  pub fn new(now: Instant) -> Self {
+    RepaintTrace {
+      on: std::env::var_os(REPAINT_ENV).is_some(),
+      since: now,
+      frames: 0,
+      causes: Default::default(),
+    }
+  }
+
+  /// Call once per drawn frame.
+  pub fn frame(&mut self, ctx: &eframe::egui::Context, now: Instant) {
+    if !self.on {
+      return;
+    }
+    self.frames += 1;
+    for cause in ctx.repaint_causes() {
+      *self.causes.entry(cause.to_string()).or_default() += 1;
+    }
+    if now.duration_since(self.since) >= Duration::from_secs(1) {
+      let mut causes: Vec<_> = std::mem::take(&mut self.causes).into_iter().collect();
+      causes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+      let top: Vec<String> = causes
+        .iter()
+        .take(6)
+        .map(|(c, n)| format!("{n}x {c}"))
+        .collect();
+      eprintln!(
+        "spotagui: repaint: {} frames; {}",
+        self.frames,
+        top.join(" | ")
+      );
+      self.frames = 0;
+      self.since = now;
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

@@ -2,6 +2,23 @@
 
 The plan's acceptance numbers for the window, the exact way to measure each, what was measured last and what could not be. Safety rules for running the binary are in [building-and-testing.md](building-and-testing.md) and apply to every command here; the demo window used for measuring is in [../features/shell/offline-demo.md](../features/shell/offline-demo.md).
 
+## Why a playing window repaints, and the rule
+
+An idle-but-playing window draws only as often as what is visible changes. Each cause of a repaint is an explicit `request_repaint_after(delay)`; an immediate `request_repaint()` is for a tween that is in flight and must end exactly at its target (`theme.rs` colour fades, `pages/mod.rs` page fade) or for a page that animates by design (Lyrics, Visualizer).
+
+| Source | Cadence | Visible condition |
+| --- | --- | --- |
+| Playhead and both clocks (`mod.rs`, `PLAYHEAD_REPAINT`) | 500 ms | playing |
+| Playing row's bars (`table.rs`, `BARS_FRAME`) | 100 ms | playing and the row's number cell on screen (`bars_wake`) |
+| Lyrics (`lyrics/mod.rs`, `FRAME`) | 33 ms | playing, synced or with a cover |
+| Visualizer scene (`visualizer/mod.rs`) | every frame while levels move, else `SWEEP_FRAME` | page open |
+
+**Why:** a repainted frame redraws the whole window (egui keeps no damage regions), so the cost of an idle playing window is frames per second times the cost of a frame, and a frame costs about 30 ms of CPU in software rendering. A small animation (three 3 point bars) must therefore not set the frame rate: the playing row's bars asked for 20 frames a second (50 ms) and made a playlist page cost 50% of a core in software instead of 6%; at 10 frames a second it costs 25%. The 500 ms playhead cadence is not slack: the elapsed clock changes at whole seconds and the remaining clock (`remaining_clock`, rounded to the nearest second) half a second off, so two redraws a second is the least that shows both correctly.
+
+**Diagnostic.** `SPOTAGUI_TRACE_REPAINT=1` prints, once a second on stderr, `spotagui: repaint: N frames; 20x file:line | ...`: the frames drawn and the call sites that asked for them (egui's `Context::repaint_causes`, needing no cargo feature), six most frequent (`trace.rs`, `RepaintTrace`). To find what keeps a window repainting: open the page in the demo, press Space, read the lines; a file:line with N close to the frame rate is the cause (found this way: `table.rs` bars, `lyrics/mod.rs`, `visualizer/mod.rs`). A line that is not `mod.rs` `PLAYHEAD_REPAINT` on Home, Library or the small layout is a regression.
+
+**The measuring trap.** The previous measurement's "playing on Home, 184%" was not Home: the window restores the last page (`settings.yml` `last_page`), and the run before it had left the Visualizer there, so the "Home" row was Visualizer Bars (its 62 frames a second, 185%, match that row; its screenshot shows the Visualizer). Always set `last_page` explicitly in the private `settings.yml` before a run and check the page in a screenshot.
+
 ## Targets
 
 | Target | Criterion |
@@ -30,20 +47,27 @@ Measured in the offline demo, not with the real engine (an agent may not start i
 
 **The renderer was software.** The headless compositor has no GPU; the window's OpenGL context came from Mesa's Gallium with LLVM (`libgallium` and `libLLVM` mapped, twenty `llvmpipe-N` threads in the process: the llvmpipe software rasteriser). Every repainted frame is therefore drawn on the CPU and the numbers below overstate a desktop with a GPU. The headless compositor also drew with its pixman renderer, and the host has 20 logical CPUs, so a value over 100% means several threads at once.
 
-Window 1200 x 750 except the last row; the demo's playhead is woken by one Space press (see "What could not be measured").
+Window 1200 x 750 except the last two rows. Method: the offline demo with a fresh private `XDG_*_HOME` whose `settings.yml` names the page to show (so the page is known, see "The measuring trap" below), one Space press for the playing rows, 10 s of settling, then `utime + stime` of the process once a second for 30 s, `SPOTAGUI_TRACE_REPAINT=1` for the frame counts. A small `kitty` window animating in a corner is the second client that makes the headless compositor deliver frame callbacks; its own CPU is not counted (the sample is the spotagui process only). Window size by `swaymsg resize` after start.
 
-| State | Average CPU | Max sample | RSS start / 60 s / 120 s (kB) |
-| --- | --- | --- | --- |
-| Paused on Home | 0.00% | 0% | 140868 / 141320 / 141320 |
-| Playing on Home | 184.00% | 188% | 134588 / 138852 / 139372 |
-| Playing on Lyrics (synced demo lyrics) | 125.83% | 213% | 138304 / 145476 / 145476 |
-| Playing on Visualizer, Bars (synthetic beat) | 179.10% | 183% | 139636 / 145948 / 145948 |
-| Playing on Visualizer, Glow | 560.03% | 570% | 148516 / 167412 / 167412 |
-| Small layout 360 x 640, paused | 0.00% | 0% | 133760 / 134204 / 134204 |
-| Small layout 360 x 640, playing (Player screen, 6 s only) | 1.50% | 2% | not taken |
+| State | Frames/s | Average CPU | Max sample | RSS start (kB) | Repaint cause |
+| --- | --- | --- | --- | --- | --- |
+| Paused on Home | 0 | 0.00% | 0% | 154576 | none |
+| Playing on Home | 2 | 6.20% | 7% | 152580 | `mod.rs` `PLAYHEAD_REPAINT` |
+| Playing on Home, now column on History | 2 | 6.17% | 7% | 152936 | same |
+| Playing on Library | 2 | 6.17% | 8% | 153464 | same |
+| Playing on a playlist page, playing row visible | 10 | 24.93% | 26% | 162004 | track table bars (`table.rs`) |
+| Playing on Lyrics | 35 | 119.33% | 186% | 162964 | lyrics page, 33 ms cadence (`lyrics/mod.rs`) |
+| Playing on Visualizer, Bars | 62 | 185.40% | 189% | 157496 | visualizer scene, every frame |
+| Playing on Visualizer, Glow | 62 | 572.63% | 580% | 156548 | same |
+| Small layout 360 x 640, paused | 0 | 0.00% | 0% | 142156 | none |
+| Small layout 360 x 640, playing (Player screen) | 2 | 1.40% | 2% | 143080 | `PLAYHEAD_REPAINT` |
 
-- **Paused: under 1%, met** (0.00%, no frame is drawn at all while nothing changes).
-- **Playing on Home: under 3%, not met in this measurement** (184%), and the cause is open. With the demo playing, the window commits a frame about 60 times a second in the normal layout (read from `WAYLAND_DEBUG` request logs: one `wl_surface.commit` about every 16 ms), although the code asks for a repaint only twice a second while playing (`mod.rs`, `PLAYHEAD_REPAINT`). The small layout's Player screen, playing, draws about twice a second and costs 1.5%. So something in the normal layout (the now column, the top strip or the page) asks for an immediate repaint every frame while the music plays, or a frame callback loop keeps going; which one was not found. Next step: log `egui::Context::repaint_causes` (file and line of each repaint request) for a playing Home window, and measure once in a real desktop session with a GPU renderer.
+Before the fix the playlist page ran 20 frames a second at 49.75% (max 51%), measured the same way on the previous build; every other row above is unchanged by it.
+
+- **Paused: under 1%, met** (0.00%; no frame is drawn at all while nothing changes).
+- **Playing on Home: under 3%, not met in software rendering (6.2%), and met by the application's own work.** The window draws 2 frames a second, the cadence the two clocks need. The process's threads split as: the window's own thread 0.4%, the llvmpipe rasteriser threads 5.7%. One software-rendered frame of the whole window costs about 30 ms of CPU; on a GPU the same frame is a fraction of a millisecond. So 6.2% is a software-renderer figure, not the application's (0.4%); a real-desktop number is still outstanding.
+- **Playing on a playlist page: 25%, no criterion**, all of it the playing row's bars at 10 frames a second (about 25 ms of software rasterising a frame); the window's own thread is 1.9%.
+- **Lyrics, Visualizer Bars and Glow animate by design** and have no target: Lyrics redraws at 33 ms while playing, the visualizer scene on every frame (60 fps), and Glow costs 570% only because llvmpipe rasterises its full-window blur on 20 threads. Their numbers are unchanged by the fix.
 - **Memory: under 300 MB after a minute, met** in the demo: 139 MB on Home, 146 MB on Lyrics and Bars, 167 MB on Glow after 60 s, and no growth between 60 s and 120 s except on Home (+0.5 MB).
 - **Visualizer and Glow have no criterion.** Glow cost 560% in software rendering.
 - **First frame:** ten runs, in ms: 150, 40, 30, 40, 30, 40, 40, 30, 40, 40. Typical 40 ms (the first run was cold).
@@ -55,8 +79,8 @@ Window 1200 x 750 except the last row; the demo's playhead is woken by one Space
 
 - **The real engine**: playing CPU and memory with librespot or Soloist running, real position updates and the real visualizer capture. Needs a session where the real player may be started.
 - **A GPU renderer**: all CPU numbers are software-rendered. A real desktop result needs the same procedure on a normal session (and the window left alone, see below).
-- **A waking input.** In the demo, a window that has not yet seen a key press shows the pause icon but draws nothing and costs nothing, and its playhead stands still; the first Space press starts the running playhead (and the window then repaints as in the table), the second pauses it. The likely cause is the demo's seed (the icon and the repainting disagree about "playing" until the first toggle); not confirmed in code. Every "playing" row was taken after one Space, every "paused" row after two, each checked in a screenshot.
-- **Idle-baseline of the process alone**: the split of the playing CPU into the app's own thread and the rasteriser threads was not taken.
+- **A waking input.** A fresh offline window is paused (play icon, standing playhead, no frame drawn; `publish::restore` shows the saved session paused); the first Space starts playback in the echo. Every "playing" row was taken after one Space, each checked in a screenshot, every "paused" row with none.
+- **A real desktop, real engine, real GPU:** the frame rates above are exact for any renderer (they count the application's draws), the CPU figures are software-rasteriser figures. Nothing was measured with the real engine or a GPU: an agent may not start the real engine.
 
 ## Related
 
