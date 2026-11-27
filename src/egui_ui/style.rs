@@ -26,6 +26,7 @@ pub const ON_ACCENT: Color32 = Color32::BLACK;
 const REGULAR: &str = "Inter-Regular";
 const MEDIUM: &str = "Inter-Medium";
 const SEMIBOLD: &str = "Inter-SemiBold";
+const BOLD: &str = "Inter-Bold";
 const SERIF: &str = "InstrumentSerif-Regular";
 
 /// Inter Regular: also the default proportional family.
@@ -41,6 +42,11 @@ pub fn semibold(size: f32) -> FontId {
   FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
+/// Inter Bold, for the fullscreen clock.
+pub fn bold(size: f32) -> FontId {
+  FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
 /// Instrument Serif, for lyrics and display text.
 pub fn serif(size: f32) -> FontId {
   FontId::new(size, FontFamily::Name(SERIF.into()))
@@ -49,7 +55,7 @@ pub fn serif(size: f32) -> FontId {
 /// The fonts, embedded in the binary. egui's own fonts stay behind each as the fallback for symbols.
 fn fonts() -> FontDefinitions {
   let mut fonts = FontDefinitions::default();
-  let embedded: [(&str, &'static [u8]); 4] = [
+  let embedded: [(&str, &'static [u8]); 5] = [
     (
       REGULAR,
       include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
@@ -62,6 +68,7 @@ fn fonts() -> FontDefinitions {
       SEMIBOLD,
       include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
     ),
+    (BOLD, include_bytes!("../../assets/fonts/Inter-Bold.ttf")),
     (
       SERIF,
       include_bytes!("../../assets/fonts/InstrumentSerif-Regular.ttf"),
@@ -376,7 +383,7 @@ mod tests {
   #[test]
   fn every_named_family_leads_with_its_own_embedded_font_and_keeps_the_fallbacks() {
     let fonts = fonts();
-    for name in [MEDIUM, SEMIBOLD, SERIF] {
+    for name in [MEDIUM, SEMIBOLD, BOLD, SERIF] {
       let chain = &fonts.families[&FontFamily::Name(name.into())];
       assert_eq!(chain[0], name);
       assert!(chain.len() > 1, "{name} has no fallback fonts");

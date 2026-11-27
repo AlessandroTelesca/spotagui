@@ -87,6 +87,9 @@ pub struct Bind {
   pub anywhere: bool,
   /// Shift must not be held (egui matches a key with an extra Shift otherwise): `n` is not `N`.
   pub no_shift: bool,
+  /// A key held down must not fire it again: only the press counts (toggles and one-shots).
+  /// Volume and seek keep repeating.
+  pub no_repeat: bool,
 }
 
 /// A key that fires with or without Shift (`?`, `+`, Space, Escape).
@@ -97,6 +100,15 @@ const fn bind(key: Key, cmd: Cmd) -> Bind {
     cmd,
     anywhere: false,
     no_shift: false,
+    no_repeat: true,
+  }
+}
+
+/// The same key, firing again while it is held (volume, seek).
+const fn repeats(bind: Bind) -> Bind {
+  Bind {
+    no_repeat: false,
+    ..bind
   }
 }
 
@@ -108,6 +120,7 @@ const fn plain(key: Key, cmd: Cmd) -> Bind {
     cmd,
     anywhere: false,
     no_shift: true,
+    no_repeat: true,
   }
 }
 
@@ -119,6 +132,7 @@ const fn shifted(key: Key, cmd: Cmd) -> Bind {
     cmd,
     anywhere: false,
     no_shift: false,
+    no_repeat: true,
   }
 }
 
@@ -129,6 +143,7 @@ const fn ctrl(key: Key, cmd: Cmd, anywhere: bool) -> Bind {
     cmd,
     anywhere,
     no_shift: false,
+    no_repeat: true,
   }
 }
 
@@ -162,17 +177,17 @@ pub const ENTRIES: &[Entry] = &[
     what: "Volume up / down",
     chips: &["+", "-"],
     binds: &[
-      bind(Key::Plus, Cmd::VolumeUp),
-      bind(Key::Equals, Cmd::VolumeUp),
-      bind(Key::Minus, Cmd::VolumeDown),
+      repeats(bind(Key::Plus, Cmd::VolumeUp)),
+      repeats(bind(Key::Equals, Cmd::VolumeUp)),
+      repeats(bind(Key::Minus, Cmd::VolumeDown)),
     ],
   },
   Entry {
     what: "Seek back / forward",
     chips: &["<", ">"],
     binds: &[
-      plain(Key::Comma, Cmd::SeekBack),
-      plain(Key::Period, Cmd::SeekForward),
+      repeats(plain(Key::Comma, Cmd::SeekBack)),
+      repeats(plain(Key::Period, Cmd::SeekForward)),
     ],
   },
   Entry {
@@ -273,10 +288,16 @@ pub fn poll(ctx: &Context, was_typing: bool) -> Vec<Cmd> {
       }
       let down = if bind.key == Key::Escape {
         input.key_pressed(Key::Escape)
-      } else if bind.no_shift {
+      } else if bind.no_shift || bind.no_repeat {
         let at = input.events.iter().position(|event| {
-          matches!(event, Event::Key { key, pressed: true, modifiers, .. }
-            if *key == bind.key && modifiers.is_none())
+          matches!(event, Event::Key { key, pressed: true, repeat, modifiers, .. }
+          if *key == bind.key
+            && !(bind.no_repeat && *repeat)
+            && if bind.no_shift {
+              modifiers.is_none()
+            } else {
+              modifiers.matches_logically(bind.mods)
+            })
         });
         at.map(|at| input.events.remove(at)).is_some()
       } else {
@@ -324,6 +345,30 @@ mod tests {
   fn frame(ctx: &Context, events: Vec<Event>, widgets: impl FnOnce(&mut egui::Ui)) -> Vec<Cmd> {
     let mut asked = Vec::new();
     let was_typing = ctx.text_edit_focused();
+    // A press of a key egui still holds down from an earlier frame would arrive as a repeat: a
+    // real keyboard releases first.
+    let events: Vec<Event> = events
+      .into_iter()
+      .flat_map(|event| match event {
+        Event::Key {
+          key,
+          physical_key,
+          pressed: true,
+          repeat: false,
+          modifiers,
+        } => vec![
+          Event::Key {
+            key,
+            physical_key,
+            pressed: false,
+            repeat: false,
+            modifiers,
+          },
+          event,
+        ],
+        other => vec![other],
+      })
+      .collect();
     let input = egui::RawInput {
       screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
       events,
@@ -457,6 +502,37 @@ mod tests {
     });
     output.textures_delta.clear();
     assert!(pressed_later);
+  }
+
+  #[test]
+  fn a_held_key_fires_a_toggle_once_but_keeps_repeating_volume_and_seek() {
+    let ctx = Context::default();
+    let held = |key| Event::Key {
+      key,
+      physical_key: Some(key),
+      pressed: true,
+      repeat: true,
+      modifiers: Modifiers::NONE,
+    };
+    // The press fires; the repeats of the held key do not.
+    assert_eq!(
+      frame(&ctx, vec![press(Key::A, Modifiers::NONE)], |_| {}),
+      vec![Cmd::Fullscreen]
+    );
+    assert!(frame(&ctx, vec![held(Key::A)], |_| {}).is_empty());
+    frame(&ctx, vec![press(Key::Space, Modifiers::NONE)], |_| {});
+    assert!(frame(&ctx, vec![held(Key::Space)], |_| {}).is_empty());
+    // Volume and seek go on while the key is held.
+    frame(&ctx, vec![press(Key::Minus, Modifiers::NONE)], |_| {});
+    assert_eq!(
+      frame(&ctx, vec![held(Key::Minus)], |_| {}),
+      vec![Cmd::VolumeDown]
+    );
+    frame(&ctx, vec![press(Key::Period, Modifiers::NONE)], |_| {});
+    assert_eq!(
+      frame(&ctx, vec![held(Key::Period)], |_| {}),
+      vec![Cmd::SeekForward]
+    );
   }
 
   #[test]

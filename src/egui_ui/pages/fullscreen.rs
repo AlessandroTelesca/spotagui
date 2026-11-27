@@ -16,9 +16,10 @@ use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::paint_cover;
 use chrono::{NaiveDateTime, Timelike};
 use eframe::egui::{
-  pos2, vec2, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Label, Layout, Pos2, Rect,
-  RichText, Sense, Ui, UiBuilder, ViewportCommand,
+  pos2, vec2, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Label, Layout,
+  PointerButton, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, ViewportCommand,
 };
+use eframe::epaint::text::LayoutJob;
 use eframe::epaint::Shadow;
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,9 @@ pub struct Fullscreen {
   on: bool,
   /// The window was fullscreen before the view began: leaving leaves it so.
   was_fullscreen: bool,
+  /// The last fullscreen state asked of the window, until the window reports it: a state the
+  /// compositor has not applied yet is not the window's own.
+  asked: Option<bool>,
   /// The window has reported being fullscreen since the view began.
   confirmed: bool,
   /// The input time of the last pointer movement.
@@ -67,7 +71,9 @@ impl Fullscreen {
     if self.on {
       return;
     }
-    self.was_fullscreen = ctx.input(|input| input.viewport().fullscreen) == Some(true);
+    self.settle(ctx);
+    self.was_fullscreen =
+      ctx.input(|input| input.viewport().fullscreen) == Some(true) && self.asked != Some(false);
     self.on = true;
     self.confirmed = self.was_fullscreen;
     self.woke = None;
@@ -79,7 +85,15 @@ impl Fullscreen {
     self.clock = true;
     self.lyrics = true;
     if !self.was_fullscreen {
+      self.asked = Some(true);
       ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+    }
+  }
+
+  /// Forgets the asked state once the window reports it. Call it every frame.
+  pub fn settle(&mut self, ctx: &Context) {
+    if self.asked.is_some() && ctx.input(|input| input.viewport().fullscreen) == self.asked {
+      self.asked = None;
     }
   }
 
@@ -90,6 +104,7 @@ impl Fullscreen {
     }
     self.on = false;
     if !self.was_fullscreen {
+      self.asked = Some(false);
       ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
     }
   }
@@ -121,6 +136,11 @@ impl Fullscreen {
         return;
       }
       _ => {}
+    }
+    if ui.input(|input| input.pointer.button_pressed(PointerButton::Extra1)) {
+      // The mouse's back button only leaves the view, like the key.
+      self.leave(&ctx);
+      return;
     }
     let pointer = ui.input(|input| input.pointer.latest_pos());
     let moved = pointer != self.pointer
@@ -215,7 +235,7 @@ impl Fullscreen {
     );
     let date_size = lerp(21.0, 13.3);
     let (time_text, date_text) = clock_text(chrono::Local::now().naive_local());
-    let time_font = style::semibold(time_size);
+    let time_font = style::bold(time_size);
     let date_font = style::regular(date_size);
     // The time has `line-height: 1`: a slot exactly its size tall, the glyphs centred in it.
     let date_height = ui
@@ -236,13 +256,12 @@ impl Fullscreen {
     );
     clock.spacing_mut().item_spacing.y = 0.0;
     let (slot, _) = clock.allocate_exact_size(vec2(area.width(), time_size), Sense::hover());
-    clock.painter().text(
-      slot.center(),
-      Align2::CENTER_CENTER,
-      time_text,
-      time_font,
-      palette.text,
-    );
+    // `letter-spacing: -.03em`.
+    let mut job = LayoutJob::simple_singleline(time_text, time_font, palette.text);
+    job.sections[0].format.extra_letter_spacing = -0.03 * time_size;
+    let galley = clock.painter().layout_job(job);
+    let at = slot.center() - galley.size() / 2.0;
+    clock.painter().galley(at, galley, palette.text);
     clock.add(Label::new(
       RichText::new(date_text)
         .font(date_font)
@@ -286,7 +305,8 @@ impl Fullscreen {
         spread: 0,
         color: Color32::from_black_alpha(0xdd),
       }
-      .as_shape(side, 18.0),
+      // The mock's spread is -8: a smaller box with the same offset and blur.
+      .as_shape(side.shrink(8.0), 18.0),
     );
     paint_cover(
       &card,
@@ -312,8 +332,11 @@ impl Fullscreen {
     let text = vec2(card.available_width(), COVER_SIDE);
     card.allocate_ui_with_layout(text, Layout::top_down(Align::Min), |ui| {
       ui.spacing_mut().item_spacing.y = 0.0;
-      // Two lines of about 1.2 x their size, a gap and the bar, centred on the cover.
-      ui.add_space((COVER_SIDE - (27.0 + 19.0) * 1.2 - 14.0 - 5.0) / 2.0);
+      // The two lines, a gap and the bar, centred on the cover by their measured heights.
+      let lines = ui.fonts_mut(|fonts| {
+        fonts.row_height(&style::semibold(27.0)) + fonts.row_height(&style::regular(19.0))
+      });
+      ui.add_space(((COVER_SIDE - lines - 14.0 - 5.0) / 2.0).max(0.0));
       ui.add(
         Label::new(
           RichText::new(&item.title)
@@ -362,17 +385,17 @@ impl Fullscreen {
     );
     row.set_opacity(opacity);
     row.spacing_mut().item_spacing.x = 8.0;
-    if pill(&mut row, palette, "Close", true, "close") {
+    if pill(&mut row, palette, "Close", true, false, "close") {
       let ctx = row.ctx().clone();
       self.leave(&ctx);
     }
-    self.lyrics ^= pill(&mut row, palette, "Lyrics", self.lyrics, "lyrics");
-    self.clock ^= pill(&mut row, palette, "Clock", self.clock, "clock");
+    self.lyrics ^= pill(&mut row, palette, "Lyrics", self.lyrics, true, "lyrics");
+    self.clock ^= pill(&mut row, palette, "Clock", self.clock, true, "clock");
   }
 }
 
 /// `.pill`: a dark capsule, 32 tall. Returns whether it was clicked.
-fn pill(ui: &mut Ui, palette: &Palette, label: &str, on: bool, id: &str) -> bool {
+fn pill(ui: &mut Ui, palette: &Palette, label: &str, on: bool, ring: bool, id: &str) -> bool {
   let font = style::medium(12.3);
   let galley = ui
     .painter()
@@ -385,7 +408,20 @@ fn pill(ui: &mut Ui, palette: &Palette, label: &str, on: bool, id: &str) -> bool
     CornerRadius::same(99),
     Color32::from_black_alpha(fill),
   );
-  let colour = if on { palette.text } else { palette.text_2 };
+  // The visualizer chips' rule: a ring in the highlight and full text while on.
+  if ring && on {
+    ui.painter().rect_stroke(
+      rect,
+      CornerRadius::same(99),
+      Stroke::new(1.5, palette.highlight),
+      StrokeKind::Inside,
+    );
+  }
+  let colour = if on || !ring {
+    palette.text
+  } else {
+    palette.text_2
+  };
   ui.painter()
     .text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
   response.clicked()
@@ -449,7 +485,7 @@ mod tests {
   use crate::egui_ui::model::{NowPlaying, PlaybackView};
   use crate::egui_ui::viz::VizSlot;
   use chrono::NaiveDate;
-  use eframe::egui::{Event, PointerButton, RawInput, ViewportId, ViewportInfo};
+  use eframe::egui::{Event, RawInput, ViewportId, ViewportInfo};
   use std::sync::Arc;
 
   fn at(h: u32, m: u32, s: u32, milli: u32) -> NaiveDateTime {
@@ -561,6 +597,23 @@ mod tests {
   }
 
   #[test]
+  fn entering_again_before_the_window_left_fullscreen_still_asks_and_leaves_it_again() {
+    let ctx = Context::default();
+    let mut view = Fullscreen::default();
+    commands(&ctx, Some(false), |ctx| view.enter(ctx));
+    commands(&ctx, Some(true), |ctx| view.leave(ctx));
+    // The compositor has not applied the leave yet: the window still says fullscreen.
+    let sent = commands(&ctx, Some(true), |ctx| view.enter(ctx));
+    assert!(matches!(sent[..], [ViewportCommand::Fullscreen(true)]));
+    assert!(!view.was_fullscreen);
+    let sent = commands(&ctx, Some(true), |ctx| view.leave(ctx));
+    assert!(matches!(sent[..], [ViewportCommand::Fullscreen(false)]));
+    // Once it reports the state, the memory is gone.
+    commands(&ctx, Some(false), |ctx| view.settle(ctx));
+    assert_eq!(view.asked, None);
+  }
+
+  #[test]
   fn the_controls_hide_after_the_mocks_idle_time_and_come_back_with_the_pointer() {
     assert!(!is_idle(10.0, 12.49));
     assert!(is_idle(10.0, 12.5));
@@ -600,6 +653,30 @@ mod tests {
       }],
     );
     assert!(!view.idle(), "a click wakes it too");
+  }
+
+  #[test]
+  fn the_mouse_back_button_leaves_the_view() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let slot = VizSlot::default();
+    let mut view = Fullscreen::default();
+    view.enter(&ctx);
+    let button = |pressed| Event::PointerButton {
+      pos: pos2(10.0, 10.0),
+      button: PointerButton::Extra1,
+      pressed,
+      modifiers: Default::default(),
+    };
+    frame(
+      &ctx,
+      &mut view,
+      &playing(false),
+      &slot,
+      1.0,
+      vec![button(true)],
+    );
+    assert!(!view.is_on());
   }
 
   #[test]

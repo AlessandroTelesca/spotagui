@@ -66,23 +66,23 @@ impl State {
     }
     if self.fullscreen.is_on() {
       match cmd {
-        Cmd::Fullscreen | Cmd::Escape => {
+        // Back from the view only leaves it; there is no page ahead of it.
+        Cmd::Fullscreen | Cmd::Escape | Cmd::GoBack => {
           self.fullscreen.leave(ctx);
           ctx.request_repaint();
           return;
         }
         // Their targets are not on screen.
-        Cmd::FocusSearch | Cmd::FocusFilter | Cmd::ShowQueue | Cmd::ShowHistory | Cmd::Devices => {
-          return
-        }
+        Cmd::GoForward
+        | Cmd::FocusSearch
+        | Cmd::FocusFilter
+        | Cmd::ShowQueue
+        | Cmd::ShowHistory
+        | Cmd::Devices => return,
         // A page of the window: the view ends and the page opens.
-        Cmd::Lyrics
-        | Cmd::Visualizer
-        | Cmd::Home
-        | Cmd::Library
-        | Cmd::LikedSongs
-        | Cmd::GoBack
-        | Cmd::GoForward => self.fullscreen.leave(ctx),
+        Cmd::Lyrics | Cmd::Visualizer | Cmd::Home | Cmd::Library | Cmd::LikedSongs => {
+          self.fullscreen.leave(ctx)
+        }
         _ => {}
       }
     }
@@ -153,6 +153,7 @@ pub fn show(
 ) -> Vec<Command> {
   let mut commands = Vec::new();
   let palette = &theme.app;
+  state.fullscreen.settle(ui.ctx());
   // The keys go first, so a widget that still holds the focus never also acts on them.
   for cmd in keys::poll(ui.ctx(), state.typing) {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
@@ -471,6 +472,21 @@ mod tests {
     assert_eq!(*state.content.pages.nav.current(), Page::Home);
     run(&mut state, &view, Cmd::GoBack);
     assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn back_in_the_fullscreen_view_only_leaves_it_and_forward_does_nothing() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    run(&mut state, &view, Cmd::LikedSongs);
+    run(&mut state, &view, Cmd::Fullscreen);
+    run(&mut state, &view, Cmd::GoBack);
+    assert!(!state.fullscreen.is_on());
+    assert_eq!(*state.content.pages.nav.current(), Page::LikedSongs);
+    run(&mut state, &view, Cmd::Fullscreen);
+    run(&mut state, &view, Cmd::GoForward);
+    assert!(state.fullscreen.is_on());
   }
 
   #[test]

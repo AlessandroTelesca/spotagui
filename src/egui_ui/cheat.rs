@@ -43,12 +43,25 @@ pub fn show(ctx: &Context, palette: &Palette) -> bool {
     .show(ctx, |ui| {
       ui.set_width(inner);
       ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+      // The sheet is as tall as its rows when the window allows (the card's own area would
+      // cut it short), and scrolls, with room kept for its bar, when it does not.
+      let room = (screen.height() - AROUND - 2.0 * f32::from(PAD_Y) - 2.0).max(100.0);
+      let height = sheet_height(ENTRIES.len()).min(room);
+      ui.spacing_mut().scroll.floating = false;
       ScrollArea::vertical()
-        .max_height((screen.height() - AROUND - 2.0 * f32::from(PAD_Y) - 2.0).max(100.0))
+        .min_scrolled_height(height)
+        .max_height(height)
         .auto_shrink([false, true])
         .show(ui, |ui| sheet(ui, palette, inner));
     });
   modal.should_close()
+}
+
+/// The height of the sheet for `entries` rows: the title, the rows two to a line, the note.
+fn sheet_height(entries: usize) -> f32 {
+  const TITLE: f32 = 12.0 + 44.0;
+  const NOTE: f32 = 14.0 + 22.0;
+  TITLE + entries.div_ceil(2) as f32 * ROW + NOTE
 }
 
 fn sheet(ui: &mut Ui, palette: &Palette, width: f32) {

@@ -36,38 +36,144 @@ const RUNTIME_WIND_DOWN: Duration = Duration::from_secs(2);
 pub fn run_spotagui() -> Result<()> {
   let began = Instant::now();
   let args: Vec<String> = std::env::args().skip(1).collect();
-  let has = |flag: &str| args.iter().any(|arg| arg == flag);
-  if has("--probe-first-frame") {
+  // Everything that is not a start is answered before the lock, the log, the config, the login
+  // or any window: a mistyped flag must never start the real player.
+  match parse_args(&args) {
+    Args::Help => {
+      println!("{USAGE}");
+      Ok(())
+    }
+    Args::Version => {
+      println!("spotagui {}", env!("CARGO_PKG_VERSION"));
+      Ok(())
+    }
+    Args::Unknown(arg) => {
+      eprintln!("unknown argument: {arg}\n{USAGE}");
+      std::process::exit(2);
+    }
     // Safe at any time: no log file, no instance lock, no login, no network.
-    return egui_ui::run_window(Mode::Probe, began);
-  }
-  if has("--probe-viz") {
+    Args::ProbeFirstFrame => egui_ui::run_window(Mode::Probe, began),
     // The engine's audio capture alone: no login, no Spotify, no window, no instance lock.
-    let seconds = flag_value(&args, "--probe-viz")
-      .and_then(|value| value.parse().ok())
-      .unwrap_or(5);
-    return probe_viz(seconds);
+    Args::ProbeViz(seconds) => probe_viz(seconds),
+    // Development flags: no engine, no lock, no login, no network through them.
+    Args::WriteDemo(dir) => egui_ui::demo::write_pages(std::path::Path::new(&dir)),
+    Args::Offline(dir) => egui_ui::run_window(Mode::Offline(dir), began),
+    Args::Start { debug } => {
+      super::start_logging(debug)?;
+      log::info!("spotagui {} starting up", env!("CARGO_PKG_VERSION"));
+      egui_ui::run_window(Mode::Engine(Box::new(spawn_engine)), began)
+    }
   }
-  // Development flags, hidden from `--help`: no engine, no lock, no login, no network through it.
-  if let Some(dir) = flag_value(&args, "--write-demo-pages") {
-    return egui_ui::demo::write_pages(std::path::Path::new(&dir));
-  }
-  if has("--offline") {
-    let dir = flag_value(&args, "--offline").map(std::path::PathBuf::from);
-    return egui_ui::run_window(Mode::Offline(dir), began);
-  }
-  super::start_logging(has("--debug"))?;
-  log::info!("spotagui {} starting up", env!("CARGO_PKG_VERSION"));
-  egui_ui::run_window(Mode::Engine(Box::new(spawn_engine)), began)
 }
 
-/// The value after `flag`, when there is one that is not another flag.
-fn flag_value(args: &[String], flag: &str) -> Option<String> {
-  let at = args.iter().position(|arg| arg == flag)?;
-  args
-    .get(at + 1)
-    .filter(|next| !next.starts_with("--"))
-    .cloned()
+const USAGE: &str = "usage: spotagui [OPTION]
+
+  (no arguments)             start the player
+  --offline [DIR]            demo window, no engine and no login (pages from DIR)
+  --write-demo-pages DIR     write the demo pages into DIR
+  --probe-first-frame        time the first frame and exit
+  --probe-viz [SECONDS]      read the audio capture for a while (default 5)
+  --debug                    start the player with debug logging
+  -h, --help                 show this text
+  -V, --version              show the version";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Args {
+  Start { debug: bool },
+  Offline(Option<std::path::PathBuf>),
+  WriteDemo(String),
+  ProbeFirstFrame,
+  ProbeViz(u64),
+  Help,
+  Version,
+  Unknown(String),
+}
+
+/// Reads the arguments (without the program name). Help, the version and a bad argument win over
+/// any mode wherever they stand.
+fn parse_args(args: &[String]) -> Args {
+  let mut mode = Args::Start { debug: false };
+  let mut debug = false;
+  let mut at = 0;
+  // The value after a flag, when there is one that is not another flag.
+  let value = |at: &mut usize| {
+    let next = args.get(*at + 1).filter(|next| !next.starts_with('-'));
+    if next.is_some() {
+      *at += 1;
+    }
+    next.cloned()
+  };
+  while let Some(arg) = args.get(at) {
+    match arg.as_str() {
+      "--help" | "-h" => return Args::Help,
+      "--version" | "-V" => return Args::Version,
+      "--debug" => debug = true,
+      "--probe-first-frame" => mode = Args::ProbeFirstFrame,
+      "--probe-viz" => {
+        mode = Args::ProbeViz(value(&mut at).and_then(|v| v.parse().ok()).unwrap_or(5));
+      }
+      "--offline" => mode = Args::Offline(value(&mut at).map(std::path::PathBuf::from)),
+      "--write-demo-pages" => match value(&mut at) {
+        Some(dir) => mode = Args::WriteDemo(dir),
+        None => return Args::Unknown(format!("{arg} needs a folder")),
+      },
+      other => return Args::Unknown(other.to_owned()),
+    }
+    at += 1;
+  }
+  match mode {
+    Args::Start { .. } => Args::Start { debug },
+    other => other,
+  }
+}
+
+#[cfg(test)]
+mod args_tests {
+  use super::*;
+
+  fn parse(args: &[&str]) -> Args {
+    parse_args(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+  }
+
+  #[test]
+  fn no_arguments_start_the_player_and_debug_only_turns_the_log_up() {
+    assert_eq!(parse(&[]), Args::Start { debug: false });
+    assert_eq!(parse(&["--debug"]), Args::Start { debug: true });
+  }
+
+  #[test]
+  fn the_development_modes_take_their_values() {
+    assert_eq!(
+      parse(&["--offline", "pages"]),
+      Args::Offline(Some("pages".into()))
+    );
+    assert_eq!(parse(&["--offline"]), Args::Offline(None));
+    assert_eq!(
+      parse(&["--write-demo-pages", "d"]),
+      Args::WriteDemo("d".into())
+    );
+    assert_eq!(parse(&["--probe-first-frame"]), Args::ProbeFirstFrame);
+    assert_eq!(parse(&["--probe-viz"]), Args::ProbeViz(5));
+    assert_eq!(parse(&["--probe-viz", "9"]), Args::ProbeViz(9));
+  }
+
+  #[test]
+  fn help_version_and_unknown_arguments_never_start_anything() {
+    assert_eq!(parse(&["--help"]), Args::Help);
+    assert_eq!(parse(&["-h"]), Args::Help);
+    assert_eq!(parse(&["--version"]), Args::Version);
+    assert_eq!(parse(&["-V"]), Args::Version);
+    assert_eq!(parse(&["--bogus"]), Args::Unknown("--bogus".into()));
+    // Wherever it stands, and ahead of a mode.
+    assert_eq!(
+      parse(&["--offline", "x", "--bogus"]),
+      Args::Unknown("--bogus".into())
+    );
+    assert_eq!(parse(&["--debug", "-h"]), Args::Help);
+    assert_eq!(parse(&["stray"]), Args::Unknown("stray".into()));
+    assert!(matches!(parse(&["--write-demo-pages"]), Args::Unknown(_)));
+  }
 }
 
 /// Starts the engine thread. The window is already up, so nothing here delays the first frame.
