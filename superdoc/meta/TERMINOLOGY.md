@@ -1,0 +1,39 @@
+# Terminology
+
+Project-specific vocabulary. When the user uses a term defined here, use the same
+meaning.
+
+**If the user uses a non-standard term that is not defined here, ask what they mean by
+it before acting on it.** Once its meaning is clear, add it to this file. Keep this
+file up to date automatically: whenever the user introduces or clarifies a term, add or
+amend the entry here.
+
+**Keep every entry short: what the term is, and where to read more.** One or two
+sentences, about 200 characters. Details, behaviour, option names, history and rationale
+belong on the linked doc page. If that page doesn't exist and there is more to say, write
+the page; don't grow the entry. When you amend an entry, trim it to this form instead of
+appending. This file stays in context for the whole session.
+
+## Terms
+
+- **spotagui** — this fork's native egui window (`src/egui_ui/`, `src/runtime/egui.rs`, bin `spotagui`, feature `spotagui`). See `superdoc/architecture/overview.md`.
+- **spotatui** — the upstream terminal Spotify client this repo forks; also names its terminal frontend and its config folders.
+- **the engine** — everything outside the spotagui files: `App`, the driver, the IoEvent pump, Spotify and source code. Upstream-owned, documented in the `AGENTS.md` files.
+- **snapshot / view** — `egui_ui/model.rs:Snapshot`, the window's per-frame read-only copy; each part is an `Arc` view struct (`PlaybackView`, `CollectionView`, ...) built by the Publisher.
+- **Publisher** — `egui_ui/publish.rs:Publisher`, engine-side: turns changed `App` state into views and wakes the window.
+- **Command** — `egui_ui/link.rs:Command`, what a window region asks for; routed by `Window::dispatch`, usually becoming an `Action` or `IoEvent` on the engine thread.
+- **page** — one entry of the navigation history (`nav.rs:Page`): Home, Library, a collection, Lyrics, Visualizer or Party.
+- **collection page** — a Playlist, Album, Artist, Podcast or Liked Songs page: a cover hero plus a track table, built from a `CollectionView`.
+- **strip** — ambiguous: the content area's top strip (`pages/strip.rs`: back/forward, tabs) or the small layout's now-playing strip (`bar/small.rs`). Say which.
+- **now column** — the left column (`now/`): big cover, title block, Queue | History tabs and lists.
+- **player bar** — the bottom bar (`bar/`, 88 points high): now playing, transport and scrubber, volume and device.
+- **small layout** — the "MP3 player" layout (`layout.rs:Form::Small`), one column with two screens: Player and Content (`shell.rs:Screen`).
+- **omnibox** — the search and command box (`pages/omni.rs`); a leading `>` lists commands.
+- **mosaic** — the synthetic 2x2 cover of a playlist with no picture, from its first four track covers (`cache/mosaic.rs`).
+- **backfill** — the paced background lookup of mosaic covers for image-less playlists (`cache/backfill.rs`).
+- **page cache** — `cache::Pages`: one JSON snapshot per page on disk, shown stale at the next start until the engine republishes.
+- **cover cache** — `cache::Covers`: cover bytes on disk (size-capped LRU) plus decoded textures in memory.
+- **dynamic colour source** — which cover tints the window (`theme.rs:Source`: opened page, playing context, playing track), chosen by the `Colouring` setting.
+- **Soloist** — Spotify's own player binary, an alternative to the built-in librespot engine (`behavior.playback_engine`); see `src/infra/soloist/AGENTS.md`.
+- **party** — the engine's listening party (host or join with a code); the window only shows it (`pages/party.rs`).
+- **offline / demo mode** — `spotagui --offline`: the window with no engine and invented data (`offline.rs`, `demo.rs`). See `superdoc/architecture/building-and-testing.md`.
