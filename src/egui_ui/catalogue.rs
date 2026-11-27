@@ -2,6 +2,7 @@
 //! has not loaded yet keeps what the previous view (often last session's file) held, so a
 //! restart's library is never replaced by an empty one while the engine is still fetching.
 
+use super::cache::Mosaics;
 use super::model::{Card, CardKind, HomeView, LibraryView, Node, Shelf};
 use crate::core::app::{App, DiscoverShelf, PlaylistFolderNode, PlaylistFolderNodeType};
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, PlaylistInfo, ShowInfo, TrackInfo};
@@ -222,6 +223,20 @@ fn playlist_tree(app: &App) -> Vec<Node> {
   pinned_first(pinned, rest, |node| {
     node.card.kind != CardKind::Folder && pins.contains(&node.card.uri.as_str())
   })
+}
+
+/// Gives every playlist card without a picture of its own its mosaic, when it has one.
+pub fn dress(view: &mut LibraryView, mosaics: &Mosaics) {
+  fn walk(nodes: &mut [Node], mosaics: &Mosaics) {
+    for node in nodes {
+      if node.card.kind == CardKind::Folder {
+        walk(&mut node.children, mosaics);
+      } else if node.card.kind == CardKind::Playlist {
+        node.card.image_url = mosaics.dress(&node.card.uri, node.card.image_url.as_deref());
+      }
+    }
+  }
+  walk(&mut view.playlists, mosaics);
 }
 
 /// The Library view, and whether the playlists (its main section) came fresh from the engine.
@@ -500,5 +515,42 @@ mod tests {
     let shelves = made_for_you(&[shelf("Daily", 9), shelf("Empty", 0)]);
     assert_eq!(shelves.len(), 1);
     assert_eq!(shelves[0].cards.len(), MADE_PER_SHELF);
+  }
+
+  #[test]
+  fn library_cards_without_a_picture_get_their_mosaic_and_the_others_keep_theirs() {
+    let mut mosaics = Mosaics::default();
+    let covers = ["a", "b", "c", "d"].map(str::to_owned);
+    mosaics.set("spotify:playlist:a".into(), covers.clone());
+    mosaics.set("spotify:playlist:b".into(), covers.clone());
+    let card = |id: &str, image: Option<&str>| Node {
+      card: Card {
+        kind: CardKind::Playlist,
+        uri: format!("spotify:playlist:{id}"),
+        name: id.into(),
+        sub: String::new(),
+        image_url: image.map(str::to_owned),
+        pinned: false,
+      },
+      children: Vec::new(),
+    };
+    let mut view = LibraryView {
+      playlists: vec![card("a", None), card("b", Some("own")), card("c", None)],
+      ..LibraryView::default()
+    };
+    dress(&mut view, &mosaics);
+    let shown: Vec<_> = view
+      .playlists
+      .iter()
+      .map(|n| n.card.image_url.clone())
+      .collect();
+    assert_eq!(
+      shown,
+      vec![
+        Some(crate::egui_ui::cache::mosaic_key(&covers)),
+        Some("own".into()),
+        None
+      ]
+    );
   }
 }

@@ -36,6 +36,8 @@ pub enum PageKey {
   Home,
   Library,
   Search,
+  /// The four covers of each playlist without a picture of its own.
+  Mosaics,
   Playlist(String),
   Album(String),
   Artist(String),
@@ -71,6 +73,7 @@ impl PageKey {
       PageKey::Home => "home.json".into(),
       PageKey::Library => "library.json".into(),
       PageKey::Search => "search.json".into(),
+      PageKey::Mosaics => "mosaics.json".into(),
       PageKey::Playlist(id) => with_id("playlist", id),
       PageKey::Album(id) => with_id("album", id),
       PageKey::Artist(id) => with_id("artist", id),

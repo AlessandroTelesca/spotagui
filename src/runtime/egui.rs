@@ -10,9 +10,13 @@ use super::startup::{prepare_frontend, shutdown_frontend, FrontendHandles};
 use crate::core::app::{App, PlaybackOwner};
 use crate::core::driver::{Driver, TickEnv, VizNeed};
 use crate::core::i18n::system_language;
-use crate::egui_ui::publish::Publisher;
+use crate::egui_ui::publish::{Lookup, Publisher};
 use crate::egui_ui::viz::{self, Feed, BARS};
 use crate::egui_ui::{self, Engine, EngineLink, Inbound, Load, Mode, Phase};
+use crate::infra::network::mapping::playlist_items_page;
+use crate::infra::network::requests::{
+  is_forbidden_error, is_not_found_error, spotify_get_typed_for,
+};
 use crate::infra::network::IoEvent;
 use anyhow::Result;
 use std::sync::mpsc;
@@ -398,6 +402,7 @@ async fn serve_until_quit(
     }
   };
   tokio::pin!(ctrl_c);
+  let (lookups_tx, mut lookups) = tokio::sync::mpsc::unbounded_channel::<(String, Lookup)>();
   loop {
     tokio::select! {
       _ = ticks.tick() => {
@@ -426,6 +431,20 @@ async fn serve_until_quit(
           request_history(&mut app);
         }
         publisher.publish(&app, now);
+        // The covers of an image-less playlist's first tracks, one playlist at a time, off
+        // the engine's own queue: a plain read that touches no `App` state.
+        if let Some(uri) = publisher.backfill_next(&app, now) {
+          let tx = lookups_tx.clone();
+          tokio::spawn(async move {
+            let found = first_covers(&uri).await;
+            let _ = tx.send((uri, found));
+          });
+        }
+      }
+      Some((uri, found)) = lookups.recv() => {
+        let app = app.lock().await;
+        publisher.backfill_done(&uri, found, Instant::now());
+        publisher.publish(&app, Instant::now());
       }
       _ = frames.tick(), if feed.streaming(available, Instant::now()) => {
         if let Some(spectrum) = driver.spectrum(BARS) {
@@ -459,6 +478,46 @@ async fn serve_until_quit(
         Some(Inbound::Quit) | None => return Stop::Window,
       },
       () = &mut ctrl_c => return Stop::Signal,
+    }
+  }
+}
+
+/// How many tracks the background read asks for: enough to find four different covers.
+const COVER_LOOKUP_TRACKS: u32 = 10;
+
+/// The first tracks of a playlist through the request funnel (rate-limit window included), as
+/// the cover URLs the track table would show. Nothing is written to `App`.
+async fn first_covers(uri: &str) -> Lookup {
+  let Some(id) = uri.strip_prefix("spotify:playlist:") else {
+    return Lookup::Skip;
+  };
+  let query = [
+    ("limit", COVER_LOOKUP_TRACKS.to_string()),
+    ("offset", "0".to_owned()),
+  ];
+  let path = format!("playlists/{id}/items");
+  match spotify_get_typed_for::<rspotify::model::Page<rspotify::model::PlaylistItem>>(&path, &query)
+    .await
+  {
+    Ok(page) => {
+      let page = playlist_items_page(&page);
+      let covers = page
+        .items
+        .iter()
+        .filter_map(|(_, item)| match item {
+          crate::core::plugin_api::PlayableInfo::Track(track) => track.image_url.clone(),
+          _ => None,
+        })
+        .collect();
+      Lookup::Covers {
+        covers,
+        complete: page.next.is_none(),
+      }
+    }
+    Err(e) if is_forbidden_error(&e) || is_not_found_error(&e) => Lookup::Skip,
+    Err(e) => {
+      log::debug!("[mosaic] {uri} not read: {e}");
+      Lookup::Stop
     }
   }
 }

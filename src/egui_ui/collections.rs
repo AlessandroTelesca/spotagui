@@ -5,7 +5,7 @@
 //! keeps the view it published before. A page's header and its rows always come from the same
 //! build, so they cannot belong to different pages.
 
-use super::cache::PageKey;
+use super::cache::{pick, Mosaics, PageKey};
 use super::catalogue::{album_card, artist_card};
 use super::model::{CollectionView, Kind};
 use crate::core::app::{AlbumTableContext, App, EpisodeTableContext};
@@ -54,6 +54,28 @@ pub fn playlist_view(app: &App) -> Option<CollectionView> {
     liked: liked_among(app, &table.tracks),
     ..CollectionView::default()
   })
+}
+
+/// Gives a playlist page without a picture of its own the mosaic of its first four tracks'
+/// covers (remembered for the Library and the other views); true when that changed the
+/// remembered covers. The rows that landed so far are enough once four distinct covers are
+/// in; fewer wait for the whole list.
+pub fn dress_playlist(view: &mut CollectionView, mosaics: &mut Mosaics) -> bool {
+  let own = view.image_url.as_deref().is_some_and(|url| !url.is_empty());
+  let moved = if own {
+    mosaics.forget(&view.key)
+  } else {
+    let covers = pick(
+      view
+        .tracks
+        .iter()
+        .filter_map(|track| track.image_url.as_deref()),
+      !view.has_more,
+    );
+    covers.is_some_and(|covers| mosaics.set(view.key.clone(), covers))
+  };
+  view.image_url = mosaics.dress(&view.key, view.image_url.as_deref());
+  moved
 }
 
 /// The album page the engine holds (its tracks come with the album).
@@ -309,5 +331,67 @@ mod tests {
     let app = App::default();
     assert!(album_view(&app).is_none() && artist_view(&app).is_none());
     assert!(show_view(&app).is_none() && liked_view(&app).is_none());
+  }
+
+  fn view_with_covers(covers: &[&str], image: Option<&str>, has_more: bool) -> CollectionView {
+    CollectionView {
+      kind: Kind::Playlist,
+      key: "spotify:playlist:p".into(),
+      image_url: image.map(str::to_owned),
+      tracks: covers
+        .iter()
+        .map(|cover| TrackInfo {
+          image_url: (!cover.is_empty()).then(|| (*cover).to_owned()),
+          ..demo::track("t", "Artist", 1)
+        })
+        .collect(),
+      has_more,
+      ..CollectionView::default()
+    }
+  }
+
+  #[test]
+  fn a_playlist_without_a_picture_shows_the_mosaic_of_its_first_four_covers() {
+    let mut mosaics = Mosaics::default();
+    let mut view = view_with_covers(&["a", "", "b", "a", "c", "d", "e"], None, true);
+    assert!(dress_playlist(&mut view, &mut mosaics));
+    assert_eq!(
+      view.image_url,
+      Some(crate::egui_ui::cache::mosaic_key(
+        &["a", "b", "c", "d"].map(str::to_owned)
+      ))
+    );
+    // The same rows again (a fresh build from the engine) change nothing.
+    let mut again = view_with_covers(&["a", "", "b", "a", "c", "d", "e"], None, true);
+    assert!(!dress_playlist(&mut again, &mut mosaics));
+    assert_eq!(again.image_url, view.image_url);
+  }
+
+  #[test]
+  fn a_playlist_with_few_covers_waits_for_its_rows_then_shows_the_first_alone() {
+    let mut mosaics = Mosaics::default();
+    let mut paging = view_with_covers(&["a", "b"], None, true);
+    assert!(!dress_playlist(&mut paging, &mut mosaics));
+    assert_eq!(paging.image_url, None);
+    let mut done = view_with_covers(&["a", "b"], None, false);
+    assert!(dress_playlist(&mut done, &mut mosaics));
+    assert_eq!(
+      done.image_url,
+      Some(crate::egui_ui::cache::mosaic_key(
+        &["a"; 4].map(str::to_owned)
+      ))
+    );
+    let mut none = view_with_covers(&["", ""], None, false);
+    assert!(!dress_playlist(&mut none, &mut Mosaics::default()));
+    assert_eq!(none.image_url, None);
+  }
+
+  #[test]
+  fn a_playlist_with_its_own_picture_never_gets_a_mosaic() {
+    let mut mosaics = Mosaics::default();
+    let mut view = view_with_covers(&["a", "b", "c", "d"], Some("own"), false);
+    assert!(!dress_playlist(&mut view, &mut mosaics));
+    assert_eq!(view.image_url.as_deref(), Some("own"));
+    assert_eq!(mosaics.cover_of("spotify:playlist:p"), None);
   }
 }
