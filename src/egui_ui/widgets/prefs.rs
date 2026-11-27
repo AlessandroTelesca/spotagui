@@ -250,6 +250,25 @@ pub fn segmented(
   enabled: bool,
   id: Id,
 ) -> Option<String> {
+  segmented_within(ui, palette, options, current, enabled, id, f32::INFINITY)
+}
+
+/// The padding each side of a segment's label: the mock's 14, less when the control would not
+/// fit in `max_width` (floored at 3 so the labels stay apart).
+fn segment_pad(max_width: f32, words: f32, count: usize) -> f32 {
+  ((max_width - 8.0 - words) / (2.0 * count.max(1) as f32)).clamp(3.0, 14.0)
+}
+
+/// `segmented` that shrinks its padding to fit `max_width`, for a row narrower than the mock's.
+pub fn segmented_within(
+  ui: &mut Ui,
+  palette: &Palette,
+  options: &[(String, String)],
+  current: &str,
+  enabled: bool,
+  id: Id,
+  max_width: f32,
+) -> Option<String> {
   let font = style::medium(12.9);
   let galleys: Vec<_> = options
     .iter()
@@ -258,7 +277,9 @@ pub fn segmented(
         .layout_no_wrap(label.clone(), font.clone(), palette.text_2)
     })
     .collect();
-  let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 28.0).collect();
+  let words: f32 = galleys.iter().map(|g| g.size().x).sum();
+  let pad = segment_pad(max_width, words, galleys.len());
+  let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * pad).collect();
   let total = widths.iter().sum::<f32>() + 6.0 + 2.0;
   let (rect, _) = ui.allocate_exact_size(vec2(total, PILL_HEIGHT + 8.0), Sense::hover());
   let painter = ui.painter();

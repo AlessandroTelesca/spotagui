@@ -390,7 +390,13 @@ impl CollectionView {
       sub: track.artists.join(", "),
       album: &track.album,
       duration_ms: track.duration_ms,
-      image_url: track.image_url.as_deref().or(self.image_url.as_deref()),
+      // Only an album's tracks share the page's picture; on a playlist or an artist page it is
+      // the mosaic or the artist's photo, which is not the track's cover.
+      image_url: track.image_url.as_deref().or(if self.kind == Kind::Album {
+        self.image_url.as_deref()
+      } else {
+        None
+      }),
       uri: track.uri.as_deref(),
       id: track.id.as_deref(),
     })
@@ -912,6 +918,45 @@ mod tests {
     assert_eq!(quality_label(Some("  Vorbis 320 ")), Some("Vorbis 320"));
     assert_eq!(quality_label(Some("   ")), None);
     assert_eq!(quality_label(None), None);
+  }
+
+  #[test]
+  fn a_row_without_a_cover_of_its_own_falls_back_to_the_page_picture_only_on_album_and_show_pages()
+  {
+    let page = "https://example.org/page.jpg";
+    let track = crate::egui_ui::demo::track("Song", "Artist", 1);
+    let episode = EpisodeInfo {
+      id: None,
+      uri: None,
+      name: "Episode".into(),
+      duration_ms: 0,
+      show_name: String::new(),
+      description: String::new(),
+      release_date: String::new(),
+      is_playable: true,
+      resume_point: None,
+      image_url: None,
+    };
+    let of = |kind| CollectionView {
+      kind,
+      image_url: Some(page.into()),
+      tracks: vec![track.clone()],
+      episodes: vec![episode.clone()],
+      ..CollectionView::default()
+    };
+    let cover = |kind| of(kind).line(0).unwrap().image_url.map(str::to_owned);
+    assert_eq!(cover(Kind::Album).as_deref(), Some(page));
+    assert_eq!(cover(Kind::Podcast).as_deref(), Some(page));
+    for kind in [Kind::Playlist, Kind::Artist, Kind::Liked] {
+      assert_eq!(cover(kind), None, "{kind:?}");
+    }
+    // A cover of its own always wins.
+    let mut own = of(Kind::Playlist);
+    own.tracks[0].image_url = Some("https://example.org/own.jpg".into());
+    assert_eq!(
+      own.line(0).unwrap().image_url,
+      Some("https://example.org/own.jpg")
+    );
   }
 
   #[test]

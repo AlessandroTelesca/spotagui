@@ -78,6 +78,16 @@ fn row_menu(
   }
 }
 
+/// A queue row's trailing button: the remove ✕ only on a row the app queued itself, an empty
+/// slot of the same size on the others (so rows do not shift).
+fn queue_trailing(removable: bool, always_shown: bool) -> Trailing {
+  match (removable, always_shown) {
+    (false, _) => Trailing::Blank,
+    (true, true) => Trailing::RemoveShown,
+    (true, false) => Trailing::Remove,
+  }
+}
+
 pub fn queue(
   ui: &mut Ui,
   view: &Snapshot,
@@ -88,11 +98,6 @@ pub fn queue(
   opens: &mut Vec<Card>,
 ) {
   let queue = &view.queue;
-  let remove = if always_remove {
-    Trailing::RemoveShown
-  } else {
-    Trailing::Remove
-  };
   list(
     ui,
     "now-queue",
@@ -103,17 +108,26 @@ pub fn queue(
       let Some(row) = queue.row(i) else { return };
       let id = Id::unique(("now-queue-row", i));
       let tip = format!("{}\n{}", row.title, row.artists);
-      let result = track_row(ui, palette, covers, id, &row, remove, &tip);
+      // Only what the app queued can be taken out (the engine's own queue is Spotify's).
+      let removable = i < queue.native.len();
+      let result = track_row(
+        ui,
+        palette,
+        covers,
+        id,
+        &row,
+        queue_trailing(removable, always_remove),
+        &tip,
+      );
       if result.clicked {
         out.extend(play_queue_item(&row, i));
       }
       if result.trailing_clicked {
         out.extend(remove_queue_item(&row, i));
       }
-      // Only what the app queued can be taken out (the engine's own queue is Spotify's).
       let place = Place::Queue {
         position: i,
-        removable: i < queue.native.len(),
+        removable,
       };
       row_menu(&result.response, view, palette, &row, place, out, opens);
     },
@@ -255,6 +269,14 @@ mod tests {
       remove_queue_item(&row, 3),
       Some(Command::act(Action::RemoveFromQueue { uri, position: 3 }))
     );
+  }
+
+  #[test]
+  fn only_a_row_the_app_queued_offers_the_remove_button_and_the_others_keep_its_slot() {
+    assert_eq!(queue_trailing(true, false), Trailing::Remove);
+    assert_eq!(queue_trailing(true, true), Trailing::RemoveShown);
+    assert_eq!(queue_trailing(false, false), Trailing::Blank);
+    assert_eq!(queue_trailing(false, true), Trailing::Blank);
   }
 
   #[test]

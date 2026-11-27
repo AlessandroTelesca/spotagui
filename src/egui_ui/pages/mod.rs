@@ -102,6 +102,8 @@ impl State {
   pub fn focus_filter(&self, ctx: &egui::Context) {
     let id = match self.nav.current() {
       Page::Home => return,
+      // An artist's page has no filter to focus.
+      Page::Artist(_) => return,
       Page::Library => "library-filter",
       _ => collection::FILTER_ID,
     };
@@ -379,13 +381,32 @@ pub fn show(
           out.commands.extend(state.open(page, view, at));
         }
       }
-      Pick::Play(card) => out.commands.push(Command::act(Action::PlayContext {
-        uri: card.uri,
-        offset: None,
-      })),
+      Pick::Play(card) => match play_pick(&card, view) {
+        Some(commands) => out.commands.extend(commands),
+        // The liked songs are not loaded: open their page, which loads them.
+        None => {
+          if let Some(page) = Pick::page(&card) {
+            out.commands.extend(state.open(page, view, at));
+          }
+        }
+      },
     }
   }
   out
+}
+
+/// What a card's play button sends. The liked songs have no context, so they play what the Liked
+/// page's own Play button plays (`collection::play_all`) and, until that page is loaded, `None`.
+fn play_pick(card: &Card, view: &Snapshot) -> Option<Vec<Command>> {
+  if card.uri != library::LIKED_URI {
+    return Some(vec![Command::act(Action::PlayContext {
+      uri: card.uri.clone(),
+      offset: None,
+    })]);
+  }
+  let content = collection::content_of(&Page::LikedSongs, view);
+  let liked = content.view().filter(|liked| liked.len() > 0)?;
+  Some(collection::play_all(liked, false))
 }
 
 /// The page area's scroll area: one offset per page, the area's full width so the scroll bar
@@ -469,6 +490,37 @@ mod tests {
       ..LibraryView::default()
     });
     view
+  }
+
+  #[test]
+  fn the_liked_card_plays_the_liked_songs_the_way_the_liked_pages_play_button_does() {
+    use crate::egui_ui::model::{Collections, Kind};
+    let liked = card(CardKind::Playlist, library::LIKED_URI);
+    // Not loaded yet: nothing to play, so the caller opens the page.
+    assert_eq!(play_pick(&liked, &Snapshot::default()), None);
+    let view = crate::egui_ui::model::CollectionView {
+      kind: Kind::Liked,
+      key: "liked".into(),
+      tracks: vec![crate::egui_ui::demo::track("Song", "Artist", 1)],
+      total: 1,
+      ..Default::default()
+    };
+    let expected = collection::play_all(&view, false);
+    let mut snapshot = Snapshot::default();
+    snapshot.collections = std::sync::Arc::new(Collections {
+      liked: Some(std::sync::Arc::new(view)),
+      ..Collections::default()
+    });
+    assert_eq!(play_pick(&liked, &snapshot), Some(expected));
+    // Any other card plays its context.
+    let album = card(CardKind::Album, "spotify:album:abc");
+    assert_eq!(
+      play_pick(&album, &snapshot),
+      Some(vec![Command::act(Action::PlayContext {
+        uri: "spotify:album:abc".into(),
+        offset: None
+      })])
+    );
   }
 
   #[test]

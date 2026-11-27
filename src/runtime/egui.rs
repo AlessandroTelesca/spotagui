@@ -59,7 +59,9 @@ pub fn run_spotagui() -> Result<()> {
     Args::ProbeFirstFrame => egui_ui::run_window(Mode::Probe, began),
     // The engine's audio capture alone: no login, no Spotify, no window, no instance lock.
     Args::ProbeViz(seconds) => probe_viz(seconds),
-    // Development flags: no engine, no lock, no login, no network through them.
+    // Development flags: no engine, no lock, no login, so no Spotify. `--offline` still fetches
+    // the real cover URLs of its pages over the network (plain HTTPS, no credentials);
+    // `--write-demo-pages` touches no network.
     Args::WriteDemo(dir) => egui_ui::demo::write_pages(std::path::Path::new(&dir)),
     Args::Offline(dir) => egui_ui::run_window(Mode::Offline(dir), began),
     Args::Start { debug } => {

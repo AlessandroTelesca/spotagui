@@ -15,6 +15,7 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::catalogue::count_label;
 use crate::egui_ui::collections::page_key;
 use crate::egui_ui::link::Command;
+use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
 use crate::egui_ui::nav::Page;
 use crate::egui_ui::style::{self, mix, Palette};
@@ -481,6 +482,14 @@ pub fn show(
   });
 }
 
+/// Under this page width (a window of about 480 less the page's gutters) the hero stacks its
+/// picture above the title, for every kind of page.
+const STACK_BELOW: f32 = 440.0;
+
+fn hero_stacked(width: f32) -> bool {
+  width < STACK_BELOW
+}
+
 /// `.hero`: the cover and, bottom aligned beside it, the kind, the title and the line, on a
 /// wash of the page's highlight that fades out at the top and the bottom.
 fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
@@ -491,9 +500,7 @@ fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
   let top = ui.cursor().top() - 6.0;
   // `.hero{padding:34px 24px 22px; margin:-6px -20px 0}` in a page with a 6 point top inset.
   ui.add_space(14.0);
-  ui.horizontal_top(|ui| {
-    ui.spacing_mut().item_spacing.x = 26.0;
-    ui.add_space(4.0);
+  let picture = |ui: &mut Ui| {
     let rect = cover(
       ui,
       palette,
@@ -511,9 +518,28 @@ fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
         palette.highlight,
       );
     }
-    let width = ui.available_width().max(60.0);
-    hero_text(ui, palette, hero, side, narrow, width);
-  });
+  };
+  if hero_stacked(ui.available_width()) {
+    // Too narrow for a title beside the picture: the picture on top, the title below it at the
+    // full width.
+    ui.vertical(|ui| {
+      ui.spacing_mut().item_spacing.y = 16.0;
+      ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        picture(ui);
+      });
+      let width = ui.available_width().max(60.0);
+      hero_text(ui, palette, hero, 0.0, true, width);
+    });
+  } else {
+    ui.horizontal_top(|ui| {
+      ui.spacing_mut().item_spacing.x = 26.0;
+      ui.add_space(4.0);
+      picture(ui);
+      let width = ui.available_width().max(60.0);
+      hero_text(ui, palette, hero, side, narrow, width);
+    });
+  }
   ui.add_space(22.0);
   // The wash: transparent, the highlight at 13% from 55% of the way down, transparent again.
   let area = ui.clip_rect();
@@ -586,8 +612,14 @@ fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: boo
 }
 
 /// A pill button of the hero's action row: 40 high, 20 of padding, an icon and a word.
-fn pill(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str, primary: bool) -> egui::Response {
-  let colour = if primary {
+fn pill(
+  ui: &mut Ui,
+  palette: &Palette,
+  icon: Option<Icon>,
+  label: &str,
+  look: Look,
+) -> egui::Response {
+  let colour = if look == Look::Primary {
     palette.on_accent
   } else {
     palette.text
@@ -595,36 +627,61 @@ fn pill(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str, primary: bool) 
   let galley = ui
     .painter()
     .layout_no_wrap(label.to_owned(), style::semibold(14.0), colour);
-  let width = 20.0 + 18.0 + 8.0 + galley.size().x + 20.0;
+  let icon_room = if icon.is_some() { 18.0 + 8.0 } else { 0.0 };
+  let width = 20.0 + icon_room + galley.size().x + 20.0;
   let (rect, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
   let id = Id::unique(("collection-pill", label));
   let response = ui.interact(rect, id, Sense::click());
   let hover = ui
     .ctx()
     .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
-  let fill = if primary {
-    mix(palette.accent, Color32::WHITE, 0.1 * hover)
-  } else {
-    mix(palette.raised_hover, Color32::WHITE, 0.07 * hover)
-  };
-  ui.painter().rect_filled(rect, CornerRadius::same(99), fill);
-  icon.paint(
-    ui.painter(),
-    Rect::from_center_size(
-      pos2(rect.left() + 20.0 + 9.0, rect.center().y),
-      vec2(18.0, 18.0),
-    ),
-    colour,
-  );
+  match look {
+    Look::Primary => {
+      let fill = mix(palette.accent, Color32::WHITE, 0.1 * hover);
+      ui.painter().rect_filled(rect, CornerRadius::same(99), fill);
+    }
+    Look::Secondary => {
+      let fill = mix(palette.raised_hover, Color32::WHITE, 0.07 * hover);
+      ui.painter().rect_filled(rect, CornerRadius::same(99), fill);
+    }
+    Look::Outline => {
+      let fill = mix(Color32::TRANSPARENT, palette.raised, hover);
+      ui.painter().rect(
+        rect,
+        CornerRadius::same(99),
+        fill,
+        Stroke::new(1.0, mix(palette.hairline, palette.text_2, hover)),
+        egui::StrokeKind::Inside,
+      );
+    }
+  }
+  if let Some(icon) = icon {
+    icon.paint(
+      ui.painter(),
+      Rect::from_center_size(
+        pos2(rect.left() + 20.0 + 9.0, rect.center().y),
+        vec2(18.0, 18.0),
+      ),
+      colour,
+    );
+  }
   ui.painter().galley(
     pos2(
-      rect.left() + 20.0 + 18.0 + 8.0,
+      rect.left() + 20.0 + icon_room,
       rect.center().y - galley.size().y / 2.0,
     ),
     galley,
     colour,
   );
   response
+}
+
+/// How an action pill looks: the accent call to action, the filled secondary, or an outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+  Primary,
+  Secondary,
+  Outline,
 }
 
 /// `.acts`: Play, Shuffle, the keep-in-library button, the "more" menu, and the filter at the right.
@@ -639,10 +696,12 @@ fn actions(
   ui.add_space(18.0);
   ui.horizontal_wrapped(|ui| {
     ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-    if pill(ui, palette, Icon::Play, "Play", true).clicked() {
+    if pill(ui, palette, Some(Icon::Play), "Play", Look::Primary).clicked() {
       commands.extend(play_all(view, false));
     }
-    if view.kind != Kind::Podcast && pill(ui, palette, Icon::Shuffle, "Shuffle", false).clicked() {
+    if view.kind != Kind::Podcast
+      && pill(ui, palette, Some(Icon::Shuffle), "Shuffle", Look::Secondary).clicked()
+    {
       commands.extend(play_all(view, true));
     }
     match (view.kind, pinned) {
@@ -663,12 +722,13 @@ fn actions(
         }
       }
       (Kind::Artist, _) => {
-        let (icon, label) = if view.saved {
-          (Icon::HeartFilled, "Following")
+        // Text only: an outline to follow, the filled secondary once followed.
+        let (label, look) = if view.saved {
+          ("Following", Look::Secondary)
         } else {
-          (Icon::Heart, "Follow")
+          ("Follow", Look::Outline)
         };
-        if pill(ui, palette, icon, label, false)
+        if pill(ui, palette, None, label, look)
           .on_hover_text(if view.saved {
             "Following · click to unfollow"
           } else {
@@ -723,7 +783,9 @@ fn actions(
         Some("Ctrl+F"),
       );
     };
-    if fits {
+    if !has_filter(view.kind) {
+      // An artist's Popular is five rows: nothing to filter.
+    } else if fits {
       ui.with_layout(Layout::right_to_left(Align::Center), |ui| field(ui, state));
     } else {
       field(ui, state);
@@ -733,6 +795,11 @@ fn actions(
 }
 
 pub(super) const FILTER_ID: &str = "collection-filter";
+
+/// Whether the page has a filter field (and so a Ctrl+F): not an artist's short Popular list.
+pub(super) fn has_filter(kind: Kind) -> bool {
+  kind != Kind::Artist
+}
 /// The room the filter pill needs to sit at the right edge of the action row.
 const FILTER_WIDTH: f32 = 262.0;
 
@@ -748,7 +815,7 @@ fn popups(
   let Some(open) = state.popup else { return };
   let ctx = ui.ctx().clone();
   let (anchor, width) = match open {
-    Popup::More(anchor) => (anchor, 200.0),
+    Popup::More(anchor) => (anchor, menu::MENU_WIDTH),
     Popup::Add(_, anchor) => (anchor, 280.0),
   };
   let frame = Frame::new()
@@ -792,11 +859,24 @@ fn popups(
         ui.spacing_mut().item_spacing.y = 2.0;
         match open {
           Popup::More(_) => {
-            if menu_item(ui, palette, "Add all to queue") {
+            // The context menu's own rows: the same icons, fill and spacing.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let more_row = |ui: &mut Ui, icon: Icon, label: &str| {
+              menu::menu_row(
+                ui,
+                palette,
+                Id::unique(("collection-menu", label)),
+                Some((icon, palette.text_2)),
+                label,
+                false,
+              )
+              .clicked()
+            };
+            if more_row(ui, Icon::AddToQueue, "Add all to queue") {
               commands.extend(queue_all(view));
               close = true;
             }
-            if menu_item(ui, palette, "Copy link") {
+            if more_row(ui, Icon::Copy, "Copy link") {
               ui.ctx().copy_text(link_of(view));
               close = true;
             }
@@ -1200,5 +1280,54 @@ mod tests {
     assert_eq!(state.filter, "oku");
     state.sync(&page("playlist", "b"));
     assert!(state.filter.is_empty());
+  }
+
+  #[test]
+  fn an_artist_page_has_no_filter_and_every_other_page_has_one() {
+    assert!(!has_filter(Kind::Artist));
+    for kind in [Kind::Playlist, Kind::Album, Kind::Liked, Kind::Podcast] {
+      assert!(has_filter(kind), "{kind:?}");
+    }
+  }
+
+  #[test]
+  fn the_hero_stacks_its_picture_above_the_title_below_a_480_wide_window() {
+    // The page is the window less its two 20 point gutters.
+    assert!(hero_stacked(360.0 - 40.0));
+    assert!(hero_stacked(480.0 - 40.0 - 1.0));
+    assert!(!hero_stacked(480.0 - 40.0));
+    assert!(!hero_stacked(1200.0 - 40.0));
+    // Drawn at 360 the stacked hero stays inside the window, for a round and a square picture.
+    for round in [false, true] {
+      let ctx = egui::Context::default();
+      style::install(&ctx);
+      let hero = Hero {
+        kind: "Playlist",
+        title: "The Marlowe Set".into(),
+        line: "by you · 12 songs".into(),
+        image_url: None,
+        glyph: None,
+        round,
+      };
+      let mut edge = f32::MAX;
+      let mut height = 0.0;
+      for _ in 0..2 {
+        let input = egui::RawInput {
+          screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(360.0, 800.0))),
+          ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+          ui.set_max_width(320.0);
+          hero_ui(ui, &Palette::NEUTRAL, &Covers::off(), &hero);
+          edge = ui.min_rect().right();
+          height = ui.min_rect().height();
+        });
+        output.textures_delta.clear();
+      }
+      assert!(edge <= 360.5, "{edge}");
+      // The picture (150) over the title block: taller than the side by side hero, which is
+      // as tall as its picture.
+      assert!(height > 14.0 + 150.0 + 16.0 + 40.0, "{height}");
+    }
   }
 }

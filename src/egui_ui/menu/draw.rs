@@ -23,7 +23,7 @@ const ICON: f32 = 17.0;
 const LABEL_AT: f32 = PAD + ICON + 12.0;
 const ARROW: f32 = 14.0;
 /// The content width of the menu and of its submenus.
-const WIDTH: f32 = 244.0;
+pub const WIDTH: f32 = 244.0;
 const SUB_WIDTH: f32 = 264.0;
 const LIST_HEIGHT: f32 = 260.0;
 /// "Copied" shows this long before the menu closes.
@@ -51,6 +51,7 @@ fn reset(ctx: &egui::Context, id: Id) {
     data.remove::<String>(id.with("filter"));
     data.remove::<bool>(id.with("focused"));
     data.remove::<f64>(id.with("copied"));
+    data.remove::<usize>(level_id(id));
     data.remove::<Pos2>(id.with("at"));
   });
 }
@@ -130,17 +131,45 @@ pub fn show(
   inner.inner
 }
 
+/// A window narrower than this has no room for a submenu beside its parent (two popups, their
+/// gap and a margin each side), so the submenu takes the parent's place.
+const NARROW_BELOW: f32 = (WIDTH + 12.0) + (SUB_WIDTH + 12.0) + 2.0 + 16.0;
+
+fn narrow(window_width: f32) -> bool {
+  window_width < NARROW_BELOW
+}
+
+/// The entry (an index into the list) whose submenu replaces the list in a narrow window.
+fn level_id(id: Id) -> Id {
+  id.with("level")
+}
+
+/// Back from a drilled-in submenu: the list again, and the filter asks for focus afresh.
+fn leave(ui: &Ui, id: Id) {
+  ui.data_mut(|data| {
+    data.remove::<usize>(level_id(id));
+    data.remove::<bool>(id.with("focused"));
+  });
+}
+
 fn body(ui: &mut Ui, env: &Env, id: Id, place: &Place, list: &[Entry]) -> Option<Act> {
   ui.set_width(WIDTH);
+  let narrow = narrow(ui.ctx().content_rect().width());
+  let level: Option<usize> = ui.data(|data| data.get_temp(level_id(id)));
+  let drilled = level.and_then(|n| list.get(n)).filter(|_| narrow);
   let mut act = None;
-  let mut group = list.first().map_or(0, Entry::group);
-  for (n, entry) in list.iter().enumerate() {
-    if entry.group() != group {
-      group = entry.group();
-      divider(ui, env.palette);
+  if let Some(entry) = drilled {
+    act = drilled_ui(ui, env, id, place, entry);
+  } else {
+    let mut group = list.first().map_or(0, Entry::group);
+    for (n, entry) in list.iter().enumerate() {
+      if entry.group() != group {
+        group = entry.group();
+        divider(ui, env.palette);
+      }
+      let key = ui.scope_id().with(("entry", n));
+      act = act.or(entry_ui(ui, env, id, key, (n, entry), place, narrow));
     }
-    let key = ui.scope_id().with(("entry", n));
-    act = act.or(entry_ui(ui, env, id, key, entry, place));
   }
   if list.is_empty() {
     ui.label(
@@ -156,30 +185,41 @@ fn body(ui: &mut Ui, env: &Env, id: Id, place: &Place, list: &[Entry]) -> Option
   act
 }
 
-fn entry_ui(ui: &mut Ui, env: &Env, id: Id, key: Id, entry: &Entry, place: &Place) -> Option<Act> {
-  let palette = env.palette;
-  let tint = match entry {
-    Entry::Like { liked: true } => palette.highlight,
-    _ => palette.text_2,
-  };
-  let response = row(
+/// A submenu shown in place of the list (narrow windows): "‹ Back" first, and Escape goes back
+/// one level before it closes the menu.
+fn drilled_ui(ui: &mut Ui, env: &Env, id: Id, place: &Place, entry: &Entry) -> Option<Act> {
+  let escape = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+  let back = row(
     ui,
-    palette,
-    key,
-    Some((entry.icon(), tint)),
-    entry.label(),
-    entry.has_submenu(),
+    env.palette,
+    ui.scope_id().with("back"),
+    None,
+    "‹ Back",
+    false,
   );
+  if escape || back.clicked() {
+    leave(ui, id);
+    return None;
+  }
+  divider(ui, env.palette);
+  sub_body(ui, env, id, entry, place, true, true)
+}
+
+/// What an entry's submenu holds. `grab` lets the playlist filter take the keyboard focus;
+/// `drilled` says it is drawn in the parent's place, so it keeps the parent's width.
+fn sub_body(
+  ui: &mut Ui,
+  env: &Env,
+  id: Id,
+  entry: &Entry,
+  place: &Place,
+  grab: bool,
+  drilled: bool,
+) -> Option<Act> {
+  let palette = env.palette;
   match entry {
-    Entry::AddToPlaylist => submenu(ui, &response, |ui| playlists(ui, env, id, place)),
-    Entry::Like { .. } => response.clicked().then_some(Act::Like),
-    Entry::AddToQueue => response.clicked().then_some(Act::Queue),
-    Entry::RemoveFromPlaylist => response.clicked().then_some(Act::RemoveFromPlaylist),
-    Entry::RemoveFromQueue => response.clicked().then_some(Act::RemoveFromQueue),
-    Entry::GoToArtist(artists) if artists.len() == 1 => {
-      response.clicked().then_some(Act::Artist(0))
-    }
-    Entry::GoToArtist(artists) => submenu(ui, &response, |ui| {
+    Entry::AddToPlaylist => playlists(ui, env, id, place, grab, drilled),
+    Entry::GoToArtist(artists) => {
       ui.set_width(WIDTH);
       let mut act = None;
       for (at, artist) in artists.iter().enumerate() {
@@ -196,9 +236,61 @@ fn entry_ui(ui: &mut Ui, env: &Env, id: Id, key: Id, entry: &Entry, place: &Plac
         }
       }
       act
+    }
+    Entry::Share { what, .. } => copy_row(ui, palette, id, what, drilled),
+    _ => None,
+  }
+}
+
+fn entry_ui(
+  ui: &mut Ui,
+  env: &Env,
+  id: Id,
+  key: Id,
+  (n, entry): (usize, &Entry),
+  place: &Place,
+  narrow: bool,
+) -> Option<Act> {
+  let palette = env.palette;
+  let tint = match entry {
+    Entry::Like { liked: true } => palette.highlight,
+    _ => palette.text_2,
+  };
+  let response = row(
+    ui,
+    palette,
+    key,
+    Some((entry.icon(), tint)),
+    entry.label(),
+    entry.has_submenu(),
+  );
+  if narrow && entry.has_submenu() {
+    // No room beside the list: the submenu takes its place (`drilled_ui`).
+    if response.clicked() {
+      ui.data_mut(|data| data.insert_temp(level_id(id), n));
+    }
+    return None;
+  }
+  // Arrow keys landing on the row (focus on it, the pointer elsewhere) open its submenu without
+  // entering it: the playlist filter must not take the focus then, or the arrows could not
+  // walk on. Right or Enter enter it (egui focuses its first widget), a pointer opens it with
+  // the filter focused.
+  let by_arrow = ui.memory(|memory| memory.has_focus(response.id)) && !response.contains_pointer();
+  match entry {
+    Entry::AddToPlaylist | Entry::Share { .. } => submenu(ui, &response, |ui| {
+      sub_body(ui, env, id, entry, place, !by_arrow, false)
+    }),
+    Entry::Like { .. } => response.clicked().then_some(Act::Like),
+    Entry::AddToQueue => response.clicked().then_some(Act::Queue),
+    Entry::RemoveFromPlaylist => response.clicked().then_some(Act::RemoveFromPlaylist),
+    Entry::RemoveFromQueue => response.clicked().then_some(Act::RemoveFromQueue),
+    Entry::GoToArtist(artists) if artists.len() == 1 => {
+      response.clicked().then_some(Act::Artist(0))
+    }
+    Entry::GoToArtist(_) => submenu(ui, &response, |ui| {
+      sub_body(ui, env, id, entry, place, !by_arrow, false)
     }),
     Entry::GoToAlbum { .. } => response.clicked().then_some(Act::Album),
-    Entry::Share { what, .. } => submenu(ui, &response, |ui| copy_row(ui, palette, id, what)),
   }
 }
 
@@ -212,8 +304,8 @@ fn submenu(
 }
 
 /// "Copy song link": says "Copied" for a moment after the copy, then closes the menu.
-fn copy_row(ui: &mut Ui, palette: &Palette, id: Id, what: &str) -> Option<Act> {
-  ui.set_width(WIDTH - 20.0);
+fn copy_row(ui: &mut Ui, palette: &Palette, id: Id, what: &str, drilled: bool) -> Option<Act> {
+  ui.set_width(if drilled { WIDTH } else { WIDTH - 20.0 });
   let stamp = id.with("copied");
   let now = ui.input(|input| input.time);
   let at: Option<f64> = ui.data(|data| data.get_temp(stamp));
@@ -255,9 +347,16 @@ fn copy_row(ui: &mut Ui, palette: &Palette, id: Id, what: &str) -> Option<Act> {
 
 /// The submenu of playlists: a filter on top, "New playlist" first, then the ones the track may
 /// go to (the user's own and collaborative ones, not the page's own).
-fn playlists(ui: &mut Ui, env: &Env, id: Id, place: &Place) -> Option<Act> {
+fn playlists(
+  ui: &mut Ui,
+  env: &Env,
+  id: Id,
+  place: &Place,
+  grab: bool,
+  drilled: bool,
+) -> Option<Act> {
   let palette = env.palette;
-  ui.set_width(SUB_WIDTH);
+  ui.set_width(if drilled { WIDTH } else { SUB_WIDTH });
   let filter_id = id.with("filter");
   let mut filter: String = ui.data(|data| data.get_temp(filter_id)).unwrap_or_default();
   let width = ui.available_width();
@@ -275,7 +374,9 @@ fn playlists(ui: &mut Ui, env: &Env, id: Id, place: &Place) -> Option<Act> {
     .data(|data| data.get_temp::<bool>(asked))
     .unwrap_or(false)
   {
-    field.request_focus();
+    if grab {
+      field.request_focus();
+    }
     ui.data_mut(|data| data.insert_temp(asked, true));
   }
   ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
@@ -326,15 +427,19 @@ fn playlists(ui: &mut Ui, env: &Env, id: Id, place: &Place) -> Option<Act> {
     });
   if !any {
     ui.add_space(4.0);
-    ui.label(
-      egui::RichText::new(if terms.is_empty() {
-        "You have no playlist to add to."
-      } else {
-        "No playlist matches."
-      })
-      .font(style::regular(12.0))
-      .color(palette.text_2),
-    );
+    // The text starts where the rows' labels do.
+    ui.horizontal(|ui| {
+      ui.add_space(PAD);
+      ui.label(
+        egui::RichText::new(if terms.is_empty() {
+          "You have no playlist to add to."
+        } else {
+          "No playlist matches."
+        })
+        .font(style::regular(12.0))
+        .color(palette.text_2),
+      );
+    });
   }
   act
 }
@@ -351,7 +456,7 @@ fn divider(ui: &mut Ui, palette: &Palette) {
 
 /// One line: an icon (when it has one), the label, and an arrow when it opens a submenu. It fills
 /// under the pointer, and while its submenu is open.
-fn row(
+pub fn row(
   ui: &mut Ui,
   palette: &Palette,
   id: Id,
@@ -363,7 +468,7 @@ fn row(
   let response = ui.interact(rect, id, Sense::click());
   let open = arrow
     && MenuState::from_ui(ui, |state, _| state.open_item) == Some(SubMenu::id_from_widget_id(id));
-  if response.hovered() || response.has_focus() || open {
+  if response.hovered() || ui.memory(|memory| memory.has_focus(id)) || open {
     ui.painter()
       .rect_filled(rect, CornerRadius::same(7), palette.raised);
   }
@@ -402,3 +507,7 @@ fn row(
   }
   response
 }
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod tests;

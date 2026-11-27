@@ -29,6 +29,8 @@ pub enum Trailing {
   RemoveShown,
   /// Add the track to the queue.
   AddToQueue,
+  /// No button, but its slot stays reserved so the title does not move.
+  Blank,
 }
 
 pub struct RowOut {
@@ -116,7 +118,9 @@ pub fn track_row(
       );
     },
   );
-  if trailing != Trailing::None {
+  if trailing == Trailing::Blank {
+    inner.allocate_space(vec2(BUTTON, BUTTON));
+  } else if trailing != Trailing::None {
     let (icon, label) = match trailing {
       Trailing::Remove | Trailing::RemoveShown => (Icon::Close, "Remove from queue"),
       _ => (Icon::AddToQueue, "Add to queue · middle click"),

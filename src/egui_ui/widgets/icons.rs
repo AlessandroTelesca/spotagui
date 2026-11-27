@@ -40,9 +40,11 @@ pub enum Icon {
   Users,
   Copy,
   Check,
+  /// An arrow leaving a box (generated, see `share_paths`).
+  Share,
 }
 
-const ALL: [Icon; 33] = [
+const ALL: [Icon; 34] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -76,6 +78,7 @@ const ALL: [Icon; 33] = [
   Icon::Users,
   Icon::Copy,
   Icon::Check,
+  Icon::Share,
 ];
 
 const LINE: Option<f32> = Some(1.8);
@@ -147,6 +150,33 @@ fn gear_paths(centre: f32) -> (String, String) {
     2.0 * HOLE
   );
   (outline, hole)
+}
+
+/// Half the side of the share icon's box, in viewBox units.
+const SHARE_HALF: f32 = 8.0;
+
+/// The share icon: a box open at its top right and an arrow leaving through the gap. Every point
+/// is the centre plus an offset, so the icon's bounds are centred on `centre` by construction.
+fn share_paths(centre: f32) -> (String, String) {
+  let (lo, hi) = (centre - SHARE_HALF, centre + SHARE_HALF);
+  let box_path = format!(
+    "M{:.3} {lo:.3}L{lo:.3} {lo:.3}L{lo:.3} {hi:.3}L{hi:.3} {hi:.3}L{hi:.3} {:.3}",
+    centre - 1.0,
+    centre + 1.0
+  );
+  let arrow = format!(
+    "M{:.3} {lo:.3}L{hi:.3} {lo:.3}L{hi:.3} {:.3}M{hi:.3} {lo:.3}L{:.3} {:.3}",
+    centre + 2.0,
+    centre - 2.0,
+    centre,
+    centre
+  );
+  (box_path, arrow)
+}
+
+fn share() -> &'static (String, String) {
+  static SHARE: OnceLock<(String, String)> = OnceLock::new();
+  SHARE.get_or_init(|| share_paths(12.0))
 }
 
 fn gear() -> &'static (String, String) {
@@ -224,6 +254,7 @@ impl Icon {
         line("M10.5 8h7A2.5 2.5 0 0 1 20 10.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 8 17.5v-7A2.5 2.5 0 0 1 10.5 8z"),
         line("M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"),
       ],
+      Icon::Share => vec![line(share().0.as_str()), line(share().1.as_str())],
       Icon::More => vec![
         dot("M7 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
         dot("M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
@@ -292,6 +323,23 @@ mod tests {
         "{x} {y}"
       );
     }
+  }
+
+  #[test]
+  fn the_share_icons_box_and_arrow_are_centred_together_on_the_viewbox() {
+    let parsed = Icon::Share.parsed();
+    assert_eq!(parsed.len(), 2);
+    let points: Vec<_> = parsed
+      .iter()
+      .flat_map(|part| part.subs.iter().flat_map(|sub| sub.points.iter()))
+      .collect();
+    let range = |f: fn(&&eframe::egui::Pos2) -> f32| {
+      let lo = points.iter().map(f).fold(f32::MAX, f32::min);
+      let hi = points.iter().map(f).fold(f32::MIN, f32::max);
+      (lo + hi) / 2.0
+    };
+    assert!((range(|p| p.x) - 12.0).abs() < 0.02);
+    assert!((range(|p| p.y) - 12.0).abs() < 0.02);
   }
 
   #[test]

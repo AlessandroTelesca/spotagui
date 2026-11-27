@@ -159,6 +159,8 @@ pub fn show(
   commands: &mut Vec<Command>,
 ) {
   let library = &view.library;
+  // Read before anything is drawn: a row that overflows widens the ui and its `available_width`.
+  let page_width = ui.available_width();
   // The mock's switcher sits 2 points higher than the page gap alone puts it; the grid stays put.
   ui.add_space(-2.0);
   egui::Frame::new()
@@ -213,10 +215,7 @@ pub fn show(
   }
   // Rows are a fixed height, so a library of thousands only builds what is on screen.
   let spacing = ui.spacing().scroll.allocated_width();
-  let grid = Grid::new(
-    ui.available_width() - 2.0 * f32::from(SIDE) - spacing,
-    Tile::Grid,
-  );
+  let grid = Grid::new(grid_width(page_width, spacing), Tile::Grid);
   let rows = grid.rows(cards.len());
   let mut opened_folder = None;
   ScrollArea::vertical()
@@ -252,22 +251,29 @@ pub fn show(
   }
 }
 
+/// The width the card grid may fill: the page less its side gutters and the scroll bar's room.
+fn grid_width(page_width: f32, scroll_bar: f32) -> f32 {
+  page_width - 2.0 * f32::from(SIDE) - scroll_bar
+}
+
 /// The section switch, the filter and the sort.
 fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Command>) {
   let mut second_row = false;
+  let row_width = ui.available_width();
   ui.horizontal_wrapped(|ui| {
     ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
     let options: Vec<(String, String)> = Section::ALL
       .iter()
       .map(|section| (section.label().to_owned(), section.label().to_owned()))
       .collect();
-    if let Some(picked) = prefs::segmented(
+    if let Some(picked) = prefs::segmented_within(
       ui,
       palette,
       &options,
       state.section.label(),
       true,
       Id::unique("library-section"),
+      row_width,
     ) {
       if let Some(section) = Section::ALL.iter().find(|s| s.label() == picked) {
         state.section = *section;
@@ -304,8 +310,9 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
   // row of its own below it.
   if second_row {
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-      ui.spacing_mut().item_spacing.x = 10.0;
+    // Wrapping: the filter and the sort share the row only when both fit in it.
+    ui.horizontal_wrapped(|ui| {
+      ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
       filter_field(
         ui,
         palette,
@@ -314,9 +321,20 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
         "library-filter",
         None,
       );
+      // The select does not shrink to what is left: it starts a row of its own instead.
+      if ui.available_size_before_wrap().x < prefs::select_width(ui, &sort_options()) {
+        ui.end_row();
+      }
       sort_select(ui, palette, state);
     });
   }
+}
+
+fn sort_options() -> [(String, String); 2] {
+  [
+    ("library".to_owned(), "Library order".to_owned()),
+    ("name".to_owned(), "Name".to_owned()),
+  ]
 }
 
 /// "New playlist": a button that opens a name field; Enter or "Create" makes the playlist.
@@ -408,10 +426,7 @@ pub(super) fn filter_field(
 
 fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {
   {
-    let sorts = [
-      ("library".to_owned(), "Library order".to_owned()),
-      ("name".to_owned(), "Name".to_owned()),
-    ];
+    let sorts = sort_options();
     let current = if state.sort == Sort::Name {
       "name"
     } else {
@@ -452,9 +467,7 @@ fn liked(
   };
   let width = ui.available_width().min(420.0);
   let out = card::wide(ui, palette, covers, &card, width, Some(Icon::HeartFilled));
-  if out.open {
-    picks.push(Pick::Open(card));
-  }
+  push_pick(out, &card, picks);
 }
 
 /// A stand-in URI for the liked songs card; `Pick::page` turns it into the liked songs page.
@@ -624,5 +637,73 @@ mod tests {
     state.filter.clear();
     state.section = Section::Podcasts;
     assert_eq!(empty_text(&state, &lib), "No podcasts yet.");
+  }
+
+  /// Draws the page in a window `width` wide (two frames, the second sees the first's layout)
+  /// and gives the right edge of what it drew.
+  fn drawn_right_edge(width: f32, section: Section) -> f32 {
+    use crate::egui_ui::cache::Covers;
+    let ctx = egui::Context::default();
+    crate::egui_ui::style::install(&ctx);
+    let albums = (0..20)
+      .map(|i| {
+        card(
+          CardKind::Album,
+          &format!("u:{i}"),
+          &format!("Item {i}"),
+          false,
+        )
+      })
+      .collect();
+    let view = Snapshot {
+      library: std::sync::Arc::new(LibraryView {
+        albums,
+        ..library()
+      }),
+      ..Snapshot::default()
+    };
+    let mut state = State {
+      section,
+      ..State::default()
+    };
+    let mut edge = 0.0;
+    for _ in 0..2 {
+      let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+          egui::Pos2::ZERO,
+          egui::vec2(width, 600.0),
+        )),
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        show(
+          ui,
+          &view,
+          &mut state,
+          &Covers::off(),
+          &Palette::NEUTRAL,
+          &mut Vec::new(),
+          &mut Vec::new(),
+        );
+        edge = ui.min_rect().right();
+      });
+      output.textures_delta.clear();
+    }
+    edge
+  }
+
+  #[test]
+  fn the_section_chips_and_the_card_grid_fit_a_360_and_a_420_wide_window() {
+    for width in [360.0, 420.0] {
+      for section in [Section::Playlists, Section::Albums] {
+        let edge = drawn_right_edge(width, section);
+        assert!(
+          edge <= width + 0.5,
+          "{section:?} at {width}: right edge {edge}"
+        );
+      }
+    }
+    // The grid is built from the page width less the gutters and the scroll bar.
+    assert_eq!(grid_width(360.0, 10.0), 360.0 - 40.0 - 10.0);
   }
 }

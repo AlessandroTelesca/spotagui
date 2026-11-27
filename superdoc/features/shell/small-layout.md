@@ -29,6 +29,8 @@ Top to bottom, in a column at most 480 wide: the Search pill and Browse button (
 
 ## Known limits
 
+Pages at 360 px: the Library's section chips shrink their padding to fit and its card grid is sized from the width read before the bar is drawn ([library.md](../pages/library.md)); a collection hero stacks its picture above the title under about 480 px ([collection.md](../pages/collection.md)); a context-menu submenu replaces its parent list in place with a "‹ Back" row ([context-menu.md](../pages/context-menu.md)).
+
 Mini mode of the mock has no target beyond this layout (`keys.rs` header). The 480 column cap means a wide-but-short window shows a centred narrow column.
 
 ## Related

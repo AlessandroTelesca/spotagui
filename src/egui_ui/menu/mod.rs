@@ -9,7 +9,7 @@
 
 mod draw;
 
-pub use draw::{is_open, show, Env};
+pub use draw::{is_open, row as menu_row, show, Env, WIDTH as MENU_WIDTH};
 
 use crate::core::action::Action;
 use crate::core::plugin_api::{EpisodeInfo, TrackInfo};
@@ -169,8 +169,8 @@ impl Entry {
       Entry::RemoveFromPlaylist => Icon::Minus,
       Entry::RemoveFromQueue => Icon::Close,
       Entry::GoToArtist(_) => Icon::Users,
-      Entry::GoToAlbum { .. } => Icon::Forward,
-      Entry::Share { .. } => Icon::Copy,
+      Entry::GoToAlbum { .. } => Icon::Folder,
+      Entry::Share { .. } => Icon::Share,
     }
   }
 

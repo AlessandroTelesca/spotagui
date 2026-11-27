@@ -10,12 +10,13 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
 - Sections: `Section::{Playlists, Albums, Artists, Podcasts, Liked}`. Switching clears the filter, the folder path, `asked_at` and the naming field.
 - Folders: a folder card opens inside the page (path push); a "‹ Playlists · name" row pops one level. A path that no longer exists after a refresh falls back to the root (`level`). While a filter is typed, every playlist of every folder is searched and the folders themselves are skipped.
 - Filter: lower-cased substring of the name or the quiet line (`sub`). Sort: `Sort::Library` (engine order, pinned first) or `Sort::Name` (case-insensitive; pinned stay first; stable). Neither applies to the Liked section.
-- Layout: a `horizontal_wrapped` bar with the section switch (`prefs::segmented`), "New playlist" (Playlists only) and, at the right edge when at least `FILTER_SORT = 360` px remain on the row, the filter and sort; otherwise they get a row of their own below. *Why:* a frame cannot wrap inside a wrapping row (comment in `bar`). The grid is `Tile::Grid`, virtualised with `ScrollArea::show_rows` at a fixed row height, so thousands of cards only build what is visible.
+- Layout: a `horizontal_wrapped` bar with the section switch (`prefs::segmented`), "New playlist" (Playlists only) and, at the right edge when at least `FILTER_SORT = 360` px remain on the row, the filter and sort; otherwise they get a row of their own below (a wrapping row: the sort select starts a third line when it does not fit beside the filter). The section switch is `prefs::segmented_within`: it shrinks its padding (14 down to 3 per side, `segment_pad`) to the row's width, so at 360 px the chips fit instead of running off the window. *Why:* a row wider than the ui widens it, and the grid read `available_width` after the bar, so the card columns were sized for the widened width; `show` now reads the page width before anything is drawn (`grid_width(page_width, scroll_bar)`) and the bar is given its own width. The grid is `Tile::Grid`, virtualised with `ScrollArea::show_rows` at a fixed row height, so thousands of cards only build what is visible.
 - Paging: Albums, Artists and Podcasts send `Action::LoadMore(ListTarget::SavedAlbums | SavedArtists | SavedShows)` once per list length when the last rows scroll into view and the `*_more` flag is set (`next_page`).
 - Liked: one wide card (`LIKED_URI = "spotify:collection:tracks"`, a stand-in that `Pick::page` maps to `Page::LikedSongs`) with a filled heart and `liked_line(total)`; its width is `min(available, 420)`.
 
 ## Using it
 
+- The Liked card's hover play button sends what the Liked page's own Play button sends (`pages/mod.rs:play_pick` -> `collection::play_all`: the liked URIs as `Action::PlayUris`). The liked songs are only known once that page has loaded (the Liked view is the engine's, or a snapshot), so until then the press opens the Liked page, which loads them.
 - Click a card: `Pick::Open` -> collection page. The hover play button on playlist, album, artist and podcast tiles sends `Pick::Play` -> `Action::PlayContext`. Folder tiles have no play button.
 - "New playlist" opens a 180 px name field (focused at once); Enter or "Create" sends `Command::act(Action::CreatePlaylist { name, track_uris: [] })` through `pages::create_playlist` (trimmed; a blank name sends nothing); Escape or "Cancel" closes it. The new playlist shows once the engine reloads the lists.
 - Ctrl+F focuses the filter (`State::focus_filter` in `pages/mod.rs` picks `library-filter` on this page).
@@ -28,11 +29,10 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
 
 ## Invariants pinned by tests (`library.rs` `tests`)
 
-`the_root_shows_playlists_and_folders_in_library_order`, `an_open_folder_shows_its_own_level`, `filtering_looks_through_every_folder_and_skips_the_folders_themselves`, `sorting_by_name_ignores_case_and_keeps_pinned_first`, `the_next_page_is_asked_once_per_length_and_only_near_the_end`, `the_empty_text_says_what_the_filter_missed_or_that_the_section_is_empty`. The builders are tested in `catalogue.rs` `tests`.
+`the_root_shows_playlists_and_folders_in_library_order`, `an_open_folder_shows_its_own_level`, `filtering_looks_through_every_folder_and_skips_the_folders_themselves`, `sorting_by_name_ignores_case_and_keeps_pinned_first`, `the_next_page_is_asked_once_per_length_and_only_near_the_end`, `the_empty_text_says_what_the_filter_missed_or_that_the_section_is_empty`, `the_section_chips_and_the_card_grid_fit_a_360_and_a_420_wide_window` (draws the page headless at both widths and checks nothing reaches past the window). `pages/mod.rs` `tests`: `the_liked_card_plays_the_liked_songs_the_way_the_liked_pages_play_button_does`. The builders are tested in `catalogue.rs` `tests`.
 
 ## Known limits
 
-- The Liked card draws a hover play button (it is the shared `card::wide`), but `liked` reads only `out.open`, and a press on the button clears `open` in `card::wide` (`out.open &= !out.play`), so a click on the button does nothing: it neither plays nor opens the page. Play Liked from its own page.
 - A filter only searches what is loaded; the paged lists load on scroll.
 
 ## Related links

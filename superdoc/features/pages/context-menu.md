@@ -4,7 +4,7 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the 
 
 ## How it works
 
-- Folder `src/egui_ui/menu/`: `mod.rs` (`Subject`, `Place`, `Entry`, `Act`, `Outcome`, `entries`, `run`, `share_link`), `draw.rs` (`show`, `is_open`, `Env`, `body`, `playlists`, `copy_row`), `tests.rs`.
+- Folder `src/egui_ui/menu/`: `mod.rs` (`Subject`, `Place`, `Entry`, `Act`, `Outcome`, `entries`, `run`, `share_link`), `draw.rs` (`show`, `is_open`, `Env`, `body`, `sub_body`, `playlists`, `copy_row`, and `row`, which the collection page's "…" popup reuses), `tests.rs`, `draw_tests.rs`.
 - A call site builds a `Subject` (the row's URI, title, the `TrackInfo` when it is a track, and whether it is liked) and a `Place`, then calls `menu::show(&response, key, &env, build)`; `build` runs only while the menu is open. It returns an `Outcome { commands, open, copy }`: commands go to the engine, `open` is a `Card` the caller turns into a page with `Pick::page`, `copy` text is handed to the clipboard inside `show`.
 - Call sites: the [track table](track-table.md) (`table.rs` `menu_of`: `Place::Playlist { uri, editable, position }`, `Album(id)`, `Liked`, `Artist`, `Show`), the Queue and History lists of the now column (`src/egui_ui/now/lists.rs`: `Place::Queue { position, removable }`, `Place::History`), and search result tracks in the [omnibox](omnibox.md) (`Place::Search`, key flag always false).
 - Entry list (`entries`), in this order and only when they apply:
@@ -28,7 +28,10 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the 
 | Go to artist / album | no command: `Outcome.open` is a `Card` (kind Artist with sub "Artist", or Album with the track's cover) |
 | Copy link | clipboard only; the row reads "Copied" for 0.7 s (`FLASH`) and then the menu closes |
 
-- The playlist submenu (`playlists`): a "Find a playlist" field focused on open, "New playlist" first, then the playlists in `LibraryView.editable` (own and collaborative) minus the page's own, scrolling at 260 px; "You have no playlist to add to." / "No playlist matches." when empty.
+- Icons (`Entry::icon`): Add to playlist `Plus`, Like a heart, Add to queue `AddToQueue`, removals `Minus` / `Close`, Go to artist `Users`, Go to album `Folder` (the row's hover action uses it too), Share `Share` (generated, an arrow leaving a box: `icons.rs:share_paths`) so it differs from its child "Copy song link" (`Copy`).
+- Narrow windows (`draw.rs` `narrow`, `NARROW_BELOW` = both popups' widths, their gap and margins, about 550 px): a submenu has no room beside its parent and used to open on top of it. Then the submenu replaces the list in the same popup: clicking (or Enter on) an entry with a submenu stores its index (`level_id`), `drilled_ui` draws a first row "‹ Back" and the submenu's content (`sub_body`); Escape (consumed in `drilled_ui` before the popup sees it) or Back returns to the list, a second Escape closes the menu. Wider windows keep the submenus beside the list.
+- Keyboard: arrow keys walk the list through egui's own menu navigation. An arrow landing on "Add to playlist" opens its submenu without entering it, and the filter must not take the focus then (`by_arrow` in `entry_ui`: the row has focus and the pointer is not on it); Right or Enter enter the submenu (egui focuses its first widget, the filter), a pointer opening it focuses the filter at once. Left closes it.
+- The playlist submenu (`playlists`): a "Find a playlist" field focused on open (when `grab`), "New playlist" first, then the playlists in `LibraryView.editable` (own and collaborative) minus the page's own, scrolling at 260 px; "You have no playlist to add to." / "No playlist matches." when empty (inset like the rows' labels).
 
 ## Using it
 
@@ -44,12 +47,12 @@ Not listed, because nothing in the engine backs them: Hide in this album, Exclud
 ## States and invariants
 
 - `tests.rs` pins: `a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_order`, `a_row_of_a_playlist_that_cannot_be_edited_has_no_removal`, `an_albums_row_has_no_go_to_album_on_that_albums_own_page_only`, `a_row_without_an_album_target_or_artist_ids_hides_those_lines`, `the_liked_line_follows_the_tracks_liked_state`, `a_queue_row_offers_its_removal_only_when_the_app_queued_it`, `a_history_row_has_no_removal_at_all`, `an_episode_offers_the_queue_and_its_own_link_and_nothing_for_playlists_or_likes`, `one_artist_is_a_plain_line_and_several_are_a_submenu`, `share_links_are_built_from_the_uri_and_skipped_for_local_and_other_sources`, plus one test per `run` result (add, new playlist, like, queue, remove, queue removal, go to, copy link sends nothing).
+- `draw_tests.rs` (headless context, injected key events): `a_window_narrower_than_both_popups_side_by_side_is_narrow`, `arrow_keys_walk_past_add_to_playlist_without_the_filter_taking_the_focus`, `right_opens_the_playlist_submenu_and_the_filter_takes_the_typing`, `a_narrow_window_shows_the_submenu_in_place_with_back_and_escape_goes_back_first`, `a_wide_window_keeps_the_submenu_beside_the_list`. `widgets/icons.rs` `tests`: `the_share_icons_box_and_arrow_are_centred_together_on_the_viewbox`.
 - `table.rs` `tests` `a_row_menu_knows_its_place_and_its_removal_position`.
 
 ## Known limits
 
 - Cards on Home and Library tiles have no context menu.
-- The queue row's hover remove button (now column, [now-column.md](../shell/now-column.md)) sends the removal for every row, while this menu offers it only when `removable` (rows the app queued itself); the two disagree for Spotify-side queue rows.
 
 ## Related links
 

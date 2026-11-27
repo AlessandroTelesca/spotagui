@@ -394,7 +394,9 @@ pub fn show(
     actions,
     rows,
   );
-  let (head, _) = ui.allocate_exact_size(vec2(width, HEAD), Sense::hover());
+  let headed = has_header(view.kind);
+  let head_height = if headed { HEAD } else { 0.0 };
+  let (head, _) = ui.allocate_exact_size(vec2(width, head_height), Sense::hover());
   let count = props.shown.len();
   let top = head.bottom();
   let clip = ui.clip_rect();
@@ -408,8 +410,8 @@ pub fn show(
   let sticky = head
     .top()
     .max(clip.top())
-    .min((bottom - HEAD).max(head.top()));
-  let header = Rect::from_min_size(pos2(head.left(), sticky), vec2(width, HEAD));
+    .min((bottom - head_height).max(head.top()));
+  let header = Rect::from_min_size(pos2(head.left(), sticky), vec2(width, head_height));
   ui.add_space(first as f32 * ROW);
   for at in first..last {
     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
@@ -418,7 +420,9 @@ pub fn show(
     );
   }
   ui.add_space((count - last) as f32 * ROW);
-  head_row(ui, palette, props, &cols, header, &mut out);
+  if headed {
+    head_row(ui, palette, props, &cols, header, &mut out);
+  }
   out
 }
 
@@ -478,18 +482,18 @@ fn row(
     pos2(cells.number.right() - PLAY / 2.0, cells.number.center().y),
     vec2(PLAY, PLAY),
   );
-  match (playing, hovered) {
-    (Some(moving), true) => {
-      let icon = if moving { Icon::Pause } else { Icon::Play };
-      icon.paint(ui.painter(), glyph, palette.text);
-    }
-    (None, true) => Icon::Play.paint(ui.painter(), glyph, palette.text),
-    (Some(moving), false) => bars(ui, palette, cells.number, moving),
-    (None, false) => paint_number(
+  match number_cell(playing, hovered) {
+    NumberCell::Glyph(icon) => icon.paint(ui.painter(), glyph, palette.text),
+    NumberCell::Bars => bars(ui, palette, cells.number),
+    NumberCell::Number { lit } => paint_number(
       ui,
       cells.number,
       row_number(view, index, at),
-      palette.text_2,
+      if lit {
+        palette.highlight_text
+      } else {
+        palette.text_2
+      },
     ),
   }
   // The title cell: cover, title and artists.
@@ -729,18 +733,36 @@ fn paint_number(ui: &Ui, cell: Rect, number: usize, colour: Color32) {
   }
 }
 
-/// `.eq`: three 3 point bars that rise and fall; they hold still while paused.
-fn bars(ui: &Ui, palette: &Palette, cell: Rect, moving: bool) {
+/// What a row's number slot shows. `playing` is `Some(moving)` on the playing row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NumberCell {
+  /// Under the pointer: play, or pause on the playing row while it plays.
+  Glyph(Icon),
+  /// The playing row while it plays.
+  Bars,
+  /// The row's number, in the highlight colour on the playing row while it is paused.
+  Number { lit: bool },
+}
+
+fn number_cell(playing: Option<bool>, hovered: bool) -> NumberCell {
+  match (playing, hovered) {
+    (Some(true), true) => NumberCell::Glyph(Icon::Pause),
+    (_, true) => NumberCell::Glyph(Icon::Play),
+    (Some(true), false) => NumberCell::Bars,
+    (paused, false) => NumberCell::Number {
+      lit: paused.is_some(),
+    },
+  }
+}
+
+/// `.eq`: three 3 point bars that rise and fall, only while playing (paused shows the number).
+fn bars(ui: &Ui, palette: &Palette, cell: Rect) {
   let time = ui.input(|input| input.time) as f32;
   let height = 14.0;
   let right = cell.right();
   for n in 0..3 {
-    let phase = if moving {
-      let turn = (time / 1.4 + [0.0, -0.45 / 1.4, -0.9 / 1.4][n]).fract();
-      0.625 + 0.375 * (turn * std::f32::consts::TAU).cos()
-    } else {
-      0.6
-    };
+    let turn = (time / 1.4 + [0.0, -0.45 / 1.4, -0.9 / 1.4][n]).fract();
+    let phase = 0.625 + 0.375 * (turn * std::f32::consts::TAU).cos();
     let x = right - 3.0 - n as f32 * 5.0;
     let bar = Rect::from_min_max(
       pos2(
@@ -752,9 +774,21 @@ fn bars(ui: &Ui, palette: &Palette, cell: Rect, moving: bool) {
     ui.painter()
       .rect_filled(bar, CornerRadius::same(2), palette.highlight_text);
   }
-  if moving {
-    ui.ctx().request_repaint_after(BARS_FRAME);
+  ui.ctx().request_repaint_after(BARS_FRAME);
+}
+
+/// The arrow a header cell shows: the sorted column's direction. The list in its default order
+/// (`#` ascending) shows none, as Spotify's does.
+fn sort_arrow(column: Column, sort: Sort) -> Option<Icon> {
+  if sort.column != column || sort.is_original() {
+    return None;
   }
+  Some(if sort.ascending { Icon::Up } else { Icon::Down })
+}
+
+/// An artist's Popular is a short list of tracks, not a table to sort: no header row.
+fn has_header(kind: Kind) -> bool {
+  kind != Kind::Artist
 }
 
 /// `.th`: the header's cells, the sorted one lit with its arrow.
@@ -791,25 +825,26 @@ fn head_row(ui: &mut Ui, palette: &Palette, props: &Props, cols: &Cols, rect: Re
     let colour = mix(palette.text_2, palette.text, hover.max(f32::from(lit)));
     let font = style::regular(11.9);
     let galley = single_line(ui, label, font, colour, cell.width());
-    let arrow = if lit { 12.0 + 4.0 } else { 0.0 };
+    let icon = sort_arrow(column, props.sort);
+    let arrow = if icon.is_some() { 12.0 + 4.0 } else { 0.0 };
+    // The "#" stays right aligned over the digits: its arrow goes before it, the others after.
+    let before = column == Column::Number;
     let total = galley.size().x + arrow;
     let x = match align {
+      Align::Max if before => cell.right() - galley.size().x,
       Align::Max => cell.right() - total,
       _ => cell.left(),
     };
     let y = cell.center().y - galley.size().y / 2.0;
     let galley_width = galley.size().x;
     ui.painter().galley(pos2(x, y), galley, colour);
-    if lit {
-      let icon = if props.sort.ascending {
-        Icon::Up
+    if let Some(icon) = icon {
+      let centre = if before {
+        x - 4.0 - 6.0
       } else {
-        Icon::Down
+        x + galley_width + 4.0 + 6.0
       };
-      let at = Rect::from_center_size(
-        pos2(x + galley_width + 4.0 + 6.0, cell.center().y),
-        vec2(12.0, 12.0),
-      );
+      let at = Rect::from_center_size(pos2(centre, cell.center().y), vec2(12.0, 12.0));
       icon.paint(ui.painter(), at, palette.highlight_text);
     }
     if response.clicked() {
@@ -858,6 +893,57 @@ mod tests {
       [Command::Act(action)] => (**action).clone(),
       other => panic!("expected one action, got {other:?}"),
     }
+  }
+
+  #[test]
+  fn the_hash_header_shows_no_arrow_in_the_default_order_and_the_others_show_the_sorted_one() {
+    let by = |column, ascending| Sort { column, ascending };
+    assert_eq!(sort_arrow(Column::Number, Sort::default()), None);
+    assert_eq!(
+      sort_arrow(Column::Number, by(Column::Number, false)),
+      Some(Icon::Down)
+    );
+    assert_eq!(
+      sort_arrow(Column::Title, by(Column::Title, true)),
+      Some(Icon::Up)
+    );
+    assert_eq!(sort_arrow(Column::Time, by(Column::Title, true)), None);
+    assert_eq!(sort_arrow(Column::Title, Sort::default()), None);
+  }
+
+  #[test]
+  fn a_paused_playing_row_shows_its_number_lit_and_only_a_playing_one_shows_the_bars() {
+    assert_eq!(number_cell(Some(true), false), NumberCell::Bars);
+    assert_eq!(
+      number_cell(Some(false), false),
+      NumberCell::Number { lit: true }
+    );
+    assert_eq!(number_cell(None, false), NumberCell::Number { lit: false });
+    // Under the pointer nothing changes: pause while playing, play otherwise.
+    assert_eq!(
+      number_cell(Some(true), true),
+      NumberCell::Glyph(Icon::Pause)
+    );
+    assert_eq!(
+      number_cell(Some(false), true),
+      NumberCell::Glyph(Icon::Play)
+    );
+    assert_eq!(number_cell(None, true), NumberCell::Glyph(Icon::Play));
+  }
+
+  #[test]
+  fn an_artists_popular_list_has_no_header_row_so_its_first_row_starts_at_the_top() {
+    assert!(has_header(Kind::Playlist) && has_header(Kind::Album) && has_header(Kind::Liked));
+    assert!(!has_header(Kind::Artist));
+    let mut view = sample();
+    view.kind = Kind::Artist;
+    view.key = "artist".into();
+    let mut rig = Rig::new();
+    // The middle of row 1's number slot, with no header above the rows.
+    let width = number_width(view.len());
+    let at = pos2(PAD + width / 2.0, ROW + ROW / 2.0);
+    let out = rig.click(&view, None, at);
+    assert_eq!(out.play, Some(1));
   }
 
   #[test]
