@@ -3,7 +3,7 @@
 //! it published, rebuilds only the views whose domain moved, and wakes the window. When
 //! nothing moved it does no snapshot work at all. The window never locks `App`.
 
-use super::cache::{PageKey, Pages};
+use super::cache::{pick, Backfill, Mosaics, Outcome, PageKey, Pages};
 use super::catalogue;
 use super::collections;
 use super::link::Shared;
@@ -21,6 +21,17 @@ use crate::core::plugin_api::{
 use rspotify::model::RepeatState;
 use std::sync::Arc;
 use std::time::Instant;
+
+/// What reading the first tracks of a playlist in the background came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup {
+  /// The covers of the first tracks, and whether those were all the tracks.
+  Covers { covers: Vec<String>, complete: bool },
+  /// This playlist cannot be read; go on with the others.
+  Skip,
+  /// The request failed in a way that may repeat: end the run.
+  Stop,
+}
 
 /// The revisions that matter to the views, one counter per view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,11 +208,20 @@ pub struct Publisher {
   playback: Option<Arc<PlaybackView>>,
   settings: Option<Arc<SettingsView>>,
   prefs: Option<Arc<PrefsView>>,
+  /// The four covers of each opened playlist that has no picture of its own.
+  mosaics: Mosaics,
+  /// A playlist's mosaic changed since the views were last rebuilt.
+  mosaics_moved: bool,
+  backfill: Backfill,
 }
 
 impl Publisher {
   pub fn new(shared: Arc<Shared>, pages: Arc<Pages>) -> Self {
+    let mosaics = Mosaics::load(&pages);
     Publisher {
+      mosaics,
+      mosaics_moved: false,
+      backfill: Backfill::default(),
       shared,
       pages,
       seen: None,
@@ -210,6 +230,47 @@ impl Publisher {
       settings: None,
       prefs: None,
     }
+  }
+
+  /// The image-less playlist to read the first covers of now, if one is due: only with the
+  /// library loaded and no playlist being opened, and never one that has a mosaic.
+  pub fn backfill_next(&mut self, app: &App, now: Instant) -> Option<String> {
+    if !app.spotify_connected || app.playlists().is_none() {
+      return None;
+    }
+    let wanted = app
+      .all_playlists()
+      .iter()
+      .filter(|playlist| {
+        playlist.uri.starts_with("spotify:playlist:")
+          && playlist.track_count > 0
+          && playlist.image_url.as_deref().is_none_or(str::is_empty)
+      })
+      .map(|playlist| playlist.uri.as_str());
+    let mosaics = &self.mosaics;
+    self
+      .backfill
+      .next(now, app.pending_playlist_open.is_some(), wanted, |uri| {
+        mosaics.cover_of(uri).is_some()
+      })
+  }
+
+  /// The lookup of `uri` came back. A mosaic the user's opening of the playlist made meanwhile
+  /// is newer and stays.
+  pub fn backfill_done(&mut self, uri: &str, result: Lookup, now: Instant) {
+    let outcome = match result {
+      Lookup::Covers { covers, complete } => {
+        if self.mosaics.cover_of(uri).is_none() {
+          if let Some(four) = pick(covers.iter().map(String::as_str), complete) {
+            self.mosaics_moved |= self.mosaics.set(uri.to_owned(), four);
+          }
+        }
+        Outcome::Read
+      }
+      Lookup::Skip => Outcome::Skip,
+      Lookup::Stop => Outcome::Stop,
+    };
+    self.backfill.done(uri, &outcome, now);
   }
 
   /// The engine is stopping: save the playhead where it ended.
@@ -235,15 +296,24 @@ impl Publisher {
 
   fn publish_views(&mut self, app: &App) {
     let seen = Seen::of(&app.display_revisions());
-    let changes = Changes::between(self.seen.as_ref(), &seen);
+    let mut changes = Changes::between(self.seen.as_ref(), &seen);
     self.seen = Some(seen);
-    if !changes.any() {
+    if !changes.any() && !self.mosaics_moved {
       return;
+    }
+    // First: an opened playlist's rows may give it a mosaic, which every view that shows the
+    // playlist's cover then carries.
+    let collections = self.collections(app, &changes);
+    if std::mem::take(&mut self.mosaics_moved) {
+      changes.library = true;
+      changes.playback = true;
+      changes.search = true;
+      self.mosaics.save(&self.pages);
     }
     // The library moves the playing playlist's cover in, so it rebuilds this view too; one that
     // came out the same publishes nothing.
     let playback = (changes.playback || changes.connection)
-      .then(|| playback_view(app))
+      .then(|| playback_view(app, &self.mosaics))
       .filter(|view| self.playback.as_deref() != Some(view))
       .map(Arc::new);
     let queue = changes.queue.then(|| Arc::new(queue_view(app)));
@@ -260,7 +330,6 @@ impl Publisher {
       self.pages.store(&PageKey::History, &**view);
     }
     let (library, home, fresh) = self.catalogue(app, &changes);
-    let collections = self.collections(app, &changes);
     let liked = changes
       .marks
       .then(|| collections::liked_ids(app))
@@ -269,7 +338,15 @@ impl Publisher {
     // The liked marks bump the search revision too; hits that came out the same publish nothing.
     let search = changes
       .search
-      .then(|| search_view(app))
+      .then(|| {
+        let mut view = search_view(app);
+        for playlist in &mut view.playlists {
+          playlist.image_url = self
+            .mosaics
+            .dress(&playlist.uri, playlist.image_url.as_deref());
+        }
+        view
+      })
       .filter(|view| *view != *self.shared.snapshot().search)
       .map(Arc::new);
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
@@ -373,7 +450,8 @@ impl Publisher {
       return (None, None, false);
     }
     let before = self.shared.snapshot();
-    let library = catalogue::library_view(app, &before.library).0;
+    let mut library = catalogue::library_view(app, &before.library).0;
+    catalogue::dress(&mut library, &self.mosaics);
     let home = catalogue::home_view(
       &library,
       app.discover_view().shelves.as_deref(),
@@ -397,7 +475,7 @@ impl Publisher {
   /// The collection pages' content when one of the five views moved (a builder that finds nothing
   /// it can vouch for leaves the published one in place). Each changed view is saved as a page
   /// snapshot under its own key.
-  fn collections(&self, app: &App, changes: &Changes) -> Option<Arc<Collections>> {
+  fn collections(&mut self, app: &App, changes: &Changes) -> Option<Arc<Collections>> {
     // A liked mark or a library list moving touches the header facts and hearts of every kind.
     let shared = changes.lists || changes.marks;
     type Builder = fn(&App) -> Option<CollectionView>;
@@ -434,7 +512,10 @@ impl Publisher {
       if !wanted {
         continue;
       }
-      let Some(view) = build(app) else { continue };
+      let Some(mut view) = build(app) else { continue };
+      if kind == Kind::Playlist {
+        self.mosaics_moved |= collections::dress_playlist(&mut view, &mut self.mosaics);
+      }
       if current.slot(kind).is_some_and(|held| **held == view) {
         continue;
       }
@@ -501,7 +582,7 @@ fn search_view(app: &App) -> SearchView {
   }
 }
 
-fn playback_view(app: &App) -> PlaybackView {
+fn playback_view(app: &App, mosaics: &Mosaics) -> PlaybackView {
   let (snapshot, volume, device, liked, quality, _context) = app.playback_view();
   PlaybackView {
     item: snapshot.as_ref().map(|snapshot| NowPlaying {
@@ -535,6 +616,7 @@ fn playback_view(app: &App) -> PlaybackView {
         snapshot.context_uri.as_deref(),
         app.all_playlists(),
         snapshot.metadata.image_url.as_deref(),
+        mosaics,
       )
     }),
     context_label: snapshot.as_ref().and_then(|snapshot| {
@@ -571,13 +653,14 @@ fn context_image(
   uri: Option<&str>,
   playlists: &[PlaylistInfo],
   track_image: Option<&str>,
+  mosaics: &Mosaics,
 ) -> Option<String> {
   let uri = uri?;
   match uri.split(':').nth(1)? {
     "playlist" => playlists
       .iter()
       .find(|playlist| playlist.uri == uri)
-      .and_then(|playlist| playlist.image_url.clone()),
+      .and_then(|playlist| mosaics.dress(uri, playlist.image_url.as_deref())),
     "album" => track_image.map(str::to_owned),
     _ => None,
   }
@@ -858,7 +941,7 @@ mod tests {
     playlist.image_url = Some("https://i.scdn.co/image/playlist".into());
     let lists = [playlist];
     let track = Some("https://i.scdn.co/image/track");
-    let of = |uri| context_image(uri, &lists, track);
+    let of = |uri| context_image(uri, &lists, track, &Mosaics::default());
     assert_eq!(
       of(Some("spotify:playlist:p1")).as_deref(),
       Some("https://i.scdn.co/image/playlist")
@@ -1338,5 +1421,126 @@ mod tests {
     let mut publisher = Publisher::new(Arc::clone(&second), Arc::new(reopened));
     publisher.publish(&open_playlist(5), Instant::now());
     assert!(matches!(content_of(&page, &second.snapshot()), Content::Live(v) if v.len() == 5));
+  }
+
+  fn app_with_playlists(images: &[Option<&str>]) -> App {
+    let mut app = App::default();
+    app.spotify_connected = true;
+    let list: Vec<PlaylistInfo> = images
+      .iter()
+      .enumerate()
+      .map(|(n, image)| PlaylistInfo {
+        image_url: image.map(str::to_owned),
+        ..crate::core::test_helpers::playlist_info(&n.to_string(), "P", "me", false)
+      })
+      .collect();
+    *app.playlists_mut() = Some(crate::core::pagination::Paged {
+      items: list.clone(),
+      offset: 0,
+      limit: 50,
+      total: list.len() as u32,
+      next: None,
+      previous: None,
+    });
+    *app.all_playlists_mut() = list;
+    app
+  }
+
+  fn covers(names: &[&str]) -> Lookup {
+    Lookup::Covers {
+      covers: names
+        .iter()
+        .map(|n| format!("https://i.scdn.co/image/{n}"))
+        .collect(),
+      complete: true,
+    }
+  }
+
+  fn publisher(dir: &std::path::Path) -> (Publisher, Arc<Shared>) {
+    let shared = Shared::new(eframe::egui::Context::default());
+    let publisher = Publisher::new(Arc::clone(&shared), Arc::new(saved_pages(dir)));
+    (publisher, shared)
+  }
+
+  #[test]
+  fn only_playlists_without_a_picture_or_a_mosaic_are_looked_up_one_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, _) = publisher(dir.path());
+    let app = app_with_playlists(&[Some("own"), None, None]);
+    let t0 = Instant::now();
+    assert_eq!(
+      publisher.backfill_next(&app, t0).as_deref(),
+      Some("spotify:playlist:1")
+    );
+    assert_eq!(publisher.backfill_next(&app, t0), None, "one at a time");
+    publisher.backfill_done("spotify:playlist:1", covers(&["a", "b", "c", "d"]), t0);
+    let t1 = t0 + crate::egui_ui::cache::BACKFILL_EVERY;
+    assert_eq!(
+      publisher.backfill_next(&app, t1).as_deref(),
+      Some("spotify:playlist:2")
+    );
+    publisher.backfill_done("spotify:playlist:2", Lookup::Skip, t1);
+    let t2 = t1 + crate::egui_ui::cache::BACKFILL_EVERY;
+    assert_eq!(
+      publisher.backfill_next(&app, t2),
+      None,
+      "everything is known or tried"
+    );
+  }
+
+  #[test]
+  fn a_background_mosaic_reaches_the_library_and_an_opened_playlist_replaces_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_playlists(&[None]);
+    let t0 = Instant::now();
+    publisher.publish(&app, t0);
+    let uri = publisher.backfill_next(&app, t0).unwrap();
+    publisher.backfill_done(&uri, covers(&["a", "b", "c", "d"]), t0);
+    publisher.publish(&app, t0);
+    let shown = |shared: &Arc<Shared>| {
+      shared.snapshot().library.playlists[0]
+        .card
+        .image_url
+        .clone()
+    };
+    let background = crate::egui_ui::cache::mosaic_key(
+      &["a", "b", "c", "d"].map(|n| format!("https://i.scdn.co/image/{n}")),
+    );
+    assert_eq!(shown(&shared), Some(background));
+    // The user opens it: its loaded rows give the entry.
+    let rows = ["w", "x", "y", "z"]
+      .iter()
+      .map(|n| crate::core::plugin_api::TrackInfo {
+        image_url: Some(format!("https://i.scdn.co/image/{n}")),
+        ..crate::egui_ui::demo::track("t", "A", 1)
+      })
+      .collect();
+    app.set_track_table(rows, crate::core::app::TrackTableContext::MyPlaylists);
+    app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("0").ok();
+    app.note_display_changes();
+    publisher.publish(&app, t0);
+    let opened = crate::egui_ui::cache::mosaic_key(
+      &["w", "x", "y", "z"].map(|n| format!("https://i.scdn.co/image/{n}")),
+    );
+    assert_eq!(shown(&shared), Some(opened.clone()));
+    // A slow background answer for it does not overwrite the newer one.
+    publisher.backfill_done(&uri, covers(&["a", "b", "c", "d"]), t0);
+    publisher.publish(&app, t0);
+    assert_eq!(shown(&shared), Some(opened));
+  }
+
+  #[test]
+  fn a_failed_lookup_ends_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, _) = publisher(dir.path());
+    let app = app_with_playlists(&[None, None]);
+    let t0 = Instant::now();
+    let uri = publisher.backfill_next(&app, t0).unwrap();
+    publisher.backfill_done(&uri, Lookup::Stop, t0);
+    assert_eq!(
+      publisher.backfill_next(&app, t0 + std::time::Duration::from_secs(600)),
+      None
+    );
   }
 }

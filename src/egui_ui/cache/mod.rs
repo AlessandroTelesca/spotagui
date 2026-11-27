@@ -2,8 +2,10 @@
 //! snapshot per page ([`Pages`]). Everything takes its folder as an argument; [`Services::open`]
 //! wires them to the folders from `dirs` and the sizes from the settings.
 
+mod backfill;
 mod covers;
 mod disk;
+mod mosaic;
 mod pages;
 mod textures;
 
@@ -12,6 +14,12 @@ use super::settings::Settings;
 use eframe::egui;
 use std::sync::Arc;
 
+#[cfg(test)]
+pub use backfill::EVERY as BACKFILL_EVERY;
+pub use backfill::{Backfill, Outcome};
+#[cfg(test)]
+pub use mosaic::key as mosaic_key;
+pub use mosaic::{pick, Mosaics};
 pub use pages::{PageKey, Pages};
 pub use textures::{Covers, Size};
 
