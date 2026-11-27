@@ -8,6 +8,7 @@ mod devices;
 mod left;
 pub mod logic;
 mod right;
+pub mod small;
 
 use super::cache::Covers;
 use super::link::Command;

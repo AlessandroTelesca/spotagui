@@ -6,6 +6,7 @@
 // The next steps read most of these fields.
 #![allow(dead_code)]
 
+use super::nav::Page;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,6 +39,17 @@ impl VizStyle {
       VizStyle::Glow => VizStyle::Bars,
     }
   }
+}
+
+/// A field that reads as its default when the file holds something of another shape (an unknown
+/// page variant, a text where a size should be): one bad value must not reset the other settings.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+  D: serde::Deserializer<'de>,
+  T: serde::de::DeserializeOwned + Default,
+{
+  let value = serde_yaml::Value::deserialize(deserializer)?;
+  Ok(serde_yaml::from_value(value).unwrap_or_default())
 }
 
 macro_rules! settings {
@@ -75,6 +87,14 @@ settings! {
   /// The name a guest joins a listening party with, remembered from the last join. The engine
   /// has no display name of its own (its terminal and web frontends ask for one each time).
   party_name: String = String::new(),
+  /// The window's inner size in points the last time it was a normal window (not maximised, not
+  /// fullscreen); the next launch opens at it. No position: Wayland has none.
+  #[serde(deserialize_with = "lenient")]
+  window_size: Option<[u32; 2]> = None,
+  /// The page open when the window last closed (or settled); the next launch opens it instead
+  /// of Home. An unknown or damaged value reads as none.
+  #[serde(deserialize_with = "lenient")]
+  last_page: Option<Page> = None,
 }
 
 /// Reads `<dir>/settings.yml`. A missing file gives the defaults; a broken one is renamed to
@@ -283,6 +303,87 @@ mod tests {
     let reloaded = load(dir.path());
     assert_eq!(reloaded.party_name, "Mo");
     assert_eq!(reloaded.viz_style, VizStyle::Glow);
+  }
+
+  #[test]
+  fn the_window_size_and_last_page_default_to_none_and_an_old_file_without_them_loads() {
+    let defaults = Settings::default();
+    assert_eq!((defaults.window_size, defaults.last_page), (None, None));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(FILE), "cover_cache_mb: 10\n").unwrap();
+    let old = load(dir.path());
+    assert_eq!(
+      (old.window_size, old.last_page, old.cover_cache_mb),
+      (None, None, 10)
+    );
+  }
+
+  #[test]
+  fn the_window_size_and_every_kind_of_last_page_survive_a_round_trip() {
+    use super::super::nav::Target;
+    let target = |id: &str| Target {
+      id: id.into(),
+      title: "A title".into(),
+      sub: "12 tracks".into(),
+      image_url: Some("https://i.example/c.jpg".into()),
+    };
+    let pages = [
+      Page::Home,
+      Page::Library,
+      Page::LikedSongs,
+      Page::Lyrics,
+      Page::Visualizer,
+      Page::Party,
+      Page::Playlist(target("spotify:playlist:p1")),
+      Page::Album(target("alb1")),
+      Page::Artist(target("art1")),
+      Page::Podcast(target("show1")),
+    ];
+    for page in pages {
+      let dir = tempfile::tempdir().unwrap();
+      let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
+      let kept = page.clone();
+      handle.update(|s| {
+        s.last_page = Some(kept);
+        s.window_size = Some([900, 600]);
+      });
+      handle.wait_saved();
+      let reloaded = load(dir.path());
+      assert_eq!(reloaded.last_page, Some(page.clone()), "{page:?}");
+      assert_eq!(reloaded.window_size, Some([900, 600]));
+      // The title and cover come along, so the page shows them before any data arrives.
+      let title = |page: &Page| {
+        page
+          .target()
+          .map(|t| (t.title.clone(), t.image_url.clone()))
+      };
+      assert_eq!(title(reloaded.last_page.as_ref().unwrap()), title(&page));
+    }
+  }
+
+  #[test]
+  fn an_unknown_page_or_a_damaged_size_reads_as_none_and_leaves_the_other_settings_alone() {
+    for bad in [
+      "last_page: SomePageFromTheFuture\n",
+      "last_page: 42\n",
+      "last_page: !Album {nope: 1}\n",
+      "window_size: wide\n",
+      "window_size: [1, 2, 3]\n",
+      "window_size: [-5, 600]\n",
+    ] {
+      let dir = tempfile::tempdir().unwrap();
+      std::fs::write(
+        dir.path().join(FILE),
+        format!("{bad}cover_cache_mb: 10\nviz_style: glow\n"),
+      )
+      .unwrap();
+      let loaded = load(dir.path());
+      assert_eq!(loaded.last_page, None, "{bad}");
+      assert_eq!(loaded.window_size, None, "{bad}");
+      assert_eq!(loaded.cover_cache_mb, 10, "{bad}");
+      assert_eq!(loaded.viz_style, VizStyle::Glow, "{bad}");
+      assert!(!dir.path().join("settings.yml.bad").exists(), "{bad}");
+    }
   }
 
   #[test]

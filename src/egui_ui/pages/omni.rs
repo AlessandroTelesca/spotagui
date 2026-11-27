@@ -83,6 +83,13 @@ impl State {
     self.want_focus
   }
 
+  /// The box is going off screen (the small layout has none): no dropdown, no pending focus.
+  pub fn close(&mut self) {
+    self.open = false;
+    self.want_focus = false;
+    self.focused = false;
+  }
+
   /// The dropdown is up (Escape closes it before it goes anywhere else).
   pub fn is_open(&self) -> bool {
     self.open

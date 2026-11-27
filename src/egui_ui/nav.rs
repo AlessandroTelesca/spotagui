@@ -163,6 +163,14 @@ impl Default for History {
 }
 
 impl History {
+  /// A history of one page: the window's first one, from the last session.
+  pub fn starting_at(page: Page) -> History {
+    History {
+      pages: vec![page],
+      at: 0,
+    }
+  }
+
   pub fn current(&self) -> &Page {
     &self.pages[self.at]
   }
@@ -238,6 +246,13 @@ mod tests {
       sub: String::new(),
       image_url: None,
     })
+  }
+
+  #[test]
+  fn a_history_started_at_a_page_holds_just_that_page() {
+    let history = History::starting_at(playlist("a"));
+    assert_eq!(*history.current(), playlist("a"));
+    assert!(!history.can_back() && !history.can_forward());
   }
 
   #[test]

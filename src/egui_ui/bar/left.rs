@@ -21,7 +21,8 @@ const HEART_GAP: f32 = 4.0;
 /// one of 12.88 px at 1.45, 44.6 in all), centred in the bar; the line boxes are trimmed by a
 /// point so the glyphs land where the mock's do (measured on a render).
 const TEXT_TOP: f32 = 2.0;
-const TEXT_BLOCK: f32 = 45.0;
+pub(super) const TEXT_BLOCK: f32 = 45.0;
+pub(super) const HEART_WIDTH: f32 = HEART;
 const TITLE_LINE: f32 = 20.0;
 const ARTIST_LINE: f32 = 19.0;
 
@@ -49,9 +50,18 @@ pub fn show(
     false,
   );
   ui.add_space(THUMB_GAP);
-  let heart = if fit.heart { HEART + HEART_GAP } else { 0.0 };
-  let text_width = (ui.available_width() - PAD_RIGHT - heart).max(0.0);
-  let (block, _) = ui.allocate_exact_size(vec2(text_width, TEXT_BLOCK), Sense::hover());
+  let heart_room = if fit.heart { HEART + HEART_GAP } else { 0.0 };
+  let text_width = (ui.available_width() - PAD_RIGHT - heart_room).max(0.0);
+  text(ui, view, palette, text_width);
+  if fit.heart {
+    ui.add_space(HEART_GAP);
+    heart(ui, view, state, palette, now, commands);
+  }
+}
+
+/// The title and the artists with the codec text, in a block `width` wide (the mock's `.tt`).
+pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32) {
+  let (block, _) = ui.allocate_exact_size(vec2(width, TEXT_BLOCK), Sense::hover());
   let mut inner = ui.new_child(
     egui::UiBuilder::new()
       .max_rect(block)
@@ -60,57 +70,63 @@ pub fn show(
   inner.set_clip_rect(block.intersect(ui.clip_rect()));
   inner.spacing_mut().item_spacing.y = 0.0;
   inner.add_space(TEXT_TOP);
-  {
-    let ui = &mut inner;
-    match item {
-      Some(item) => {
-        let artists = item.artists.join(", ");
-        let tip = format!("{}\n{artists}", item.title);
-        let title = RichText::new(&item.title)
-          .font(style::semibold(15.1))
-          .color(palette.text);
-        line(ui, TITLE_LINE, |ui| {
-          ui.add(egui::Label::new(title).truncate().sense(Sense::hover()))
-            .on_hover_text(&tip);
-        });
-        let quality = quality_label(view.playback.quality.as_deref());
-        line(ui, ARTIST_LINE, |ui| {
-          artist_line(ui, palette, &artists, quality, &tip);
-        });
-      }
-      None => {
-        line(ui, TITLE_LINE, |ui| {
-          ui.label(
-            RichText::new("Nothing playing")
-              .font(style::regular(13.0))
-              .color(palette.text_3),
-          );
-        });
-      }
+  let ui = &mut inner;
+  match view.playback.item.as_ref() {
+    Some(item) => {
+      let artists = item.artists.join(", ");
+      let tip = format!("{}\n{artists}", item.title);
+      let title = RichText::new(&item.title)
+        .font(style::semibold(15.1))
+        .color(palette.text);
+      line(ui, TITLE_LINE, |ui| {
+        ui.add(egui::Label::new(title).truncate().sense(Sense::hover()))
+          .on_hover_text(&tip);
+      });
+      let quality = quality_label(view.playback.quality.as_deref());
+      line(ui, ARTIST_LINE, |ui| {
+        artist_line(ui, palette, &artists, quality, &tip);
+      });
+    }
+    None => {
+      line(ui, TITLE_LINE, |ui| {
+        ui.label(
+          RichText::new("Nothing playing")
+            .font(style::regular(13.0))
+            .color(palette.text_3),
+        );
+      });
     }
   }
-  if fit.heart {
-    ui.add_space(HEART_GAP);
-    let liked = Held::shown(state.liked, view.playback.liked, now, |held, actual| {
-      held == actual
-    });
-    let (icon, tone) = match (item.is_some(), liked) {
-      (false, _) => (Icon::Heart, Tone::Disabled),
-      (true, true) => (Icon::HeartFilled, Tone::Liked),
-      (true, false) => (Icon::Heart, Tone::Plain),
-    };
-    let tip = if liked {
-      "Remove from Liked Songs"
-    } else {
-      "Save to Liked Songs"
-    };
-    let response = IconButton::new(icon, HEART, 20.0, tone)
-      .show(ui, palette, Id::unique("bar-heart"))
-      .on_hover_text(tip);
-    if response.clicked() {
-      state.liked = Some(Held::new(!liked, now));
-      commands.push(Command::act(Action::ToggleSaveCurrentItem));
-    }
+}
+
+/// The like button (the mock's `#nHeart`); a click shows the new state at once.
+pub(super) fn heart(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+  now: Instant,
+  commands: &mut Vec<Command>,
+) {
+  let liked = Held::shown(state.liked, view.playback.liked, now, |held, actual| {
+    held == actual
+  });
+  let (icon, tone) = match (view.playback.item.is_some(), liked) {
+    (false, _) => (Icon::Heart, Tone::Disabled),
+    (true, true) => (Icon::HeartFilled, Tone::Liked),
+    (true, false) => (Icon::Heart, Tone::Plain),
+  };
+  let tip = if liked {
+    "Remove from Liked Songs"
+  } else {
+    "Save to Liked Songs"
+  };
+  let response = IconButton::new(icon, HEART, 20.0, tone)
+    .show(ui, palette, Id::unique("bar-heart"))
+    .on_hover_text(tip);
+  if response.clicked() {
+    state.liked = Some(Held::new(!liked, now));
+    commands.push(Command::act(Action::ToggleSaveCurrentItem));
   }
 }
 

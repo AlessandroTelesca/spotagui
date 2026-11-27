@@ -152,6 +152,15 @@ impl State {
     }
   }
 
+  /// The window's first page, from the last session: the history holds just it. It is on screen
+  /// at once, without the fade of an opening, and its saved snapshot is asked for now.
+  pub fn start_at(&mut self, page: Page, view: &Snapshot, at: Instant) -> Vec<Command> {
+    self.nav = History::starting_at(page);
+    let commands = self.arrive(view, at);
+    self.epoch = 0;
+    commands
+  }
+
   /// The page just changed: fade it in and ask the engine for its data.
   fn arrive(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
     self.epoch = self.epoch.wrapping_add(1);

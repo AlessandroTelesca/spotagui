@@ -77,6 +77,22 @@ pub fn show(
     head::title(ui, view, palette);
   });
   ui.add_space(TABS_GAP);
+  queue_and_history(ui, view, state, covers, palette, &mut commands);
+  commands
+}
+
+/// The cover alone, for the small layout.
+pub use head::cover;
+
+/// The Queue | History switch and the list under it, filling the room the `ui` has left.
+pub fn queue_and_history(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  palette: &Palette,
+  commands: &mut Vec<Command>,
+) {
   let stale = match state.tab {
     Tab::Queue => view.stale.queue,
     Tab::History => view.stale.history,
@@ -88,10 +104,9 @@ pub fn show(
     commands.push(command);
   }
   match state.tab {
-    Tab::Queue => lists::queue(ui, view, covers, palette, &mut commands),
-    Tab::History => lists::history(ui, view, covers, palette, &mut commands),
+    Tab::Queue => lists::queue(ui, view, covers, palette, commands),
+    Tab::History => lists::history(ui, view, covers, palette, commands),
   }
-  commands
 }
 
 #[cfg(test)]

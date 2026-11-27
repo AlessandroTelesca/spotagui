@@ -259,6 +259,16 @@ pub fn side_frame(palette: &Palette) -> egui::Frame {
   })
 }
 
+/// The frame of the small layout's single column (the mock's `.app.small .now` padding).
+pub fn small_frame() -> egui::Frame {
+  egui::Frame::new().inner_margin(Margin {
+    left: 16,
+    right: 16,
+    top: 12,
+    bottom: 12,
+  })
+}
+
 /// The frame of the content area: the gradient is painted under it, the strip starts 16 points
 /// below the top edge (the mock's `.main` padding) and the pages inset themselves.
 pub fn content_frame() -> egui::Frame {

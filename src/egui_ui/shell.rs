@@ -5,6 +5,7 @@
 
 use super::cache::Covers;
 use super::keys::{self, Cmd};
+use super::layout::{self, Form};
 use super::link::Command;
 use super::model::{Phase, Snapshot};
 use super::nav::Page;
@@ -44,6 +45,8 @@ pub struct State {
   pub cheat: bool,
   /// The Preferences sheet (with the Soloist setup in it).
   pub prefs: prefs::State,
+  /// Which layout the window is in now; the page and its history are kept while it is small.
+  pub form: Form,
   /// A text field had the keyboard when the last frame ended.
   typing: bool,
   /// The link and selection colours the context style carries now: popups take that style, so
@@ -57,8 +60,39 @@ impl State {
     *view.phase == Phase::Running && view.onboarding.pending.is_none()
   }
 
+  /// The window's size moved: the layout follows, with the gap between entering and leaving.
+  /// Going small closes what cannot fit there (the sheets, the search box's dropdown); a
+  /// fullscreen window says nothing about the size the layout is for, so it keeps the layout.
+  fn follow_size(&mut self, ctx: &Context) {
+    let fullscreen =
+      self.fullscreen.is_on() || ctx.input(|input| input.viewport().fullscreen) == Some(true);
+    if fullscreen {
+      return;
+    }
+    let before = self.form;
+    self.form = layout::next_for(before, ctx.content_rect().size());
+    if self.form.is_small() && !before.is_small() {
+      self.prefs.close(ctx);
+      self.cheat = false;
+      self.content.pages.strip.omni.close();
+      Popup::close_all(ctx);
+    }
+  }
+
+  /// Nothing to do in the small layout: its target is not there.
+  fn inert_when_small(&self, cmd: Cmd) -> bool {
+    self.form.is_small()
+      && match cmd {
+        Cmd::Escape | Cmd::GoBack => !self.fullscreen.is_on(),
+        other => other.needs_pages(),
+      }
+  }
+
   /// Runs what a key or the search box's command list asked for.
   fn run(&mut self, cmd: Cmd, view: &Snapshot, at: Instant, ctx: &Context, out: &mut Vec<Command>) {
+    if self.inert_when_small(cmd) {
+      return;
+    }
     if self.cheat {
       // Over the sheet only its own key works; Escape and a click outside close it themselves.
       if cmd == Cmd::Cheat {
@@ -189,6 +223,7 @@ pub fn show(
   let mut commands = Vec::new();
   let palette = &theme.app;
   state.fullscreen.settle(ui.ctx());
+  state.follow_size(ui.ctx());
   // The keys go first, so a widget that still holds the focus never also acts on them.
   for cmd in keys::poll(ui.ctx(), state.typing) {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
@@ -231,29 +266,59 @@ pub fn show(
     palette.window_top,
     palette.window_bottom,
   );
+  if state.form.is_small() && state.pages_showing(view) {
+    // The pages, the strip and the sheets are not on screen; the visualizer is not watched.
+    viz.slot.unwatch();
+    CentralPanel::default()
+      .frame(style::small_frame())
+      .show(ui, |ui| {
+        commands.extend(bar::small::show(
+          ui,
+          view,
+          &mut state.bar,
+          &mut state.now,
+          covers,
+          palette,
+          at,
+        ));
+      });
+    for cmd in state
+      .bar
+      .take_asked()
+      .into_iter()
+      .chain(state.now.take_asked())
+    {
+      state.run(cmd, view, at, ui.ctx(), &mut commands);
+    }
+    state.typing = false;
+    return commands;
+  }
   // Panels take their space from the parent in the order they are shown: the bar first, so it
   // spans the window; then the column above it; the content area gets what is left.
-  let bar = Panel::bottom("bar")
-    .exact_size(BAR_HEIGHT)
-    .resizable(false)
-    .show_separator_line(false)
-    .frame(style::bar_frame(palette))
-    .show(ui, |ui| {
-      commands.extend(bar::show(ui, view, &mut state.bar, covers, palette, at));
-    });
-  let top = bar.response.rect;
-  ui.painter().hline(top.x_range(), top.top() + 0.5, hairline);
-  let column = Panel::left("now")
-    .exact_size(left_width(ui.ctx().content_rect().width()))
-    .resizable(false)
-    .show_separator_line(false)
-    .frame(style::side_frame(palette))
-    .show(ui, |ui| {
-      commands.extend(now::show(ui, view, &mut state.now, covers, palette));
-    });
-  let side = column.response.rect;
-  ui.painter()
-    .vline(side.right() - 0.5, side.y_range(), hairline);
+  // A small window that has no player to show yet (the boot screen) keeps only the content area.
+  if !state.form.is_small() {
+    let bar = Panel::bottom("bar")
+      .exact_size(BAR_HEIGHT)
+      .resizable(false)
+      .show_separator_line(false)
+      .frame(style::bar_frame(palette))
+      .show(ui, |ui| {
+        commands.extend(bar::show(ui, view, &mut state.bar, covers, palette, at));
+      });
+    let top = bar.response.rect;
+    ui.painter().hline(top.x_range(), top.top() + 0.5, hairline);
+    let column = Panel::left("now")
+      .exact_size(left_width(ui.ctx().content_rect().width()))
+      .resizable(false)
+      .show_separator_line(false)
+      .frame(style::side_frame(palette))
+      .show(ui, |ui| {
+        commands.extend(now::show(ui, view, &mut state.now, covers, palette));
+      });
+    let side = column.response.rect;
+    ui.painter()
+      .vline(side.right() - 0.5, side.y_range(), hairline);
+  }
   let page_before = state.content.pages.nav.current().clone();
   CentralPanel::default()
     .frame(style::content_frame())
@@ -655,5 +720,294 @@ mod tests {
       !slot.watched(Instant::now()),
       "the Library is no visualizer"
     );
+  }
+
+  /// Runs `frames` whole frames of the shell in a window `width` by `height` and returns the
+  /// commands of the last one, with the time moving on by a second a frame.
+  fn frames_at(
+    state: &mut State,
+    ctx: &Context,
+    (width, height): (f32, f32),
+    frames: usize,
+  ) -> (Vec<Command>, std::time::Duration) {
+    use crate::egui_ui::pages::VizEnv;
+    use crate::egui_ui::settings::VizStyle;
+    use crate::egui_ui::style::Palette;
+    let slot = crate::egui_ui::viz::VizSlot::default();
+    let view = running();
+    let theme = Theme {
+      app: Palette::NEUTRAL,
+      page: Palette::NEUTRAL,
+      track: None,
+      resolved: Default::default(),
+    };
+    let viz = VizEnv {
+      slot: &slot,
+      style: VizStyle::Bars,
+      synthetic: None,
+    };
+    let covers = Covers::off();
+    let mut commands = Vec::new();
+    let mut delay = std::time::Duration::MAX;
+    for k in 0..frames {
+      let input = eframe::egui::RawInput {
+        screen_rect: Some(eframe::egui::Rect::from_min_size(
+          eframe::egui::Pos2::ZERO,
+          eframe::egui::vec2(width, height),
+        )),
+        time: Some(k as f64),
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        commands = show(
+          ui,
+          &view,
+          state,
+          &covers,
+          &theme,
+          0,
+          Colouring::PlaylistFirst,
+          &viz,
+          Instant::now(),
+        );
+      });
+      output.textures_delta.clear();
+      delay = output.viewport_output[&eframe::egui::ViewportId::ROOT].repaint_delay;
+    }
+    (commands, delay)
+  }
+
+  fn drawn(ctx: &Context, id: &str) -> bool {
+    ctx.read_response(eframe::egui::Id::unique(id)).is_some()
+  }
+
+  fn fresh_ctx() -> Context {
+    let ctx = Context::default();
+    super::super::style::install(&ctx);
+    ctx
+  }
+
+  #[test]
+  fn the_small_layout_draws_the_transport_and_no_tabs_or_search_and_the_normal_one_does() {
+    let ctx = fresh_ctx();
+    let mut small = State::default();
+    frames_at(&mut small, &ctx, (600.0, 500.0), 3);
+    assert!(small.form.is_small());
+    assert!(drawn(&ctx, "bar-play") && drawn(&ctx, "bar-seek") && drawn(&ctx, "bar-volume"));
+    assert!(drawn(&ctx, "bar-heart") && drawn(&ctx, "bar-fullscreen"));
+    assert!(!drawn(&ctx, "omni-edit"));
+    assert!(ctx
+      .read_response(eframe::egui::Id::unique(("content-tab", "Home")))
+      .is_none());
+
+    let ctx = fresh_ctx();
+    let mut normal = State::default();
+    frames_at(&mut normal, &ctx, (1200.0, 750.0), 3);
+    assert!(!normal.form.is_small());
+    assert!(drawn(&ctx, "bar-play") && drawn(&ctx, "omni-edit"));
+    assert!(ctx
+      .read_response(eframe::egui::Id::unique(("content-tab", "Home")))
+      .is_some());
+  }
+
+  #[test]
+  fn a_click_on_the_small_layouts_play_button_asks_for_playback_like_the_bars() {
+    use eframe::egui::{Event, PointerButton, Pos2};
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    frames_at(&mut state, &ctx, (600.0, 500.0), 3);
+    let play = ctx
+      .read_response(eframe::egui::Id::unique("bar-play"))
+      .unwrap()
+      .rect
+      .center();
+    let at: Pos2 = play;
+    let press = |pressed| Event::PointerButton {
+      pos: at,
+      button: PointerButton::Primary,
+      pressed,
+      modifiers: eframe::egui::Modifiers::NONE,
+    };
+    let mut sent = Vec::new();
+    for events in [
+      vec![Event::PointerMoved(at)],
+      vec![press(true)],
+      vec![press(false)],
+    ] {
+      let input = eframe::egui::RawInput {
+        screen_rect: Some(eframe::egui::Rect::from_min_size(
+          Pos2::ZERO,
+          eframe::egui::vec2(600.0, 500.0),
+        )),
+        events,
+        ..Default::default()
+      };
+      let view = running();
+      let slot = crate::egui_ui::viz::VizSlot::default();
+      let theme = Theme {
+        app: crate::egui_ui::style::Palette::NEUTRAL,
+        page: crate::egui_ui::style::Palette::NEUTRAL,
+        track: None,
+        resolved: Default::default(),
+      };
+      let viz = VizEnv {
+        slot: &slot,
+        style: crate::egui_ui::settings::VizStyle::Bars,
+        synthetic: None,
+      };
+      let covers = Covers::off();
+      let mut output = ctx.run_ui(input, |ui| {
+        sent.extend(show(
+          ui,
+          &view,
+          &mut state,
+          &covers,
+          &theme,
+          0,
+          Colouring::PlaylistFirst,
+          &viz,
+          Instant::now(),
+        ));
+      });
+      output.textures_delta.clear();
+    }
+    assert!(
+      sent.contains(&Command::act(Action::TogglePlayback)),
+      "{sent:?}"
+    );
+  }
+
+  #[test]
+  fn between_the_thresholds_the_layout_stays_what_it_came_from() {
+    for (from, size, small) in [
+      ((1200.0, 750.0), (690.0, 700.0), false),
+      ((600.0, 700.0), (690.0, 700.0), true),
+      ((1200.0, 750.0), (1200.0, 450.0), false),
+      ((1200.0, 400.0), (1200.0, 450.0), true),
+    ] {
+      let ctx = fresh_ctx();
+      let mut state = State::default();
+      frames_at(&mut state, &ctx, from, 2);
+      frames_at(&mut state, &ctx, size, 2);
+      assert_eq!(state.form.is_small(), small, "{from:?} to {size:?}");
+    }
+  }
+
+  #[test]
+  fn growing_back_restores_the_same_page_and_its_history() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    let view = running();
+    frames_at(&mut state, &ctx, (1200.0, 750.0), 2);
+    run(&mut state, &view, Cmd::Library);
+    run(&mut state, &view, Cmd::LikedSongs);
+    let before = state.content.pages.nav.clone();
+    frames_at(&mut state, &ctx, (500.0, 600.0), 3);
+    assert!(state.form.is_small());
+    assert_eq!(state.content.pages.nav, before, "kept while small");
+    frames_at(&mut state, &ctx, (1200.0, 750.0), 3);
+    assert!(!state.form.is_small());
+    assert_eq!(state.content.pages.nav, before);
+    assert_eq!(*state.content.pages.nav.current(), Page::LikedSongs);
+    assert!(state.content.pages.nav.can_back());
+  }
+
+  #[test]
+  fn in_the_small_layout_the_page_keys_do_nothing_and_the_playback_keys_still_work() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    let view = running();
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    for cmd in [
+      Cmd::Library,
+      Cmd::Lyrics,
+      Cmd::Visualizer,
+      Cmd::Party,
+      Cmd::HostParty,
+      Cmd::LikedSongs,
+      Cmd::Cheat,
+      Cmd::Preferences,
+      Cmd::FocusSearch,
+      Cmd::Escape,
+      Cmd::GoBack,
+    ] {
+      assert!(run(&mut state, &view, cmd).is_empty(), "{cmd:?}");
+    }
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+    assert!(!state.cheat && !state.prefs.open);
+    assert!(!state.content.pages.strip.omni.wants_focus());
+    assert_eq!(
+      run(&mut state, &view, Cmd::PlayPause),
+      vec![Command::act(Action::TogglePlayback)]
+    );
+    assert_eq!(
+      run(&mut state, &view, Cmd::Like),
+      vec![Command::act(Action::ToggleSaveCurrentItem)]
+    );
+    // The queue and history keys still pick the list under the controls.
+    run(&mut state, &view, Cmd::ShowHistory);
+    assert_eq!(state.now.tab, now::Tab::History);
+  }
+
+  #[test]
+  fn going_small_closes_the_preferences_sheet_and_the_cheat_sheet_and_their_keys_stay_inert() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    let view = running();
+    frames_at(&mut state, &ctx, (1200.0, 750.0), 2);
+    run(&mut state, &view, Cmd::Cheat);
+    state.prefs.open(&ctx);
+    assert!(state.cheat && state.prefs.open);
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    assert!(!state.cheat && !state.prefs.open);
+    run(&mut state, &view, Cmd::Preferences);
+    run(&mut state, &view, Cmd::Cheat);
+    assert!(!state.cheat && !state.prefs.open);
+  }
+
+  #[test]
+  fn the_fullscreen_view_works_from_the_small_layout_and_returns_to_it() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    let view = running();
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    run(&mut state, &view, Cmd::Fullscreen);
+    assert!(state.fullscreen.is_on());
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    // A page key ends nothing there: it is inert, the view stays.
+    run(&mut state, &view, Cmd::Lyrics);
+    assert!(state.fullscreen.is_on());
+    run(&mut state, &view, Cmd::Escape);
+    assert!(!state.fullscreen.is_on());
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    assert!(state.form.is_small());
+    assert!(drawn(&ctx, "bar-play"));
+    // The window may have been big while it was fullscreen: the layout does not follow that.
+    let mut state = State::default();
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    run(&mut state, &view, Cmd::Fullscreen);
+    frames_at(&mut state, &ctx, (1920.0, 1080.0), 2);
+    assert!(state.form.is_small());
+  }
+
+  #[test]
+  fn a_paused_small_window_asks_for_no_repaint() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    let (_, delay) = frames_at(&mut state, &ctx, (360.0, 560.0), 12);
+    assert_eq!(delay, std::time::Duration::MAX);
+  }
+
+  #[test]
+  fn the_small_layout_does_not_watch_the_visualizer() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Visualizer);
+    // `frames_at` makes its own slot, so only the call matters: it must not panic or draw
+    // the page; the controls are what is on screen.
+    frames_at(&mut state, &ctx, (500.0, 600.0), 2);
+    assert!(drawn(&ctx, "bar-play"));
+    assert_eq!(*state.content.pages.nav.current(), Page::Visualizer);
   }
 }

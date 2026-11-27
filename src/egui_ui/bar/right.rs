@@ -56,6 +56,28 @@ pub fn show(
     );
     ui.add_space(INNER_GAP);
   }
+  mute(ui, state, level, palette, now, commands);
+  ui.add_space(INNER_GAP);
+  devices::button(
+    ui,
+    view,
+    &mut state.devices,
+    &mut state.volume,
+    palette,
+    now,
+    commands,
+  );
+}
+
+/// The speaker button: mutes, or brings the volume back.
+pub(super) fn mute(
+  ui: &mut Ui,
+  state: &mut State,
+  level: u8,
+  palette: &Palette,
+  now: Instant,
+  commands: &mut Vec<Command>,
+) {
   let icon = if level == 0 {
     Icon::Mute
   } else {
@@ -69,14 +91,4 @@ pub fn show(
       commands.push(Command::act(Action::SetVolume(level)));
     }
   }
-  ui.add_space(INNER_GAP);
-  devices::button(
-    ui,
-    view,
-    &mut state.devices,
-    &mut state.volume,
-    palette,
-    now,
-    commands,
-  );
 }

@@ -88,6 +88,30 @@ impl Cmd {
   }
 }
 
+impl Cmd {
+  /// The command's target is a page, the search box or a sheet: none of them is on screen in the
+  /// small layout, so the command does nothing there. (Escape and Back are the shell's to
+  /// decide: they still leave the fullscreen view.)
+  pub fn needs_pages(self) -> bool {
+    matches!(
+      self,
+      Cmd::Lyrics
+        | Cmd::Party
+        | Cmd::HostParty
+        | Cmd::JoinParty
+        | Cmd::Visualizer
+        | Cmd::FocusSearch
+        | Cmd::FocusFilter
+        | Cmd::Cheat
+        | Cmd::Preferences
+        | Cmd::Home
+        | Cmd::Library
+        | Cmd::LikedSongs
+        | Cmd::GoForward
+    )
+  }
+}
+
 /// One key (with its modifiers) and the command it asks for.
 #[derive(Debug, Clone, Copy)]
 pub struct Bind {

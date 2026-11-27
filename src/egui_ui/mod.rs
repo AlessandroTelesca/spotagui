@@ -13,6 +13,7 @@ pub mod demo;
 mod dirs;
 pub mod engine_choice;
 mod keys;
+mod layout;
 pub mod link;
 pub mod model;
 mod nav;
@@ -22,6 +23,7 @@ mod onboarding;
 mod pages;
 mod prefs;
 pub mod publish;
+mod remember;
 mod settings;
 mod shell;
 mod soloist;
@@ -74,11 +76,21 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
   let engine_slot: EngineSlot = Arc::default();
   let slot = Arc::clone(&engine_slot);
   let mut mode = Some(mode);
+  // Our own folders and settings first: the window opens at the size it closed at (the probe
+  // always measures the default one).
+  let dirs = dirs::Dirs::resolve();
+  let loaded = dirs
+    .as_ref()
+    .map_or_else(settings::Settings::default, |dirs| {
+      settings::load(&dirs.config)
+    });
   let viewport = egui::ViewportBuilder::default()
     .with_title("spotagui")
     .with_app_id("spotagui")
-    .with_inner_size([1200.0, 750.0])
-    .with_min_inner_size([360.0, 480.0])
+    .with_inner_size(remember::initial_size(
+      loaded.window_size.filter(|_| !probe),
+    ))
+    .with_min_inner_size(layout::MIN_WINDOW)
     // The compositor takes the icon from the app id's desktop entry, not egui's default one.
     .with_icon(egui::IconData::default());
   let options = eframe::NativeOptions {
@@ -91,14 +103,8 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     Box::new(move |cc| {
       style::install(&cc.egui_ctx);
       let language = crate::core::i18n::system_language();
-      // Our own folders, our own settings, then the caches: all before the engine exists, so
-      // the last session's pages and covers are on screen while it boots.
-      let dirs = dirs::Dirs::resolve();
-      let loaded = dirs
-        .as_ref()
-        .map_or_else(settings::Settings::default, |dirs| {
-          settings::load(&dirs.config)
-        });
+      // The caches open before the engine exists, so the last session's pages and covers are on
+      // screen while it boots.
       let mut services = cache::Services::open(dirs.as_ref(), &loaded, &cc.egui_ctx, !probe);
       if let Some(Mode::Offline(Some(folder))) = &mode {
         services.pages = Arc::new(cache::Pages::open(
@@ -238,7 +244,21 @@ struct Window {
   first_frame: FirstFrame,
   /// The page snapshots on disk, read when a collection page opens.
   pages: Arc<cache::Pages>,
+  /// What opening the remembered page asks of the engine, held until the engine runs.
+  startup: Vec<Command>,
+  /// The inner size of the window while it was last a normal one.
+  normal_size: Option<[u32; 2]>,
+  /// When the size and the page are written to the settings.
+  size_write: remember::Debounce<[u32; 2]>,
+  page_write: remember::Debounce<nav::Page>,
+  /// The probe measures and leaves no trace.
+  probe: bool,
 }
+
+/// How long the size or the page must stay as it is before it is saved, and the least time
+/// between two saves.
+const REMEMBER_QUIET: Duration = Duration::from_millis(400);
+const REMEMBER_GAP: Duration = Duration::from_secs(1);
 
 impl Window {
   fn new(
@@ -250,11 +270,25 @@ impl Window {
     pages: Arc<cache::Pages>,
   ) -> Self {
     let mut shell = shell::State::default();
-    shell
-      .content
-      .pages
-      .seed_party_name(&settings.get().party_name);
-    Window {
+    let saved = settings.get();
+    shell.content.pages.seed_party_name(&saved.party_name);
+    // The last session's page opens instead of Home; the history holds just it.
+    let mut startup = Vec::new();
+    let mut restores = Vec::new();
+    let page = saved.last_page.clone().filter(|_| !probe);
+    if let Some(page) = page.clone().filter(|page| *page != nav::Page::Home) {
+      let view = link.shared.snapshot();
+      for command in shell.content.pages.start_at(page, &view, Instant::now()) {
+        // The saved snapshot is read at once; the engine's part waits until it runs.
+        match command {
+          Command::Restore(key) => restores.push(key),
+          other => startup.push(other),
+        }
+      }
+    }
+    let size = remember::initial_size(saved.window_size.filter(|_| !probe));
+    let size = [size[0].round() as u32, size[1].round() as u32];
+    let window = Window {
       link,
       covers,
       settings,
@@ -262,12 +296,67 @@ impl Window {
       themer: theme::Themer::new(Instant::now()),
       offline: false,
       pages,
+      startup,
+      normal_size: Some(size),
+      size_write: remember::Debounce::new(Some(size), REMEMBER_QUIET, REMEMBER_GAP),
+      page_write: remember::Debounce::new(
+        Some(page.unwrap_or(nav::Page::Home)),
+        REMEMBER_QUIET,
+        REMEMBER_GAP,
+      ),
+      probe,
       first_frame: FirstFrame {
         probe,
         began,
         drawn: false,
         reported: false,
       },
+    };
+    for key in restores {
+      window.restore(key);
+    }
+    window
+  }
+
+  /// Remembers the window's size and page: each is saved once it has held still (see
+  /// [`remember::Debounce`]); a window with something waiting wakes itself to save it.
+  fn remember(&mut self, ctx: &egui::Context, now: Instant) {
+    if self.probe {
+      return;
+    }
+    // The window's size is the screen rectangle's: Wayland gives no inner position, so egui's
+    // `inner_rect` is empty there.
+    let size = ctx.content_rect().size();
+    let (maximized, fullscreen) = ctx.input(|input| {
+      let viewport = input.viewport();
+      (viewport.maximized, viewport.fullscreen)
+    });
+    self.normal_size = remember::normal_size(
+      Some([size.x, size.y]),
+      maximized,
+      fullscreen,
+      self.normal_size,
+    );
+    if let Some(size) = self
+      .normal_size
+      .and_then(|size| self.size_write.feed(size, now))
+    {
+      self
+        .settings
+        .update(|settings| settings.window_size = Some(size));
+    }
+    let page = self.shell.content.pages.nav.current().clone();
+    if let Some(page) = self.page_write.feed(page, now) {
+      self
+        .settings
+        .update(|settings| settings.last_page = Some(page));
+    }
+    let wake = [self.size_write.wait(now), self.page_write.wait(now)]
+      .into_iter()
+      .flatten()
+      .min();
+    if let Some(wake) = wake {
+      ctx.request_repaint_after(wake + Duration::from_millis(5));
     }
   }
 
@@ -419,6 +508,11 @@ impl eframe::App for Window {
       now,
     );
     self.dispatch(ui.ctx(), commands);
+    if !self.startup.is_empty() && *view.phase == Phase::Running {
+      let startup = std::mem::take(&mut self.startup);
+      self.dispatch(ui.ctx(), startup);
+    }
+    self.remember(ui.ctx(), now);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {
       ui.ctx().request_repaint_after(PLAYHEAD_REPAINT);
@@ -427,6 +521,18 @@ impl eframe::App for Window {
   }
 
   fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    if !self.probe {
+      // What is still waiting for its quiet time is saved now.
+      let page = self.shell.content.pages.nav.current().clone();
+      let size = self.normal_size;
+      self.settings.update(|settings| {
+        settings.last_page = Some(page);
+        if size.is_some() {
+          settings.window_size = size;
+        }
+      });
+      self.settings.wait_saved();
+    }
     self.link.shared.close();
     let _ = self.link.inbox.send(Inbound::Quit);
   }
@@ -529,6 +635,126 @@ mod window_tests {
     let reloaded =
       settings::SettingsHandle::new(dir.path().to_path_buf(), settings::load(dir.path()));
     assert_eq!(make(&reloaded).shell.content.pages.party_name(), "Mo");
+  }
+}
+
+#[cfg(test)]
+mod remember_tests {
+  use super::*;
+
+  fn window_in(dir: &std::path::Path) -> (Window, Arc<settings::SettingsHandle>, egui::Context) {
+    let settings = settings::SettingsHandle::new(dir.to_path_buf(), settings::load(dir));
+    let ctx = egui::Context::default();
+    let pages = Arc::new(cache::Pages::open(
+      dir.join("pages"),
+      1 << 20,
+      Duration::from_millis(1),
+    ));
+    let (ui_link, _engine) = pair(
+      ctx.clone(),
+      crate::core::i18n::Language::En,
+      Arc::clone(&pages),
+      Arc::clone(&settings),
+    );
+    let window = Window::new(
+      ui_link,
+      Covers::off(),
+      Arc::clone(&settings),
+      false,
+      Instant::now(),
+      pages,
+    );
+    (window, settings, ctx)
+  }
+
+  #[test]
+  fn the_window_opens_on_the_remembered_page_and_its_history_holds_just_that_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let album = nav::Page::Album(nav::Target {
+      id: "alb1".into(),
+      title: "An album".into(),
+      sub: String::new(),
+      image_url: None,
+    });
+    let seed =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+    seed.update(|s| s.last_page = Some(album.clone()));
+    seed.wait_saved();
+    let (window, _, _) = window_in(dir.path());
+    let nav = &window.shell.content.pages.nav;
+    assert_eq!(*nav.current(), album);
+    assert!(!nav.can_back() && !nav.can_forward());
+    // The engine's part (the page's data) waits for the engine to run.
+    assert!(!window.startup.is_empty());
+  }
+
+  #[test]
+  fn an_unknown_remembered_page_opens_home_and_keeps_the_other_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join("settings.yml"),
+      "last_page: PageFromTheFuture\nviz_style: glow\nparty_name: Mo\n",
+    )
+    .unwrap();
+    let (window, settings, _) = window_in(dir.path());
+    assert_eq!(*window.shell.content.pages.nav.current(), nav::Page::Home);
+    assert!(window.startup.is_empty());
+    assert_eq!(settings.get().viz_style, settings::VizStyle::Glow);
+    assert_eq!(window.shell.content.pages.party_name(), "Mo");
+  }
+
+  #[test]
+  fn a_page_change_is_saved_once_it_has_held_still_and_not_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, settings, ctx) = window_in(dir.path());
+    let view = window.link.shared.snapshot();
+    let t0 = Instant::now();
+    window
+      .shell
+      .content
+      .pages
+      .open(nav::Page::Library, &view, t0);
+    let at = |window: &mut Window, ms: u64| {
+      let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+        window.remember(&ctx, t0 + Duration::from_millis(ms));
+      });
+      output.textures_delta.clear();
+      settings.wait_saved();
+    };
+    at(&mut window, 0);
+    at(&mut window, 200);
+    assert_eq!(settings.get().last_page, None);
+    at(&mut window, 450);
+    assert_eq!(settings.get().last_page, Some(nav::Page::Library));
+    assert_eq!(
+      settings::load(dir.path()).last_page,
+      Some(nav::Page::Library)
+    );
+  }
+
+  #[test]
+  fn the_window_size_is_saved_on_exit_and_a_maximised_size_is_not_what_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, _settings, ctx) = window_in(dir.path());
+    let t0 = Instant::now();
+    let frame = |window: &mut Window, size: [f32; 2], maximized: bool| {
+      let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+          egui::Pos2::ZERO,
+          egui::vec2(size[0], size[1]),
+        )),
+        ..Default::default()
+      };
+      let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+      viewport.maximized = Some(maximized);
+      let mut output = ctx.run_ui(input, |_| window.remember(&ctx, t0));
+      output.textures_delta.clear();
+    };
+    frame(&mut window, [900.0, 600.0], false);
+    frame(&mut window, [1920.0, 1080.0], true);
+    assert_eq!(window.normal_size, Some([900, 600]));
+    eframe::App::on_exit(&mut window, None);
+    assert_eq!(settings::load(dir.path()).window_size, Some([900, 600]));
   }
 }
 

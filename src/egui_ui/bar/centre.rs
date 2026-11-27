@@ -56,7 +56,20 @@ pub fn show(
   ui.add_space(SCRUB_INSET);
 }
 
-fn transport_row(ui: &mut Ui, view: &Snapshot, palette: &Palette, commands: &mut Vec<Command>) {
+/// The gap that makes the transport row exactly `width` wide (the small layout's
+/// `justify-content: space-between`); the buttons never overlap.
+pub(super) fn spread_gap(width: f32) -> f32 {
+  ((width - transport_width(0.0)) / 4.0).max(0.0)
+}
+
+pub(super) const PLAY_SIZE: f32 = PLAY;
+
+pub(super) fn transport_row(
+  ui: &mut Ui,
+  view: &Snapshot,
+  palette: &Palette,
+  commands: &mut Vec<Command>,
+) {
   let playback = &view.playback;
   let playing = view.is_playing();
   let tone = |on: bool| if on { Tone::On } else { Tone::Plain };
@@ -119,7 +132,7 @@ fn transport_row(ui: &mut Ui, view: &Snapshot, palette: &Palette, commands: &mut
   }
 }
 
-fn scrubber(
+pub(super) fn scrubber(
   ui: &mut Ui,
   view: &Snapshot,
   state: &mut State,
