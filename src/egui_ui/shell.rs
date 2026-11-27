@@ -8,8 +8,10 @@ use super::keys::{self, Cmd};
 use super::link::Command;
 use super::model::{Phase, Snapshot};
 use super::nav::Page;
+use super::pages::LyricsEnv;
 use super::theme::Theme;
 use super::{bar, cheat, content, now, style};
+use crate::core::action::Action;
 use eframe::egui::{CentralPanel, Color32, Context, Panel, Popup, Stroke, Ui};
 use std::time::Instant;
 
@@ -78,10 +80,23 @@ impl State {
       Cmd::ShowHistory => self.now.tab = now::Tab::History,
       Cmd::Devices => bar::toggle_devices(ctx, out),
       Cmd::Cheat => self.cheat = true,
+      Cmd::Lyrics => go(self, Page::Lyrics, out),
+      // The mock: on the lyrics page `f` resumes following, anywhere else it likes the track.
+      Cmd::LikeOrFollow => {
+        if pages && *self.content.pages.nav.current() == Page::Lyrics {
+          self.content.pages.resume_lyrics();
+        } else if *view.phase == Phase::Running {
+          out.push(Command::act(Action::ToggleSaveCurrentItem));
+        }
+      }
       Cmd::Escape => {
         let taken = Popup::is_any_open(ctx) || self.content.pages.escape_taken();
-        if pages && !taken && *self.content.pages.nav.current() != Page::Home {
-          out.extend(self.content.pages.back(view, at));
+        if pages && !taken {
+          if self.content.pages.lyrics_paused() {
+            self.content.pages.resume_lyrics();
+          } else if *self.content.pages.nav.current() != Page::Home {
+            out.extend(self.content.pages.back(view, at));
+          }
         }
       }
       Cmd::Home => go(self, Page::Home, out),
@@ -103,6 +118,7 @@ pub fn show(
   state: &mut State,
   covers: &Covers,
   theme: &Theme,
+  lyrics_offset_ms: i64,
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
@@ -177,10 +193,20 @@ pub fn show(
         &mut state.content,
         covers,
         page,
+        &LyricsEnv {
+          track: theme.track,
+          offset_ms: lyrics_offset_ms,
+        },
         at,
       ));
     });
-  for cmd in state.content.pages.take_asked() {
+  for cmd in state
+    .content
+    .pages
+    .take_asked()
+    .into_iter()
+    .chain(state.bar.take_asked())
+  {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
   }
   if state.cheat && cheat::show(ui.ctx(), palette) {

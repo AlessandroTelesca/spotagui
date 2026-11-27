@@ -9,9 +9,9 @@ use super::collections;
 use super::link::Shared;
 use super::model::{
   quality_label, ChoiceOption, CollectionView, Collections, ConnectionView, HistoryView, HomeView,
-  Kind, LibraryView, NowPlaying, Pairing, PlaybackEngine, PlaybackView, Position, QueueView,
-  Repeat, RowButton, RowValue, SavedPlayback, SearchView, SettingRow, SettingsView, Snapshot,
-  SoloistTexts, StatusView,
+  Kind, LibraryView, LyricLine, LyricsState, LyricsView, NowPlaying, Pairing, PlaybackEngine,
+  PlaybackView, Position, QueueView, Repeat, RowButton, RowValue, SavedPlayback, SearchView,
+  SettingRow, SettingsView, Snapshot, SoloistTexts, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
@@ -25,6 +25,7 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
   playback: u64,
+  lyrics: u64,
   queue: u64,
   history: u64,
   devices: u64,
@@ -53,6 +54,7 @@ impl Seen {
     let get = |domain| revisions.get(domain);
     Seen {
       playback: get(DisplayDomain::Playback),
+      lyrics: get(DisplayDomain::Lyrics),
       queue: get(DisplayDomain::Queue),
       history: get(DisplayDomain::RecentlyPlayed),
       devices: get(DisplayDomain::Devices),
@@ -80,6 +82,7 @@ impl Seen {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Changes {
   pub playback: bool,
+  pub lyrics: bool,
   pub queue: bool,
   pub history: bool,
   pub devices: bool,
@@ -104,6 +107,7 @@ impl Changes {
     let Some(before) = before else {
       return Changes {
         playback: true,
+        lyrics: true,
         queue: true,
         history: true,
         devices: true,
@@ -124,6 +128,7 @@ impl Changes {
     };
     Changes {
       playback: before.playback != after.playback,
+      lyrics: before.lyrics != after.lyrics,
       queue: before.queue != after.queue,
       history: before.history != after.history,
       devices: before.devices != after.devices,
@@ -260,6 +265,12 @@ impl Publisher {
       .filter(|view| *view != *self.shared.snapshot().search)
       .map(Arc::new);
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
+    // The lines change a few times a track; a rebuild that came out the same publishes nothing.
+    let lyrics = changes
+      .lyrics
+      .then(|| lyrics_view(app))
+      .filter(|view| *view != *self.shared.snapshot().lyrics)
+      .map(Arc::new);
     let status = changes.status.then(|| Arc::new(status_view(app)));
     // The Soloist state moves with the settings, the status line (pairing, a finished download)
     // and the playback (the stream measured); a rebuilt view that came out the same publishes nothing.
@@ -303,6 +314,9 @@ impl Publisher {
       }
       if let Some(view) = search {
         snapshot.search = view;
+      }
+      if let Some(view) = lyrics {
+        snapshot.lyrics = view;
       }
       if let Some(view) = devices {
         snapshot.devices = view;
@@ -666,6 +680,32 @@ pub fn settings_view(app: &App) -> SettingsView {
   }
 }
 
+/// The engine's lyrics, tied to the track whose fetch they answer: the engine's own identity latch
+/// is set before the fetch and checked before each write, so at a revision bump it names the
+/// track the lines are for.
+fn lyrics_view(app: &App) -> LyricsView {
+  use crate::core::app::LyricsStatus;
+  LyricsView {
+    track: app.desired_lyrics_identity.clone(),
+    state: match app.lyrics_status() {
+      LyricsStatus::NotStarted => LyricsState::NotStarted,
+      LyricsStatus::Loading => LyricsState::Loading,
+      LyricsStatus::Found => LyricsState::Found,
+      LyricsStatus::NotFound => LyricsState::NotFound,
+    },
+    synced: app.lyrics_synced(),
+    lines: app
+      .lyrics()
+      .unwrap_or_default()
+      .iter()
+      .map(|(at, text)| LyricLine {
+        at_ms: (*at).min(u128::from(u64::MAX)) as u64,
+        text: text.clone(),
+      })
+      .collect(),
+  }
+}
+
 fn history_view(app: &App) -> HistoryView {
   HistoryView {
     tracks: recently_played_snapshot(app),
@@ -724,6 +764,7 @@ mod tests {
   fn seen() -> Seen {
     Seen {
       playback: 1,
+      lyrics: 1,
       queue: 1,
       history: 1,
       devices: 1,

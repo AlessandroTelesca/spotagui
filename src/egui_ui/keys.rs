@@ -1,7 +1,8 @@
 //! The keyboard map: the one table that says which key asks for which command. The handler
 //! ([`poll`]) and the cheat sheet both read it, so a key that works is a key that is listed.
-//! The mock's keys that have a target today are here; lyrics, the visualizer, mini mode and the
-//! party have none yet and are left out.
+//! The mock's keys that have a target today are here, with its case rules: the letters `n` `p`
+//! `q` `h` `d` `b` take either case, `f` is Like (and, on the lyrics page, "resume following")
+//! while `F` always likes. The visualizer, mini mode and the party have no target yet.
 //!
 //! No key fires while a text field has the keyboard (the omnibox, a filter, the playlist name,
 //! the Soloist key); the field handles its own keys, Escape included. `Ctrl+K` is the one
@@ -23,6 +24,10 @@ pub enum Cmd {
   VolumeUp,
   VolumeDown,
   Like,
+  /// Plain `f`: resumes following on the lyrics page, likes anywhere else (the mock's handler).
+  LikeOrFollow,
+  /// Open the lyrics page.
+  Lyrics,
   Shuffle,
   Repeat,
   ClearQueue,
@@ -89,7 +94,7 @@ const fn bind(key: Key, cmd: Cmd) -> Bind {
   }
 }
 
-/// A lower-case key: Shift makes it another key (`N` is not `n`).
+/// A lower-case key that is another key with Shift (`f` is not `F`, `,` is not `<`).
 const fn plain(key: Key, cmd: Cmd) -> Bind {
   Bind {
     key,
@@ -100,7 +105,7 @@ const fn plain(key: Key, cmd: Cmd) -> Bind {
   }
 }
 
-/// A capital: the key with Shift held (`F` likes, plain `f` is the mock's lyrics key).
+/// A capital: the key with Shift held (`F` always likes, plain `f` may resume the lyrics).
 const fn shifted(key: Key, cmd: Cmd) -> Bind {
   Bind {
     key,
@@ -140,12 +145,12 @@ pub const ENTRIES: &[Entry] = &[
   Entry {
     what: "Next track",
     chips: &["n"],
-    binds: &[plain(Key::N, Cmd::Next)],
+    binds: &[bind(Key::N, Cmd::Next)],
   },
   Entry {
     what: "Previous track",
     chips: &["p"],
-    binds: &[plain(Key::P, Cmd::Previous)],
+    binds: &[bind(Key::P, Cmd::Previous)],
   },
   Entry {
     what: "Volume up / down",
@@ -177,17 +182,22 @@ pub const ENTRIES: &[Entry] = &[
   Entry {
     what: "Like",
     chips: &["F"],
-    binds: &[shifted(Key::F, Cmd::Like)],
+    binds: &[plain(Key::F, Cmd::LikeOrFollow), shifted(Key::F, Cmd::Like)],
+  },
+  Entry {
+    what: "Lyrics: resume following",
+    chips: &["f"],
+    binds: &[],
   },
   Entry {
     what: "Show queue",
     chips: &["Q"],
-    binds: &[shifted(Key::Q, Cmd::ShowQueue)],
+    binds: &[bind(Key::Q, Cmd::ShowQueue)],
   },
   Entry {
     what: "Show history",
     chips: &["H"],
-    binds: &[shifted(Key::H, Cmd::ShowHistory)],
+    binds: &[bind(Key::H, Cmd::ShowHistory)],
   },
   Entry {
     what: "Add a track to the queue",
@@ -197,7 +207,12 @@ pub const ENTRIES: &[Entry] = &[
   Entry {
     what: "Devices",
     chips: &["d"],
-    binds: &[plain(Key::D, Cmd::Devices)],
+    binds: &[bind(Key::D, Cmd::Devices)],
+  },
+  Entry {
+    what: "Lyrics",
+    chips: &["B"],
+    binds: &[bind(Key::B, Cmd::Lyrics)],
   },
   Entry {
     what: "Help",
@@ -443,22 +458,39 @@ mod tests {
   }
 
   #[test]
-  fn a_plain_f_does_not_like_and_the_capitals_and_lower_case_keys_stay_apart() {
+  fn the_letter_keys_take_either_case_as_the_mocks_handler_does() {
     let ctx = Context::default();
-    assert!(frame(&ctx, vec![press(Key::F, Modifiers::NONE)], |_| {}).is_empty());
-    assert!(frame(&ctx, vec![press(Key::Q, Modifiers::NONE)], |_| {}).is_empty());
-    assert!(frame(&ctx, vec![press(Key::H, Modifiers::NONE)], |_| {}).is_empty());
+    let both = [
+      (Key::N, Cmd::Next),
+      (Key::P, Cmd::Previous),
+      (Key::Q, Cmd::ShowQueue),
+      (Key::H, Cmd::ShowHistory),
+      (Key::D, Cmd::Devices),
+      (Key::B, Cmd::Lyrics),
+    ];
+    for (key, cmd) in both {
+      for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        assert_eq!(
+          frame(&ctx, vec![press(key, modifiers)], |_| {}),
+          vec![cmd],
+          "{key:?} {modifiers:?}"
+        );
+      }
+      assert!(frame(&ctx, vec![press(key, Modifiers::COMMAND)], |_| {}).is_empty());
+    }
+  }
+
+  #[test]
+  fn plain_f_is_the_follow_or_like_key_and_a_capital_f_always_likes() {
+    let ctx = Context::default();
     assert_eq!(
-      frame(&ctx, vec![press(Key::Q, Modifiers::SHIFT)], |_| {}),
-      vec![Cmd::ShowQueue]
+      frame(&ctx, vec![press(Key::F, Modifiers::NONE)], |_| {}),
+      vec![Cmd::LikeOrFollow]
     );
     assert_eq!(
-      frame(&ctx, vec![press(Key::N, Modifiers::NONE)], |_| {}),
-      vec![Cmd::Next]
+      frame(&ctx, vec![press(Key::F, Modifiers::SHIFT)], |_| {}),
+      vec![Cmd::Like]
     );
-    assert!(frame(&ctx, vec![press(Key::N, Modifiers::SHIFT)], |_| {}).is_empty());
-    assert!(frame(&ctx, vec![press(Key::D, Modifiers::SHIFT)], |_| {}).is_empty());
-    assert!(frame(&ctx, vec![press(Key::P, Modifiers::SHIFT)], |_| {}).is_empty());
   }
 
   #[test]
@@ -504,9 +536,9 @@ mod tests {
 
   #[test]
   fn no_key_is_bound_twice() {
-    let mut seen: Vec<(Key, bool, bool)> = Vec::new();
+    let mut seen: Vec<(Key, bool, bool, bool)> = Vec::new();
     for bind in ENTRIES.iter().flat_map(|entry| entry.binds) {
-      let id = (bind.key, bind.mods.command, bind.mods.alt);
+      let id = (bind.key, bind.mods.command, bind.mods.alt, bind.mods.shift);
       assert!(!seen.contains(&id), "{:?} is bound twice", bind.key);
       seen.push(id);
     }

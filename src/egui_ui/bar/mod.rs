@@ -36,6 +36,14 @@ pub struct State {
   volume: Volume,
   liked: Option<Held<bool>>,
   devices: devices::State,
+  /// Window commands a button asked for (the lyrics button), for the shell to run.
+  asked: Vec<crate::egui_ui::keys::Cmd>,
+}
+
+impl State {
+  pub fn take_asked(&mut self) -> Vec<crate::egui_ui::keys::Cmd> {
+    std::mem::take(&mut self.asked)
+  }
 }
 
 /// The widths of the three columns for a bar `width` wide.

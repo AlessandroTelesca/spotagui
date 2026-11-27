@@ -610,6 +610,37 @@ pub struct Question {
   pub labels: Option<(String, String)>,
 }
 
+/// Where the engine's lyrics fetch stands (the engine's `LyricsStatus`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsState {
+  #[default]
+  NotStarted,
+  Loading,
+  Found,
+  NotFound,
+}
+
+/// One line of lyrics and when it starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LyricLine {
+  pub at_ms: u64,
+  pub text: String,
+}
+
+/// The engine's lyrics, tied to the track they were fetched for so the lines of the previous
+/// track never show under the new one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LyricsView {
+  /// The track (title and joined artists, the engine's own latch) the lines belong to; none
+  /// for nothing or an episode.
+  pub track: Option<(String, String)>,
+  pub state: LyricsState,
+  /// The lines carry the song's own timestamps; false for plain text, whose stamps the engine
+  /// made up.
+  pub synced: bool,
+  pub lines: Vec<LyricLine>,
+}
+
 /// The playback position at the moment the engine read it. It is not part of the
 /// display revisions, so the engine sends it on every tick and the UI interpolates.
 #[derive(Debug, Clone, Copy)]
@@ -685,6 +716,7 @@ pub struct Snapshot {
   /// The last search's hits.
   pub search: Arc<SearchView>,
   pub devices: Arc<Vec<DeviceInfo>>,
+  pub lyrics: Arc<LyricsView>,
   pub status: Arc<StatusView>,
   pub settings: Arc<SettingsView>,
   pub connection: Arc<ConnectionView>,
@@ -707,6 +739,7 @@ impl Default for Snapshot {
       liked: Arc::default(),
       search: Arc::default(),
       devices: Arc::default(),
+      lyrics: Arc::default(),
       status: Arc::default(),
       settings: Arc::default(),
       connection: Arc::default(),

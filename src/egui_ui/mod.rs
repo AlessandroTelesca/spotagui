@@ -293,6 +293,12 @@ impl Window {
           // The theme reads the setting each frame: one more frame shows it.
           ctx.request_repaint();
         }
+        Command::LyricsOffset(ms) => {
+          self
+            .settings
+            .update(|settings| settings.lyrics_offset_ms = ms);
+          ctx.request_repaint();
+        }
         Command::Answer { yes, .. } if self.offline => {
           // No engine and no settings file: only the screen changes.
           self
@@ -362,7 +368,16 @@ impl eframe::App for Window {
         .and_then(|item| item.image_url.as_deref()),
     };
     let theme = self.themer.frame(ui.ctx(), &self.covers, sources, now);
-    let commands = shell::show(ui, &view, &mut self.shell, &self.covers, &theme, now);
+    let lyrics_offset_ms = self.settings.get().lyrics_offset_ms;
+    let commands = shell::show(
+      ui,
+      &view,
+      &mut self.shell,
+      &self.covers,
+      &theme,
+      lyrics_offset_ms,
+      now,
+    );
     self.dispatch(ui.ctx(), commands);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {

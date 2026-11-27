@@ -6,8 +6,8 @@
 
 use super::cache::{PageKey, Pages};
 use super::model::{
-  Card, CardKind, CollectionView, HistoryView, HomeView, Kind, LibraryView, Node, NowPlaying,
-  PlaybackView, QueueView, Repeat, SavedPlayback, SearchView, Shelf,
+  Card, CardKind, CollectionView, HistoryView, HomeView, Kind, LibraryView, LyricLine, LyricsState,
+  LyricsView, Node, NowPlaying, PlaybackView, QueueView, Repeat, SavedPlayback, SearchView, Shelf,
 };
 use crate::core::plugin_api::{
   AlbumInfo, ArtistInfo, ArtistRef, DeviceInfo, EpisodeInfo, PlaylistInfo, QueueItemSnapshot,
@@ -123,6 +123,53 @@ pub fn playback() -> SavedPlayback<PlaybackView> {
       repeat: Repeat::Off,
     },
     position_ms: 41_000,
+  }
+}
+
+/// Invented lyrics for the demo track: a few long lines that wrap, short ones and a gap.
+const LYRICS: [(u64, &str); 21] = [
+  (6_000, "Pins and paper lanterns in the hall"),
+  (10_500, "Nobody learned the names of the ones who stayed"),
+  (15_000, "We kept the porch light burning for the weather"),
+  (20_000, "Salt on the windowsill"),
+  (24_500, "And a map with all the roads rubbed out by hand"),
+  (30_000, "I could hear the radio from three rooms away, still playing the song we both pretended not to know"),
+  (37_000, "Hold the line"),
+  (41_000, "Every window in the street goes quiet when the last train leaves the yard and the river keeps on talking"),
+  (49_500, "Count the lanterns, count them twice"),
+  (54_000, "Nothing here was ever meant to last"),
+  (60_000, "Tell me where the morning goes when it is done with us"),
+  (67_000, "Carry the weight of a borrowed coat"),
+  (72_500, "Past the harbour lights and the sleeping boats"),
+  (78_000, "Oh"),
+  (84_000, "Somebody left a candle in the glass, and it is burning down to a small, steady, stubborn flame"),
+  (92_000, "We were louder than the water once"),
+  (97_500, "Now the house is learning how to breathe"),
+  (103_000, "Pins and paper lanterns in the hall"),
+  (108_500, "Nobody learned the names of the ones who stayed"),
+  (113_000, "Turn the porch light off"),
+  (117_000, "Let the weather come"),
+];
+
+/// The demo track's lyrics, timed or plain, tied to the demo track.
+pub fn lyrics(synced: bool) -> LyricsView {
+  let track = playback()
+    .view
+    .item
+    .map(|item| (item.title, item.artists.join(", ")));
+  LyricsView {
+    track,
+    state: LyricsState::Found,
+    synced,
+    // Plain lyrics get the stamps the engine makes up: evenly spread over the track.
+    lines: LYRICS
+      .iter()
+      .enumerate()
+      .map(|(n, (at_ms, text))| LyricLine {
+        at_ms: if synced { *at_ms } else { n as u64 * 5_500 },
+        text: (*text).to_owned(),
+      })
+      .collect(),
   }
 }
 

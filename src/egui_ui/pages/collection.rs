@@ -57,7 +57,7 @@ pub fn key_of(page: &Page) -> Option<(Kind, String)> {
     Page::Artist(t) => Some((Kind::Artist, t.id.clone())),
     Page::Podcast(t) => Some((Kind::Podcast, t.id.clone())),
     Page::LikedSongs => Some((Kind::Liked, "liked".to_owned())),
-    Page::Home | Page::Library => None,
+    Page::Home | Page::Library | Page::Lyrics => None,
   }
 }
 

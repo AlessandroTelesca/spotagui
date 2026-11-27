@@ -347,7 +347,6 @@ pub struct Theme {
   pub page: Palette,
   /// The playing track's palette, whatever the mode but Off: what the lyrics and the visualizer
   /// backgrounds use. Not faded.
-  #[allow(dead_code)] // the lyrics and visualizer phase
   pub track: Option<Palette>,
 }
 

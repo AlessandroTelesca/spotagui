@@ -42,6 +42,7 @@ pub fn show(
   state: &mut State,
   covers: &Covers,
   palette: &Palette,
+  lyrics: &pages::LyricsEnv,
   at: Instant,
 ) -> Vec<Command> {
   if *view.phase == Phase::Running
@@ -58,12 +59,21 @@ pub fn show(
   }
   let mut commands = Vec::new();
   let mut soloist_open = state.soloist_open;
-  let outcome = pages::show(ui, view, &mut state.pages, covers, palette, at, &mut |ui| {
-    padded(ui, |ui| {
-      show_soloist_notices(ui, &view.status, &mut soloist_open, palette, &mut commands);
-      status(ui, palette, &view.status);
-    });
-  });
+  let outcome = pages::show(
+    ui,
+    view,
+    &mut state.pages,
+    covers,
+    palette,
+    lyrics,
+    at,
+    &mut |ui| {
+      padded(ui, |ui| {
+        show_soloist_notices(ui, &view.status, &mut soloist_open, palette, &mut commands);
+        status(ui, palette, &view.status);
+      });
+    },
+  );
   state.soloist_open = soloist_open || outcome.open_engine;
   commands.extend(outcome.commands);
   commands
@@ -512,6 +522,10 @@ mod tests {
         state,
         &Covers::off(),
         &Palette::NEUTRAL,
+        &pages::LyricsEnv {
+          track: None,
+          offset_ms: 0,
+        },
         Instant::now(),
       );
     });

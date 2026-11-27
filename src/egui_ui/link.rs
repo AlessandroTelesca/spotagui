@@ -25,6 +25,8 @@ pub enum Command {
   Restore(PageKey),
   /// Where the window's colours come from: spotagui's own setting, saved by the window.
   Colour(super::settings::Colouring),
+  /// The lyrics timing offset in milliseconds, spotagui's own setting.
+  LyricsOffset(i64),
 }
 
 /// The pages whose data the engine refreshes when the window opens them.

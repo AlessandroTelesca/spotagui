@@ -35,9 +35,10 @@ pub enum Icon {
   Gear,
   Help,
   Prompt,
+  Clock,
 }
 
-const ALL: [Icon; 28] = [
+const ALL: [Icon; 29] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -66,6 +67,7 @@ const ALL: [Icon; 28] = [
   Icon::Gear,
   Icon::Help,
   Icon::Prompt,
+  Icon::Clock,
 ];
 
 const LINE: Option<f32> = Some(1.8);
@@ -153,6 +155,11 @@ impl Icon {
         line("M9.6 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1.1.9-1.1 1.7M12 17v.01"),
       ],
       Icon::Prompt => vec![line("M7 8l4 4-4 4M13 16h4")],
+      // The mock's `clock` (its circle written as an arc path).
+      Icon::Clock => vec![
+        line("M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0z"),
+        line("M12 7.5V12l3 2"),
+      ],
       Icon::More => vec![
         dot("M7 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
         dot("M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),

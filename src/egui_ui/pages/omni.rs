@@ -440,6 +440,12 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
     Icon::Heart,
     Cmd::LikedSongs,
   ),
+  (
+    "Go to Lyrics",
+    "Synced lyrics for this track",
+    Icon::Lyrics,
+    Cmd::Lyrics,
+  ),
   ("Go back", "The page before", Icon::Back, Cmd::GoBack),
   (
     "Go forward",
@@ -632,7 +638,7 @@ fn context_uri(page: &Page) -> Option<String> {
     Page::Album(target) => Some(format!("spotify:album:{}", target.id)),
     Page::Artist(target) => Some(format!("spotify:artist:{}", target.id)),
     Page::Podcast(target) => Some(format!("spotify:show:{}", target.id)),
-    Page::Home | Page::Library | Page::LikedSongs => None,
+    Page::Home | Page::Library | Page::LikedSongs | Page::Lyrics => None,
   }
 }
 

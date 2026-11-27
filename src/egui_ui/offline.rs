@@ -6,8 +6,8 @@
 use super::demo;
 use super::engine_choice;
 use super::model::{
-  ChoiceOption, Kind, NowPlaying, Pairing, Phase, PlaybackEngine, Position, Question, RowButton,
-  RowValue, SettingRow, SettingsView, Snapshot, Stale,
+  ChoiceOption, Kind, LyricsState, LyricsView, NowPlaying, Pairing, Phase, PlaybackEngine,
+  Position, Question, RowButton, RowValue, SettingRow, SettingsView, Snapshot, Stale,
 };
 use super::publish::soloist_texts;
 use crate::core::action::{Action, SettingInput};
@@ -17,6 +17,51 @@ use std::time::Instant;
 
 /// Marks the restored pages as stale (dimmed) when set, to look at that state.
 pub(super) const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
+
+/// What the lyrics page shows, a comma separated list: `none` (no lyrics found), `loading`,
+/// `unsynced` (plain text), `episode`, `nothing` (nothing plays), `playing` (the playhead runs),
+/// `at=MS` (the playhead starts there). Without the variable the demo track has synced lyrics.
+const LYRICS_ENV: &str = "SPOTAGUI_OFFLINE_LYRICS";
+
+/// Seeds the lyrics page's state from the flags of [`LYRICS_ENV`].
+fn seed_lyrics(snapshot: &mut Snapshot, flags: &[&str], now: Instant) {
+  let has = |flag: &str| flags.contains(&flag);
+  snapshot.lyrics = Arc::new(demo::lyrics(!has("unsynced")));
+  let state = if has("none") {
+    Some(LyricsState::NotFound)
+  } else if has("loading") {
+    Some(LyricsState::Loading)
+  } else {
+    None
+  };
+  if let Some(state) = state {
+    snapshot.lyrics = Arc::new(LyricsView {
+      track: snapshot.lyrics.track.clone(),
+      state,
+      ..LyricsView::default()
+    });
+  }
+  if has("nothing") {
+    Arc::make_mut(&mut snapshot.playback).item = None;
+  }
+  if has("episode") {
+    if let Some(item) = Arc::make_mut(&mut snapshot.playback).item.as_mut() {
+      item.uri = Some("spotify:episode:4rOoJ6Egrf8K2IrywzwOMk".to_owned());
+    }
+  }
+  let at = flags
+    .iter()
+    .find_map(|flag| flag.strip_prefix("at=")?.parse::<u64>().ok());
+  if let Some(ms) = at {
+    snapshot.position = Position::new(ms, now);
+  }
+  if has("playing") {
+    if let Some(item) = Arc::make_mut(&mut snapshot.playback).item.as_mut() {
+      item.is_playing = true;
+    }
+    snapshot.position = Position::new(snapshot.position.ms, now);
+  }
+}
 
 /// Soloist scenarios, a comma separated list (an empty value or `1` means `offer,soloist`):
 /// `offer` the refused-keys notice, `soloist` the Soloist engine plays, `installed` the player is
@@ -183,6 +228,9 @@ fn demo_settings(flags: &[String]) -> SettingsView {
 /// look fresh, and there are demo devices to choose from.
 pub fn seed(snapshot: &mut Snapshot) {
   seed_with(snapshot, &scenario().unwrap_or_default());
+  let value = std::env::var(LYRICS_ENV).unwrap_or_default();
+  let flags: Vec<&str> = value.split(',').map(str::trim).collect();
+  seed_lyrics(snapshot, &flags, Instant::now());
 }
 
 fn seed_with(snapshot: &mut Snapshot, flags: &[String]) {

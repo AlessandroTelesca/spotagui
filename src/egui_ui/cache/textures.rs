@@ -130,6 +130,8 @@ struct Job {
   key: Key,
   /// Extract the cover's palette instead of making a texture.
   palette: bool,
+  /// Make the lyrics backdrop (the cover, shrunk and blurred) instead of the plain texture.
+  backdrop: bool,
 }
 
 /// At most this many palettes are kept (a palette is a few hundred bytes).
@@ -138,6 +140,11 @@ const PALETTE_CAP: usize = 64;
 /// Keeps a palette's job and result apart from the texture's of the same URL.
 fn palette_key(url: &str) -> Key {
   fnv1a(url.as_bytes()) ^ 0x7061_6c65_7474_6521
+}
+
+/// Keeps a backdrop's job and texture apart from the plain cover's of the same URL.
+fn backdrop_key(url: &str) -> Key {
+  fnv1a(url.as_bytes()) ^ 0x6261_636b_6472_6f70
 }
 
 struct State {
@@ -210,6 +217,34 @@ impl Covers {
         size,
         key,
         palette: false,
+        backdrop: false,
+      });
+    }
+    None
+  }
+
+  /// The blurred, darkened copy of the cover at `url` that the lyrics page paints big under its
+  /// text, when it is ready. Made once per URL on a worker (decode, shrink to 64 px, desaturate,
+  /// dim, blur), so no frame blurs anything; stretched to the page it is smooth by itself.
+  pub fn backdrop(&self, url: &str) -> Option<egui::TextureHandle> {
+    let (inner, tx) = self.0.as_ref()?;
+    let key = backdrop_key(url);
+    let frame = inner.ctx.cumulative_frame_nr();
+    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(handle) = state.store.get(&key, frame) {
+      return Some(handle);
+    }
+    let backing_off = state
+      .failed
+      .get(&key)
+      .is_some_and(|at| at.elapsed() < RETRY_AFTER);
+    if !backing_off && state.inflight.insert(key) {
+      let _ = tx.send(Job {
+        url: url.to_owned(),
+        size: Size::Thumb,
+        key,
+        palette: false,
+        backdrop: true,
       });
     }
     None
@@ -235,6 +270,7 @@ impl Covers {
         size: Size::Thumb,
         key,
         palette: true,
+        backdrop: false,
       });
     }
     None
@@ -308,7 +344,12 @@ fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {
     .fetcher
     .bytes(&job.url)
     .map_err(|e| format!("{e:?}"))?;
-  let image = match decode(&bytes, job.size) {
+  let decoded = if job.backdrop {
+    blurred(&bytes)
+  } else {
+    decode(&bytes, job.size)
+  };
+  let image = match decoded {
     Ok(image) => image,
     Err(e) => {
       inner.fetcher.reject(&job.url);
@@ -316,9 +357,50 @@ fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {
     }
   };
   Ok(inner.ctx.load_texture(
-    format!("cover:{}", job.url),
+    format!(
+      "{}:{}",
+      if job.backdrop { "backdrop" } else { "cover" },
+      job.url
+    ),
     image,
     egui::TextureOptions::LINEAR,
+  ))
+}
+
+/// The side of the square the lyrics backdrop is made at (the mock's `blurUrl` canvas).
+pub const BACKDROP_EDGE: u32 = 64;
+/// The side of the texture that is uploaded: the blurred 64 px copy, smoothed up.
+pub const BACKDROP_UPLOAD: u32 = 192;
+
+/// The mock's `blurUrl`: the cover at 64 by 64 with `saturate(.4) brightness(.6) blur(1.6px)`.
+pub fn blurred(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+  let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+  let mut small = image
+    .resize_exact(
+      BACKDROP_EDGE,
+      BACKDROP_EDGE,
+      image::imageops::FilterType::Triangle,
+    )
+    .to_rgba8();
+  for px in small.pixels_mut() {
+    let [r, g, b, _] = px.0.map(f32::from);
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    for (out, c) in px.0.iter_mut().zip([r, g, b]) {
+      *out = ((luma + (c - luma) * 0.4) * 0.6).clamp(0.0, 255.0) as u8;
+    }
+    px.0[3] = 255;
+  }
+  let blurred = image::imageops::blur(&small, 1.6);
+  // Smoothed up with a bicubic filter, so stretching it over the page shows no visible texel kinks.
+  let blurred = image::imageops::resize(
+    &blurred,
+    BACKDROP_UPLOAD,
+    BACKDROP_UPLOAD,
+    image::imageops::FilterType::CatmullRom,
+  );
+  Ok(egui::ColorImage::from_rgba_unmultiplied(
+    [blurred.width() as usize, blurred.height() as usize],
+    blurred.as_raw(),
   ))
 }
 
@@ -387,6 +469,26 @@ mod tests {
     store.insert(1, 2, 300, 1);
     assert_eq!(store.bytes(), 300);
     assert_eq!(store.get(&1, 1), Some(2));
+  }
+
+  #[test]
+  fn the_backdrop_is_a_small_dim_desaturated_opaque_copy() {
+    let mut png = Vec::new();
+    let mut red = image::RgbaImage::new(300, 200);
+    for px in red.pixels_mut() {
+      *px = image::Rgba([250, 20, 20, 255]);
+    }
+    image::DynamicImage::ImageRgba8(red)
+      .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+      .unwrap();
+    let out = blurred(&png).unwrap();
+    assert_eq!(out.size, [192, 192]);
+    let px = out.pixels[96 * 192 + 96];
+    assert_eq!(px.a(), 255);
+    // Saturation .4 and brightness .6: still reddish, much darker, less pure.
+    assert!(px.r() > px.g() && px.r() < 150, "{px:?}");
+    assert!(px.g() > 20, "{px:?}");
+    assert!(blurred(b"not an image").is_err());
   }
 
   #[test]

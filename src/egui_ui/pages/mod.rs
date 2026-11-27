@@ -6,6 +6,7 @@ mod card;
 mod collection;
 mod home;
 mod library;
+mod lyrics;
 mod omni;
 pub mod strip;
 mod table;
@@ -13,6 +14,7 @@ mod table;
 #[cfg(test)]
 pub use collection::content_of;
 pub use collection::Content;
+pub use lyrics::Env as LyricsEnv;
 
 use super::cache::Covers;
 use super::keys::Cmd;
@@ -37,6 +39,7 @@ pub struct State {
   pub nav: History,
   pub strip: strip::State,
   pub library: library::State,
+  lyrics: lyrics::State,
   collection: collection::State,
   /// When Home and Library were last asked of the engine.
   refreshed: [Option<Instant>; 2],
@@ -97,6 +100,17 @@ impl State {
     ctx.memory_mut(|memory| memory.request_focus(Id::unique(id)));
   }
 
+  /// The lyrics page is open and scrolling by hand has paused its following: Escape and `f`
+  /// resume it before they do anything else.
+  pub fn lyrics_paused(&self) -> bool {
+    *self.nav.current() == Page::Lyrics && self.lyrics.is_paused()
+  }
+
+  /// The lyrics page follows the playing line again.
+  pub fn resume_lyrics(&mut self) {
+    self.lyrics.resume();
+  }
+
   /// Something on the page takes Escape for itself: a popup of a collection or the search box.
   pub fn escape_taken(&self) -> bool {
     self.collection.has_popup() || self.strip.omni.is_open()
@@ -117,6 +131,9 @@ impl State {
     self.entered = false;
     let page = self.nav.current().clone();
     let mut commands = Vec::new();
+    if page == Page::Lyrics {
+      self.lyrics.enter();
+    }
     let own = match &page {
       Page::Playlist(target) => view
         .library
@@ -190,12 +207,14 @@ pub fn create_playlist(name: &str) -> Option<Command> {
 
 /// The strip and, under it, the open page. `between` draws whatever belongs between them
 /// (the engine's notices).
+#[allow(clippy::too_many_arguments)]
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,
   state: &mut State,
   covers: &Covers,
   palette: &Palette,
+  lyrics: &LyricsEnv,
   at: Instant,
   between: &mut dyn FnMut(&mut Ui),
 ) -> Outcome {
@@ -275,6 +294,16 @@ pub fn show(
       covers,
       palette,
       &mut picks,
+      &mut out.commands,
+    ),
+    Page::Lyrics => lyrics::show(
+      ui,
+      view,
+      &mut state.lyrics,
+      covers,
+      palette,
+      lyrics,
+      at,
       &mut out.commands,
     ),
     other => collection::show(

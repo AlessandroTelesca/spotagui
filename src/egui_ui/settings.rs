@@ -50,6 +50,9 @@ settings! {
   /// The user chose the built-in librespot player over Soloist: the startup question about it
   /// is never asked again.
   keep_librespot: bool = false,
+  /// The lyrics timing nudge of the lyrics page's sync menu: positive shows the lyrics later.
+  /// The engine keeps a nudge of its own that this window never touches.
+  lyrics_offset_ms: i64 = 0,
 }
 
 /// Reads `<dir>/settings.yml`. A missing file gives the defaults; a broken one is renamed to
@@ -218,6 +221,16 @@ mod tests {
     handle.update(|s| s.colouring = Colouring::Off);
     handle.wait_saved();
     assert_eq!(load(dir.path()).colouring, Colouring::Off);
+  }
+
+  #[test]
+  fn the_lyrics_offset_defaults_to_zero_and_survives_a_settings_round_trip() {
+    assert_eq!(Settings::default().lyrics_offset_ms, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), load(dir.path()));
+    handle.update(|s| s.lyrics_offset_ms = -1500);
+    handle.wait_saved();
+    assert_eq!(load(dir.path()).lyrics_offset_ms, -1500);
   }
 
   #[test]
