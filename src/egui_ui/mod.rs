@@ -6,11 +6,13 @@
 mod bar;
 pub mod cache;
 mod catalogue;
+mod cheat;
 mod collections;
 mod content;
 pub mod demo;
 mod dirs;
 pub mod engine_choice;
+mod keys;
 pub mod link;
 pub mod model;
 mod nav;
@@ -281,9 +283,16 @@ impl Window {
     });
   }
 
-  fn dispatch(&self, commands: Vec<Command>) {
+  fn dispatch(&self, ctx: &egui::Context, commands: Vec<Command>) {
     for command in commands {
       match command {
+        Command::Colour(colouring) => {
+          self
+            .settings
+            .update(|settings| settings.colouring = colouring);
+          // The theme reads the setting each frame: one more frame shows it.
+          ctx.request_repaint();
+        }
         Command::Answer { yes, .. } if self.offline => {
           // No engine and no settings file: only the screen changes.
           self
@@ -354,7 +363,7 @@ impl eframe::App for Window {
     };
     let theme = self.themer.frame(ui.ctx(), &self.covers, sources, now);
     let commands = shell::show(ui, &view, &mut self.shell, &self.covers, &theme, now);
-    self.dispatch(commands);
+    self.dispatch(ui.ctx(), commands);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {
       ui.ctx().request_repaint_after(PLAYHEAD_REPAINT);
@@ -365,6 +374,46 @@ impl eframe::App for Window {
   fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
     self.link.shared.close();
     let _ = self.link.inbox.send(Inbound::Quit);
+  }
+}
+
+#[cfg(test)]
+mod window_tests {
+  use super::*;
+
+  #[test]
+  fn the_colour_command_changes_the_colouring_the_theme_reads_and_saves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+    let ctx = egui::Context::default();
+    let pages = Arc::new(cache::Pages::open(
+      dir.path().join("pages"),
+      1 << 20,
+      Duration::from_millis(1),
+    ));
+    let (ui_link, _engine) = pair(
+      ctx.clone(),
+      crate::core::i18n::Language::En,
+      Arc::clone(&pages),
+      Arc::clone(&settings),
+    );
+    let window = Window::new(
+      ui_link,
+      Covers::off(),
+      Arc::clone(&settings),
+      false,
+      Instant::now(),
+      pages,
+    );
+    assert_eq!(settings.get().colouring, settings::Colouring::PlaylistFirst);
+    window.dispatch(&ctx, vec![Command::Colour(settings::Colouring::Off)]);
+    assert_eq!(settings.get().colouring, settings::Colouring::Off);
+    settings.wait_saved();
+    assert_eq!(
+      settings::load(dir.path()).colouring,
+      settings::Colouring::Off
+    );
   }
 }
 

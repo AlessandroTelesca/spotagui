@@ -23,6 +23,8 @@ pub enum Command {
   /// Read a collection page's saved snapshot from disk (the window does this itself, with no
   /// engine) so the page shows at once while the engine's answer is on its way.
   Restore(PageKey),
+  /// Where the window's colours come from: spotagui's own setting, saved by the window.
+  Colour(super::settings::Colouring),
 }
 
 /// The pages whose data the engine refreshes when the window opens them.

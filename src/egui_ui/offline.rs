@@ -347,6 +347,7 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
         start(snapshot, &track, now);
       }
     }
+    Action::Search(query) => snapshot.search = Arc::new(demo::search(query)),
     Action::SetSetting { id, value } => set_row(snapshot, id, value),
     Action::PressSettingButton { id } if id == super::soloist::PATH => {
       let view = Arc::make_mut(&mut snapshot.settings);
@@ -421,6 +422,21 @@ fn start(snapshot: &mut Snapshot, track: &TrackInfo, now: Instant) {
 mod tests {
   use super::*;
   use std::time::Duration;
+
+  #[test]
+  fn a_search_is_answered_with_demo_hits_of_every_kind_under_its_query() {
+    let mut snapshot = Snapshot::default();
+    echo(
+      &mut snapshot,
+      &Action::Search(" night ".into()),
+      Instant::now(),
+    );
+    let found = &snapshot.search;
+    assert_eq!(found.query.as_deref(), Some("night"));
+    assert!(!found.tracks.is_empty() && !found.albums.is_empty());
+    assert!(!found.artists.is_empty() && !found.playlists.is_empty() && !found.shows.is_empty());
+    assert!(found.tracks[0].name.starts_with("Night"));
+  }
 
   fn demo_snapshot() -> Snapshot {
     let mut snapshot = Snapshot::default();

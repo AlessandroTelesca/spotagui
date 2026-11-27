@@ -4,7 +4,9 @@
 //! A new screen adds its view struct here, an `Arc` field on [`Snapshot`], and a
 //! builder in `publish.rs`. All of them derive serde so a later step can cache them on disk.
 
-use crate::core::plugin_api::{DeviceInfo, EpisodeInfo, QueueSnapshot, TrackInfo};
+use crate::core::plugin_api::{
+  AlbumInfo, ArtistInfo, DeviceInfo, EpisodeInfo, PlaylistInfo, QueueSnapshot, ShowInfo, TrackInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -461,6 +463,19 @@ impl Cached {
   }
 }
 
+/// The engine's last search: Spotify's hits for the query the omnibox sent. `query` is the text
+/// the hits answer, so a window that has typed on since never shows them under the new text.
+/// Nothing saved: a search is only worth keeping while it is on screen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchView {
+  pub query: Option<String>,
+  pub tracks: Vec<TrackInfo>,
+  pub artists: Vec<ArtistInfo>,
+  pub albums: Vec<AlbumInfo>,
+  pub playlists: Vec<PlaylistInfo>,
+  pub shows: Vec<ShowInfo>,
+}
+
 /// The engine's quiet status line and the live API error.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusView {
@@ -667,6 +682,8 @@ pub struct Snapshot {
   pub cached: Arc<Vec<Cached>>,
   /// The ids of the tracks that are in the liked songs, among the ones the engine shows.
   pub liked: Arc<HashSet<String>>,
+  /// The last search's hits.
+  pub search: Arc<SearchView>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub status: Arc<StatusView>,
   pub settings: Arc<SettingsView>,
@@ -688,6 +705,7 @@ impl Default for Snapshot {
       collections: Arc::default(),
       cached: Arc::default(),
       liked: Arc::default(),
+      search: Arc::default(),
       devices: Arc::default(),
       status: Arc::default(),
       settings: Arc::default(),

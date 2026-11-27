@@ -394,20 +394,7 @@ pub(super) fn filter_field(
             );
             // `kbd`: 600 11px, padding 3 6, radius 5, fill2 and a hairline border; it stays while typing.
             if let Some(keys) = shortcut {
-              let galley =
-                ui.painter()
-                  .layout_no_wrap(keys.to_owned(), style::semibold(11.0), palette.text_2);
-              let size = galley.size() + egui::vec2(12.0 + 2.0, 6.0 + 2.0);
-              let (chip, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-              ui.painter().rect(
-                chip,
-                egui::CornerRadius::same(5),
-                palette.raised_hover,
-                egui::Stroke::new(1.0, palette.hairline),
-                egui::StrokeKind::Inside,
-              );
-              ui.painter()
-                .galley(chip.center() - galley.size() / 2.0, galley, palette.text_2);
+              crate::egui_ui::widgets::kbd(ui, palette, keys);
             }
             edit
           })

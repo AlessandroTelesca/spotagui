@@ -1,19 +1,22 @@
 //! The top of the content area (the mock's `.bar1` and `.bar2`): back and forward, the place
 //! of the search box, the tabs and the sync indicator. Nothing here knows the pages.
 
-use crate::egui_ui::nav::{History, Tab};
+use super::omni;
+use crate::egui_ui::cache::Covers;
+use crate::egui_ui::keys::Cmd;
+use crate::egui_ui::link::Command;
+use crate::egui_ui::model::Snapshot;
+use crate::egui_ui::nav::{History, Page, Tab};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{Icon, IconButton, Tone};
 use eframe::egui::{
-  pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Rect, RichText, Sense, Stroke,
-  StrokeKind, Ui,
+  pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Rect, RichText, Sense, Ui,
 };
 use std::time::Duration;
 
 /// The search box's greatest width, and the width under which it takes a row of its own (the
 /// mock's `.small` layout puts it under the buttons).
 const OMNI_MAX: f32 = 460.0;
-const OMNI_HEIGHT: f32 = 40.0;
 const NARROW: f32 = 440.0;
 const TAB_HEIGHT: f32 = 36.0;
 const TAB_PAD: f32 = 12.0;
@@ -26,13 +29,19 @@ const BREATH_PERIOD: f64 = 2.4;
 const BREATH_FRAME: Duration = Duration::from_millis(60);
 
 /// What a click in the strip asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Go {
   Back,
   Forward,
   Tab(Tab),
   /// The "Playback engine…" link.
   Engine,
+  /// The search box opens a page.
+  Open(Page),
+  /// The search box asks the engine for something (play a track, search).
+  Command(Command),
+  /// The search box runs a command of the window.
+  Run(Cmd),
 }
 
 /// What the strip remembers between frames.
@@ -40,10 +49,14 @@ pub enum Go {
 pub struct State {
   /// The time the indicator began to show a refresh.
   busy_since: Option<f64>,
+  /// The search and command box.
+  pub omni: omni::State,
 }
 
 /// What the strip shows besides the history.
 pub struct Props<'a> {
+  pub view: &'a Snapshot,
+  pub covers: &'a Covers,
   pub history: &'a History,
   /// A page on screen is stale or being refreshed.
   pub busy: bool,
@@ -53,8 +66,8 @@ pub struct Props<'a> {
   pub engine_link: bool,
 }
 
-pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) -> Option<Go> {
-  let mut go = None;
+pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) -> Vec<Go> {
+  let mut go = Vec::new();
   let narrow = ui.available_width() < NARROW;
   ui.vertical(|ui| {
     ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
@@ -75,19 +88,27 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
           .show(ui, palette, ui.scope_id().with(label))
           .on_hover_text(label);
         if enabled && response.clicked() {
-          go = Some(target);
+          go.push(target);
         }
       }
       if !narrow {
         ui.add_space(12.0);
         let width = (ui.available_width() - 160.0).clamp(160.0, OMNI_MAX);
-        omni(ui, palette, width);
+        omni::show(
+          ui,
+          palette,
+          &mut state.omni,
+          props.view,
+          props.covers,
+          width,
+          &mut go,
+        );
       }
       ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if props.engine_link {
           let link = ui.link(RichText::new("Playback engine…").font(style::regular(13.0)));
           if link.clicked() {
-            go = Some(Go::Engine);
+            go.push(Go::Engine);
           }
         }
       });
@@ -95,14 +116,22 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
     if narrow {
       ui.add_space(6.0);
       let width = ui.available_width();
-      omni(ui, palette, width);
+      omni::show(
+        ui,
+        palette,
+        &mut state.omni,
+        props.view,
+        props.covers,
+        width,
+        &mut go,
+      );
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
       ui.spacing_mut().item_spacing.x = 2.0;
       for tab in Tab::ALL {
         if let Some(clicked) = tab_button(ui, palette, tab, props.history.tab()) {
-          go = Some(Go::Tab(clicked));
+          go.push(Go::Tab(clicked));
         }
       }
       ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -111,52 +140,6 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
     });
   });
   go
-}
-
-/// The place of the search and command box: it looks like the mock's and does nothing yet.
-fn omni(ui: &mut Ui, palette: &Palette, width: f32) {
-  let (rect, response) = ui.allocate_exact_size(vec2(width, OMNI_HEIGHT), Sense::hover());
-  response.on_hover_text("Search and commands come later");
-  let painter = ui.painter();
-  let dim = 0.6;
-  painter.rect(
-    rect,
-    CornerRadius::same(99),
-    palette.raised.gamma_multiply(dim),
-    Stroke::new(1.0, palette.hairline.gamma_multiply(dim)),
-    StrokeKind::Inside,
-  );
-  let icon = Rect::from_center_size(
-    pos2(rect.left() + 12.0 + 9.0, rect.center().y),
-    vec2(18.0, 18.0),
-  );
-  Icon::Search.paint(painter, icon, palette.text_2.gamma_multiply(dim));
-  painter.text(
-    pos2(icon.right() + 10.0, rect.center().y),
-    Align2::LEFT_CENTER,
-    "Search or type a command",
-    style::regular(14.0),
-    palette.text_2.gamma_multiply(dim),
-  );
-  // The `/` key cap.
-  let key = Rect::from_center_size(
-    pos2(rect.right() - 12.0 - 9.0, rect.center().y),
-    vec2(18.0, 18.0),
-  );
-  painter.rect(
-    key,
-    CornerRadius::same(5),
-    palette.raised_hover.gamma_multiply(dim),
-    Stroke::new(1.0, palette.hairline.gamma_multiply(dim)),
-    StrokeKind::Inside,
-  );
-  painter.text(
-    key.center(),
-    Align2::CENTER_CENTER,
-    "/",
-    style::semibold(11.0),
-    palette.text_2.gamma_multiply(dim),
-  );
 }
 
 /// One tab: a pill that lights under the pointer, the open one underlined in the highlight. A tab
@@ -288,7 +271,11 @@ mod tests {
     style::install(&ctx);
     let mut state = State::default();
     let mut out = None;
+    let view = Snapshot::default();
+    let covers = Covers::off();
     let props = Props {
+      view: &view,
+      covers: &covers,
       history,
       busy: false,
       sync_text: "Up to date",
@@ -301,7 +288,10 @@ mod tests {
         ..Default::default()
       };
       let mut output = ctx.run_ui(input, |ui| {
-        out = out.or(show(ui, &Palette::NEUTRAL, &mut state, &props));
+        let asked = show(ui, &Palette::NEUTRAL, &mut state, &props);
+        if out.is_none() {
+          out = asked.into_iter().next();
+        }
       });
       output.textures_delta.clear();
     }

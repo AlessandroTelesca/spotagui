@@ -4,6 +4,7 @@
 mod button;
 mod cover;
 pub mod icons;
+mod kbd;
 pub mod prefs;
 mod row;
 mod slider;
@@ -12,5 +13,6 @@ mod svg;
 pub use button::{IconButton, Tone};
 pub use cover::{cover, paint as paint_cover};
 pub use icons::Icon;
+pub use kbd::{kbd, size as kbd_size};
 pub use row::{middle_click_command, track_row, Trailing, HEIGHT as ROW_HEIGHT};
 pub use slider::{Slide, Slider, TRACK_HEIGHT};

@@ -32,9 +32,12 @@ pub enum Icon {
   Plus,
   Minus,
   More,
+  Gear,
+  Help,
+  Prompt,
 }
 
-const ALL: [Icon; 25] = [
+const ALL: [Icon; 28] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -60,6 +63,9 @@ const ALL: [Icon; 25] = [
   Icon::Plus,
   Icon::Minus,
   Icon::More,
+  Icon::Gear,
+  Icon::Help,
+  Icon::Prompt,
 ];
 
 const LINE: Option<f32> = Some(1.8);
@@ -137,6 +143,16 @@ impl Icon {
       Icon::Down => vec![line("M6 10l6 6 6-6")],
       Icon::Plus => vec![line("M12 5v14M5 12h14")],
       Icon::Minus => vec![line("M5 12h14")],
+      // The mock's `gear` (its circle written as an arc path), `help` and `cmd` (the prompt).
+      Icon::Gear => vec![
+        line("M10.3 3h3.4l.5 2.4 1.9.8 2-1.4 2.4 2.4-1.4 2 .8 1.9 2.4.5v3.4l-2.4.5-.8 1.9 1.4 2-2.4 2.4-2-1.4-1.9.8-.5 2.4h-3.4l-.5-2.4-1.9-.8-2 1.4-2.4-2.4 1.4-2-.8-1.9L3 13.7v-3.4l2.4-.5.8-1.9-1.4-2 2.4-2.4 2 1.4 1.9-.8z"),
+        line("M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"),
+      ],
+      Icon::Help => vec![
+        line("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"),
+        line("M9.6 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1.1.9-1.1 1.7M12 17v.01"),
+      ],
+      Icon::Prompt => vec![line("M7 8l4 4-4 4M13 16h4")],
       Icon::More => vec![
         dot("M7 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
         dot("M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),

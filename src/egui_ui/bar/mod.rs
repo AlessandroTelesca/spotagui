@@ -15,7 +15,7 @@ use super::model::Snapshot;
 use super::style::Palette;
 use super::widgets::{Slide, Slider};
 use crate::core::action::Action;
-use eframe::egui::{self, vec2, Id, Key, Layout, Modifiers, Sense, Ui, UiBuilder, Vec2};
+use eframe::egui::{self, vec2, Id, Layout, Sense, Ui, UiBuilder, Vec2};
 use logic::{Held, Seek, Volume};
 use std::time::{Duration, Instant};
 
@@ -87,13 +87,6 @@ pub fn show(
 ) -> Vec<Command> {
   let mut commands = Vec::new();
   let ctx = ui.ctx().clone();
-  // Space plays and pauses unless a text field has the keyboard. Taking the key first keeps a
-  // button that still holds focus from also firing on it.
-  if !ctx.egui_wants_keyboard_input()
-    && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space))
-  {
-    commands.push(Command::act(Action::TogglePlayback));
-  }
   if view.stale.playback {
     ui.multiply_opacity(STALE_OPACITY);
   }
@@ -142,6 +135,11 @@ pub fn show(
     ctx.request_repaint_after(wake + Duration::from_millis(5));
   }
   commands
+}
+
+/// Opens or closes the device popup (the `d` key).
+pub fn toggle_devices(ctx: &egui::Context, commands: &mut Vec<Command>) {
+  devices::toggle(ctx, commands);
 }
 
 /// A volume slider `width` wide at `level` (what is shown), for the bar and for the device popup:
@@ -197,7 +195,7 @@ mod tests {
   use crate::egui_ui::model::{NowPlaying, PlaybackView};
   use crate::egui_ui::shell::BAR_HEIGHT;
   use crate::egui_ui::style;
-  use eframe::egui::{Context, Id, Pos2, Rect};
+  use eframe::egui::{Context, Id, Modifiers, Pos2, Rect};
   use std::sync::Arc;
 
   #[test]

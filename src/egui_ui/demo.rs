@@ -7,10 +7,11 @@
 use super::cache::{PageKey, Pages};
 use super::model::{
   Card, CardKind, CollectionView, HistoryView, HomeView, Kind, LibraryView, Node, NowPlaying,
-  PlaybackView, QueueView, Repeat, SavedPlayback, Shelf,
+  PlaybackView, QueueView, Repeat, SavedPlayback, SearchView, Shelf,
 };
 use crate::core::plugin_api::{
-  DeviceInfo, EpisodeInfo, QueueItemSnapshot, QueueSnapshot, TrackInfo,
+  AlbumInfo, ArtistInfo, ArtistRef, DeviceInfo, EpisodeInfo, PlaylistInfo, QueueItemSnapshot,
+  QueueSnapshot, ShowInfo, TrackInfo,
 };
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -153,6 +154,101 @@ pub const COVERS: usize = 12;
 /// The URL of demo cover `n`; the visual check writes a coloured picture under its cache name.
 pub fn cover_url(n: usize) -> String {
   format!("https://i.scdn.co/image/demo{:02}", n % COVERS)
+}
+
+/// What the offline echo answers a search with: a few hits of every kind, named after the query
+/// (invented, like the rest of the demo), under the query itself.
+pub fn search(query: &str) -> SearchView {
+  let query = query.trim();
+  let mut head = query.chars();
+  let name = head
+    .next()
+    .map(|first| first.to_uppercase().chain(head).collect::<String>())
+    .unwrap_or_default();
+  let cover = |n: usize| Some(cover_url(n));
+  let tracks = [
+    "Echoes",
+    "(Slow Version)",
+    "In Blue",
+    "Afterglow",
+    "Reprise",
+  ]
+  .iter()
+  .enumerate()
+  .map(|(i, suffix)| {
+    let mut found = track(
+      &format!("{name} {suffix}"),
+      ARTISTS[(i * 2 + 1) % ARTISTS.len()],
+      100 + i as u32,
+    );
+    found.album = format!("{name} Sessions");
+    found.album_id = Some(format!("srch{i}"));
+    found.image_url = cover(i + 1);
+    found
+  })
+  .collect();
+  let artists = ["", " Collective", " & The Static"]
+    .iter()
+    .enumerate()
+    .map(|(i, suffix)| ArtistInfo {
+      id: Some(format!("srar{i}")),
+      uri: Some(format!("spotify:artist:srar{i}")),
+      name: format!("{name}{suffix}"),
+      image_url: cover(i + 4),
+    })
+    .collect();
+  let albums = ["Sessions", "Live", "Remixed"]
+    .iter()
+    .enumerate()
+    .map(|(i, suffix)| AlbumInfo {
+      id: Some(format!("sral{i}")),
+      uri: Some(format!("spotify:album:sral{i}")),
+      name: format!("{name} {suffix}"),
+      artists: vec![ArtistRef {
+        id: None,
+        name: ARTISTS[i % ARTISTS.len()].to_owned(),
+      }],
+      release_date: Some(format!("{}-03-01", 2019 + i)),
+      image_url: cover(i + 7),
+      ..AlbumInfo::default()
+    })
+    .collect();
+  let playlists = ["Essentials", "Deep Cuts"]
+    .iter()
+    .enumerate()
+    .map(|(i, suffix)| PlaylistInfo {
+      generated_name: None,
+      uri: format!("spotify:playlist:srpl{i}"),
+      name: format!("{name} {suffix}"),
+      owner: "Spotify".to_owned(),
+      track_count: 40,
+      id: Some(format!("srpl{i}")),
+      owner_id: Some("spotify".to_owned()),
+      collaborative: false,
+      public: Some(true),
+      image_url: cover(i + 2),
+    })
+    .collect();
+  let shows = ["Daily", "Stories"]
+    .iter()
+    .enumerate()
+    .map(|(i, suffix)| ShowInfo {
+      id: Some(format!("srsh{i}")),
+      uri: Some(format!("spotify:show:srsh{i}")),
+      name: format!("{name} {suffix}"),
+      publisher: "Demo Audio".to_owned(),
+      image_url: cover(i + 10),
+      ..ShowInfo::default()
+    })
+    .collect();
+  SearchView {
+    query: Some(query.to_owned()),
+    tracks,
+    artists,
+    albums,
+    playlists,
+    shows,
+  }
 }
 
 fn card(kind: CardKind, id: &str, name: &str, sub: &str, cover: usize, pinned: bool) -> Card {

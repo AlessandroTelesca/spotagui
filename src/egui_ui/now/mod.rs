@@ -32,7 +32,7 @@ pub enum Tab {
 
 #[derive(Default)]
 pub struct State {
-  tab: Tab,
+  pub tab: Tab,
 }
 
 /// The cover's side: as wide as the column allows, at least 160, and short enough that the list

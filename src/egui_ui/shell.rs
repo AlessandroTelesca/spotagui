@@ -4,11 +4,13 @@
 //! commands, so a later step replaces one region's body without touching the others.
 
 use super::cache::Covers;
+use super::keys::{self, Cmd};
 use super::link::Command;
-use super::model::Snapshot;
+use super::model::{Phase, Snapshot};
+use super::nav::Page;
 use super::theme::Theme;
-use super::{bar, content, now, style};
-use eframe::egui::{CentralPanel, Color32, Panel, Stroke, Ui};
+use super::{bar, cheat, content, now, style};
+use eframe::egui::{CentralPanel, Color32, Context, Panel, Popup, Stroke, Ui};
 use std::time::Instant;
 
 /// The bottom bar's height and the left column's width, in points.
@@ -32,9 +34,67 @@ pub struct State {
   pub bar: bar::State,
   pub now: now::State,
   pub content: content::State,
+  /// The key cheat sheet is open.
+  pub cheat: bool,
+  /// A text field had the keyboard when the last frame ended.
+  typing: bool,
   /// The link and selection colours the context style carries now: popups take that style, so
   /// it follows the palette (set again only when the palette's colours moved).
   tint: Option<(Color32, Color32)>,
+}
+
+impl State {
+  /// The pages (and their search box) are what the content area shows, not the boot screen or
+  /// the Soloist setup.
+  fn pages_showing(&self, view: &Snapshot) -> bool {
+    !self.content.soloist_open && *view.phase == Phase::Running && view.onboarding.pending.is_none()
+  }
+
+  /// Runs what a key or the search box's command list asked for.
+  fn run(&mut self, cmd: Cmd, view: &Snapshot, at: Instant, ctx: &Context, out: &mut Vec<Command>) {
+    if self.cheat {
+      // Over the sheet only its own key works; Escape and a click outside close it themselves.
+      if cmd == Cmd::Cheat {
+        self.cheat = false;
+      }
+      return;
+    }
+    if let Some(action) = cmd.action() {
+      // Before the engine runs there is nobody to answer; the action would only wait in line.
+      if *view.phase == Phase::Running {
+        out.push(Command::act(action));
+      }
+      return;
+    }
+    let pages = self.pages_showing(view);
+    let go = |this: &mut State, page: Page, out: &mut Vec<Command>| {
+      this.content.soloist_open = false;
+      out.extend(this.content.pages.open(page, view, at));
+    };
+    match cmd {
+      Cmd::FocusSearch if pages => self.content.pages.strip.omni.focus(),
+      Cmd::FocusFilter if pages => self.content.pages.focus_filter(ctx),
+      Cmd::ShowQueue => self.now.tab = now::Tab::Queue,
+      Cmd::ShowHistory => self.now.tab = now::Tab::History,
+      Cmd::Devices => bar::toggle_devices(ctx, out),
+      Cmd::Cheat => self.cheat = true,
+      Cmd::Escape => {
+        let taken = Popup::is_any_open(ctx) || self.content.pages.escape_taken();
+        if pages && !taken && *self.content.pages.nav.current() != Page::Home {
+          out.extend(self.content.pages.back(view, at));
+        }
+      }
+      Cmd::Home => go(self, Page::Home, out),
+      Cmd::Library => go(self, Page::Library, out),
+      Cmd::LikedSongs => go(self, Page::LikedSongs, out),
+      Cmd::GoBack => out.extend(self.content.pages.back(view, at)),
+      Cmd::GoForward => out.extend(self.content.pages.forward(view, at)),
+      Cmd::Colour(colouring) => out.push(Command::Colour(colouring)),
+      _ => {}
+    }
+    // The effect shows in the next frame.
+    ctx.request_repaint();
+  }
 }
 
 pub fn show(
@@ -47,6 +107,10 @@ pub fn show(
 ) -> Vec<Command> {
   let mut commands = Vec::new();
   let palette = &theme.app;
+  // The keys go first, so a widget that still holds the focus never also acts on them.
+  for cmd in keys::poll(ui.ctx(), state.typing) {
+    state.run(cmd, view, at, ui.ctx(), &mut commands);
+  }
   {
     // Links and selections are egui's own widgets: they take the accent too. This frame's root
     // `Ui` has its own copy of the style; the context's is what popups and tooltips start from.
@@ -116,12 +180,149 @@ pub fn show(
         at,
       ));
     });
+  for cmd in state.content.pages.take_asked() {
+    state.run(cmd, view, at, ui.ctx(), &mut commands);
+  }
+  if state.cheat && cheat::show(ui.ctx(), palette) {
+    state.cheat = false;
+  }
+  state.typing = ui.ctx().text_edit_focused();
   commands
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::action::Action;
+  use crate::egui_ui::settings::Colouring;
+  use eframe::egui::Context;
+  use std::sync::Arc;
+
+  fn running() -> Snapshot {
+    Snapshot {
+      phase: Arc::new(Phase::Running),
+      ..Snapshot::default()
+    }
+  }
+
+  /// Runs `cmd` on `state` and returns what it asked the engine for.
+  fn run(state: &mut State, view: &Snapshot, cmd: Cmd) -> Vec<Command> {
+    let mut out = Vec::new();
+    state.run(cmd, view, Instant::now(), &Context::default(), &mut out);
+    out
+  }
+
+  #[test]
+  fn the_transport_commands_become_their_engine_actions_once_the_engine_runs() {
+    let cases = [
+      (Cmd::PlayPause, Action::TogglePlayback),
+      (Cmd::Next, Action::NextTrack),
+      (Cmd::Previous, Action::PreviousTrack),
+      (Cmd::SeekBack, Action::SeekBackward),
+      (Cmd::SeekForward, Action::SeekForward),
+      (Cmd::VolumeUp, Action::VolumeUp),
+      (Cmd::VolumeDown, Action::VolumeDown),
+      (Cmd::Like, Action::ToggleSaveCurrentItem),
+      (Cmd::Shuffle, Action::ToggleShuffle),
+      (Cmd::Repeat, Action::CycleRepeat),
+      (Cmd::ClearQueue, Action::ClearQueue),
+    ];
+    for (cmd, action) in cases {
+      let mut state = State::default();
+      assert_eq!(run(&mut state, &running(), cmd), vec![Command::act(action)]);
+      // Before the engine runs there is nobody to answer: nothing is queued up for later.
+      assert!(run(&mut state, &Snapshot::default(), cmd).is_empty());
+    }
+  }
+
+  #[test]
+  fn the_colouring_commands_send_the_mode_to_save() {
+    let mut state = State::default();
+    for mode in [
+      Colouring::PlaylistAndTrack,
+      Colouring::PlaylistFirst,
+      Colouring::Track,
+      Colouring::Off,
+    ] {
+      assert_eq!(
+        run(&mut state, &running(), Cmd::Colour(mode)),
+        vec![Command::Colour(mode)]
+      );
+    }
+  }
+
+  #[test]
+  fn the_navigation_commands_open_pages_and_walk_the_history() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
+    run(&mut state, &view, Cmd::LikedSongs);
+    assert_eq!(*state.content.pages.nav.current(), Page::LikedSongs);
+    run(&mut state, &view, Cmd::GoBack);
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
+    run(&mut state, &view, Cmd::GoForward);
+    assert_eq!(*state.content.pages.nav.current(), Page::LikedSongs);
+    run(&mut state, &view, Cmd::Home);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn the_queue_and_history_keys_pick_the_left_column_list() {
+    let mut state = State::default();
+    run(&mut state, &running(), Cmd::ShowHistory);
+    assert_eq!(state.now.tab, now::Tab::History);
+    run(&mut state, &running(), Cmd::ShowQueue);
+    assert_eq!(state.now.tab, now::Tab::Queue);
+  }
+
+  #[test]
+  fn the_search_key_focuses_the_box_but_not_behind_the_boot_screen() {
+    let mut state = State::default();
+    run(&mut state, &Snapshot::default(), Cmd::FocusSearch);
+    assert!(!state.content.pages.strip.omni.wants_focus());
+    run(&mut state, &running(), Cmd::FocusSearch);
+    assert!(state.content.pages.strip.omni.wants_focus());
+  }
+
+  #[test]
+  fn the_cheat_sheet_opens_from_a_command_and_the_help_key_closes_it_while_nothing_else_works() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Cheat);
+    assert!(state.cheat);
+    // Over the sheet the other keys do nothing.
+    assert!(run(&mut state, &view, Cmd::PlayPause).is_empty());
+    run(&mut state, &view, Cmd::Library);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+    run(&mut state, &view, Cmd::Cheat);
+    assert!(!state.cheat);
+  }
+
+  #[test]
+  fn escape_goes_back_a_page_but_not_off_home_nor_over_the_cheat_sheet() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Escape);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+    run(&mut state, &view, Cmd::Library);
+    state.cheat = true;
+    run(&mut state, &view, Cmd::Escape);
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
+    state.cheat = false;
+    run(&mut state, &view, Cmd::Escape);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn escape_leaves_the_page_alone_while_the_soloist_setup_is_open() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    state.content.soloist_open = true;
+    run(&mut state, &view, Cmd::Escape);
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
+  }
 
   #[test]
   fn the_left_column_is_250_wide_up_to_1000_and_280_above() {

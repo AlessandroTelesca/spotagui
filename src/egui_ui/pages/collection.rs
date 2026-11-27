@@ -23,8 +23,8 @@ use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{cover, prefs, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers,
-  Order, Rect, RichText, Sense, Stroke, Ui,
+  self, pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order,
+  Rect, RichText, Sense, Stroke, Ui,
 };
 use std::sync::Arc;
 
@@ -112,8 +112,6 @@ pub struct State {
   picker_filter: String,
   /// A press on the button that closed the popup swallows the click that follows it.
   swallow: bool,
-  /// Ctrl+F was pressed: the filter takes the focus.
-  focus_filter: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +148,11 @@ enum Popup {
 }
 
 impl State {
+  /// A popup of the page is open (Escape closes it).
+  pub fn has_popup(&self) -> bool {
+    self.popup.is_some()
+  }
+
   fn sync(&mut self, page: &Page) {
     let key = key_of(page);
     if self.key != key {
@@ -651,7 +654,7 @@ fn actions(
     // `.acts .field{margin-left:auto}`: the filter goes to the right edge when it fits.
     let fits = ui.available_size_before_wrap().x >= FILTER_WIDTH;
     let field = |ui: &mut Ui, state: &mut State| {
-      let response = super::library::filter_field(
+      super::library::filter_field(
         ui,
         palette,
         &mut state.filter,
@@ -664,9 +667,6 @@ fn actions(
         FILTER_ID,
         Some("Ctrl+F"),
       );
-      if std::mem::take(&mut state.focus_filter) {
-        response.request_focus();
-      }
     };
     if fits {
       ui.with_layout(Layout::right_to_left(Align::Center), |ui| field(ui, state));
@@ -674,14 +674,10 @@ fn actions(
       field(ui, state);
     }
   });
-  if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
-    state.focus_filter = true;
-    ui.ctx().request_repaint();
-  }
   ui.add_space(14.0);
 }
 
-const FILTER_ID: &str = "collection-filter";
+pub(super) const FILTER_ID: &str = "collection-filter";
 /// The room the filter pill needs to sit at the right edge of the action row.
 const FILTER_WIDTH: f32 = 262.0;
 

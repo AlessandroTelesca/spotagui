@@ -30,6 +30,17 @@ const VOLUME_MARGIN: [f32; 3] = [8.0, 2.0, 4.0];
 const VOLUME_GAP: f32 = 10.0;
 const VOLUME_GLYPH: f32 = 20.0;
 
+/// The `d` key and the command: opens or closes the popup of the device button.
+pub fn toggle(ctx: &egui::Context, commands: &mut Vec<Command>) {
+  let popup_id = Id::unique(BUTTON).with("popup");
+  if !Popup::is_id_open(ctx, popup_id) {
+    commands.push(Command::act(Action::RefreshDevices));
+  }
+  Popup::toggle_id(ctx, popup_id);
+}
+
+const BUTTON: &str = "bar-device";
+
 pub fn button(
   ui: &mut Ui,
   view: &Snapshot,
@@ -39,7 +50,7 @@ pub fn button(
   now: Instant,
   commands: &mut Vec<Command>,
 ) {
-  let id = Id::unique("bar-device");
+  let id = Id::unique(BUTTON);
   let popup_id = id.with("popup");
   let was_open = Popup::is_id_open(ui.ctx(), popup_id);
   let mut response = IconButton::new(Icon::Device, 34.0, 20.0, Tone::Plain).show(ui, palette, id);

@@ -1,0 +1,432 @@
+//! The keyboard map: the one table that says which key asks for which command. The handler
+//! ([`poll`]) and the cheat sheet both read it, so a key that works is a key that is listed.
+//! The mock's keys that have a target today are here; lyrics, the visualizer, mini mode and the
+//! party have none yet and are left out.
+//!
+//! No key fires while a text field has the keyboard (the omnibox, a filter, the playlist name,
+//! the Soloist key); the field handles its own keys, Escape included. `Ctrl+K` is the one
+//! exception: the mock's "Search (anywhere)".
+
+use crate::core::action::Action;
+use crate::egui_ui::settings::Colouring;
+use eframe::egui::{Context, Event, Key, Modifiers};
+
+/// What a key or an omnibox command asks for. The first group is an engine `Action`
+/// ([`Cmd::action`]); the others change the window and are run by the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cmd {
+  PlayPause,
+  Next,
+  Previous,
+  SeekBack,
+  SeekForward,
+  VolumeUp,
+  VolumeDown,
+  Like,
+  Shuffle,
+  Repeat,
+  ClearQueue,
+  /// Focus the search and command box.
+  FocusSearch,
+  /// Focus the open page's filter field.
+  FocusFilter,
+  ShowQueue,
+  ShowHistory,
+  /// Open or close the device popup.
+  Devices,
+  /// Open or close the cheat sheet.
+  Cheat,
+  /// Escape: back one page when nothing else is open to close.
+  Escape,
+  Home,
+  Library,
+  LikedSongs,
+  GoBack,
+  GoForward,
+  Colour(Colouring),
+}
+
+impl Cmd {
+  /// The engine action this command is, if it is one.
+  pub fn action(self) -> Option<Action> {
+    Some(match self {
+      Cmd::PlayPause => Action::TogglePlayback,
+      Cmd::Next => Action::NextTrack,
+      Cmd::Previous => Action::PreviousTrack,
+      Cmd::SeekBack => Action::SeekBackward,
+      Cmd::SeekForward => Action::SeekForward,
+      Cmd::VolumeUp => Action::VolumeUp,
+      Cmd::VolumeDown => Action::VolumeDown,
+      Cmd::Like => Action::ToggleSaveCurrentItem,
+      Cmd::Shuffle => Action::ToggleShuffle,
+      Cmd::Repeat => Action::CycleRepeat,
+      Cmd::ClearQueue => Action::ClearQueue,
+      _ => return None,
+    })
+  }
+}
+
+/// One key (with its modifiers) and the command it asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct Bind {
+  pub key: Key,
+  pub mods: Modifiers,
+  pub cmd: Cmd,
+  /// Fires while a text field has the keyboard too.
+  pub anywhere: bool,
+}
+
+const fn bind(key: Key, cmd: Cmd) -> Bind {
+  Bind {
+    key,
+    mods: Modifiers::NONE,
+    cmd,
+    anywhere: false,
+  }
+}
+
+const fn ctrl(key: Key, cmd: Cmd, anywhere: bool) -> Bind {
+  Bind {
+    key,
+    mods: Modifiers::COMMAND,
+    cmd,
+    anywhere,
+  }
+}
+
+/// One row of the cheat sheet: what it does, how it is written, and the keys behind it (none for
+/// a gesture such as the middle click).
+#[derive(Debug)]
+pub struct Entry {
+  pub what: &'static str,
+  pub chips: &'static [&'static str],
+  pub binds: &'static [Bind],
+}
+
+/// The mock's `KEYS`, in its order, limited to what exists today.
+pub const ENTRIES: &[Entry] = &[
+  Entry {
+    what: "Play / pause",
+    chips: &["Space"],
+    binds: &[bind(Key::Space, Cmd::PlayPause)],
+  },
+  Entry {
+    what: "Next track",
+    chips: &["n"],
+    binds: &[bind(Key::N, Cmd::Next)],
+  },
+  Entry {
+    what: "Previous track",
+    chips: &["p"],
+    binds: &[bind(Key::P, Cmd::Previous)],
+  },
+  Entry {
+    what: "Volume up / down",
+    chips: &["+", "-"],
+    binds: &[
+      bind(Key::Plus, Cmd::VolumeUp),
+      bind(Key::Equals, Cmd::VolumeUp),
+      bind(Key::Minus, Cmd::VolumeDown),
+    ],
+  },
+  Entry {
+    what: "Seek back / forward",
+    chips: &["<", ">"],
+    binds: &[
+      bind(Key::Comma, Cmd::SeekBack),
+      bind(Key::Period, Cmd::SeekForward),
+    ],
+  },
+  Entry {
+    what: "Search",
+    chips: &["/"],
+    binds: &[bind(Key::Slash, Cmd::FocusSearch)],
+  },
+  Entry {
+    what: "Search (anywhere)",
+    chips: &["Ctrl", "K"],
+    binds: &[ctrl(Key::K, Cmd::FocusSearch, true)],
+  },
+  Entry {
+    what: "Like",
+    chips: &["F"],
+    binds: &[bind(Key::F, Cmd::Like)],
+  },
+  Entry {
+    what: "Show queue",
+    chips: &["Q"],
+    binds: &[bind(Key::Q, Cmd::ShowQueue)],
+  },
+  Entry {
+    what: "Show history",
+    chips: &["H"],
+    binds: &[bind(Key::H, Cmd::ShowHistory)],
+  },
+  Entry {
+    what: "Add a track to the queue",
+    chips: &["Middle click"],
+    binds: &[],
+  },
+  Entry {
+    what: "Devices",
+    chips: &["d"],
+    binds: &[bind(Key::D, Cmd::Devices)],
+  },
+  Entry {
+    what: "Help",
+    chips: &["?"],
+    binds: &[bind(Key::Questionmark, Cmd::Cheat)],
+  },
+  Entry {
+    what: "Back / close",
+    chips: &["Esc"],
+    binds: &[bind(Key::Escape, Cmd::Escape)],
+  },
+  Entry {
+    what: "Filter in playlist",
+    chips: &["Ctrl", "F"],
+    binds: &[ctrl(Key::F, Cmd::FocusFilter, false)],
+  },
+];
+
+/// The commands whose keys went down this frame. `was_typing` says a text field had the keyboard
+/// when the last frame ended. The keys are taken out of the input, so a
+/// widget that holds the focus does not also act on them; Escape is only read, because the
+/// popups and pages that Escape closes read it themselves (the shell lets Escape go back only
+/// when none of them is open).
+pub fn poll(ctx: &Context, was_typing: bool) -> Vec<Cmd> {
+  // egui drops the focus of a field at the start of the frame an Escape arrives in, so the
+  // answer of the frame before counts too.
+  let typing = was_typing || ctx.text_edit_focused();
+  ctx.input_mut(|input| {
+    let mut asked = Vec::new();
+    for bind in ENTRIES.iter().flat_map(|entry| entry.binds) {
+      if typing && !bind.anywhere {
+        continue;
+      }
+      let down = if bind.key == Key::Escape {
+        input.key_pressed(Key::Escape)
+      } else {
+        input.consume_key(bind.mods, bind.key)
+      };
+      if down {
+        asked.push(bind.cmd);
+      }
+    }
+    if asked.iter().any(|cmd| *cmd != Cmd::Escape) {
+      // The typed character of a key that was taken must not land in the field it focuses.
+      input
+        .events
+        .retain(|event| !matches!(event, Event::Text(_)));
+    }
+    asked
+  })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use eframe::egui::{self, vec2, Pos2, Rect};
+
+  fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+      key,
+      physical_key: Some(key),
+      pressed: true,
+      repeat: false,
+      modifiers,
+    }
+  }
+
+  /// One frame of a real context with `events`; returns what `poll` found. `widgets` runs inside
+  /// the frame before the poll, as the window's other regions would have.
+  fn frame(ctx: &Context, events: Vec<Event>, widgets: impl FnOnce(&mut egui::Ui)) -> Vec<Cmd> {
+    let mut asked = Vec::new();
+    let was_typing = ctx.text_edit_focused();
+    let input = egui::RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+      events,
+      ..Default::default()
+    };
+    let mut widgets = Some(widgets);
+    let mut output = ctx.run_ui(input, |ui| {
+      // The map runs first, as in the window.
+      asked = poll(ui.ctx(), was_typing);
+      if let Some(widgets) = widgets.take() {
+        widgets(ui);
+      }
+    });
+    output.textures_delta.clear();
+    asked
+  }
+
+  #[test]
+  fn the_space_key_reaches_the_play_pause_command_through_a_real_context() {
+    // The earlier headless test saw no toggle from Space; this is the same event, delivered
+    // as egui's own input, so the key map is not at fault.
+    let ctx = Context::default();
+    let asked = frame(&ctx, vec![press(Key::Space, Modifiers::NONE)], |_| {});
+    assert_eq!(asked, vec![Cmd::PlayPause]);
+    assert_eq!(Cmd::PlayPause.action(), Some(Action::TogglePlayback));
+  }
+
+  #[test]
+  fn space_still_plays_while_a_button_or_slider_holds_the_focus() {
+    // `egui_wants_keyboard_input` is true for any focused widget, not only a text field, so
+    // gating on it would have swallowed Space after a click.
+    let ctx = Context::default();
+    let mut button = None;
+    frame(&ctx, vec![], |ui| {
+      button = Some(ui.button("x").id);
+    });
+    ctx.memory_mut(|memory| memory.request_focus(button.unwrap()));
+    frame(&ctx, vec![], |ui| {
+      let _ = ui.button("x");
+    });
+    assert!(ctx.egui_wants_keyboard_input());
+    assert!(!ctx.text_edit_focused());
+    let asked = frame(&ctx, vec![press(Key::Space, Modifiers::NONE)], |ui| {
+      let _ = ui.button("x");
+    });
+    assert_eq!(asked, vec![Cmd::PlayPause]);
+  }
+
+  #[test]
+  fn the_key_is_taken_so_a_focused_button_does_not_also_click() {
+    let ctx = Context::default();
+    let mut id = None;
+    frame(&ctx, vec![], |ui| id = Some(ui.button("x").id));
+    ctx.memory_mut(|memory| memory.request_focus(id.unwrap()));
+    frame(&ctx, vec![], |ui| {
+      let _ = ui.button("x");
+    });
+    let mut clicked = false;
+    let input = egui::RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+      events: vec![press(Key::Space, Modifiers::NONE)],
+      ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+      // The map runs first, as it does in the window.
+      poll(ui.ctx(), false);
+      clicked = ui.button("x").clicked();
+    });
+    output.textures_delta.clear();
+    assert!(!clicked);
+  }
+
+  #[test]
+  fn no_key_fires_while_a_text_field_has_the_keyboard_except_the_anywhere_search() {
+    let ctx = Context::default();
+    let mut text = String::new();
+    let mut id = None;
+    frame(&ctx, vec![], |ui| {
+      id = Some(ui.text_edit_singleline(&mut text).id);
+    });
+    ctx.memory_mut(|memory| memory.request_focus(id.unwrap()));
+    frame(&ctx, vec![], |ui| {
+      ui.text_edit_singleline(&mut text);
+    });
+    assert!(ctx.text_edit_focused());
+    for entry in ENTRIES {
+      for bind in entry.binds {
+        // An earlier key (Escape) may have let the field go.
+        ctx.memory_mut(|memory| memory.request_focus(id.unwrap()));
+        frame(&ctx, vec![], |ui| {
+          ui.text_edit_singleline(&mut text);
+        });
+        let asked = frame(&ctx, vec![press(bind.key, bind.mods)], |ui| {
+          ui.text_edit_singleline(&mut text);
+        });
+        assert_eq!(
+          asked.contains(&bind.cmd),
+          bind.anywhere,
+          "{:?} while typing",
+          bind.key
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn a_taken_key_drops_its_typed_character_but_escape_leaves_the_input_alone() {
+    let ctx = Context::default();
+    let mut seen_text = true;
+    let input = egui::RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+      events: vec![press(Key::Slash, Modifiers::NONE), Event::Text("/".into())],
+      ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+      assert_eq!(poll(ui.ctx(), false), vec![Cmd::FocusSearch]);
+      seen_text = ui.input(|input| input.events.iter().any(|e| matches!(e, Event::Text(_))));
+    });
+    output.textures_delta.clear();
+    assert!(!seen_text);
+    // Escape is read, not taken: whatever it closes reads it too.
+    let mut pressed_later = false;
+    let input = egui::RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+      events: vec![press(Key::Escape, Modifiers::NONE)],
+      ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+      assert_eq!(poll(ui.ctx(), false), vec![Cmd::Escape]);
+      pressed_later = ui.input(|input| input.key_pressed(Key::Escape));
+    });
+    output.textures_delta.clear();
+    assert!(pressed_later);
+  }
+
+  #[test]
+  fn ctrl_modified_keys_are_not_the_plain_ones() {
+    let ctx = Context::default();
+    let ctrl = Modifiers::COMMAND;
+    assert_eq!(
+      frame(&ctx, vec![press(Key::F, ctrl)], |_| {}),
+      vec![Cmd::FocusFilter]
+    );
+    assert_eq!(
+      frame(&ctx, vec![press(Key::F, Modifiers::NONE)], |_| {}),
+      vec![Cmd::Like]
+    );
+    assert_eq!(
+      frame(&ctx, vec![press(Key::K, ctrl)], |_| {}),
+      vec![Cmd::FocusSearch]
+    );
+    assert!(frame(&ctx, vec![press(Key::N, ctrl)], |_| {}).is_empty());
+  }
+
+  #[test]
+  fn every_entry_says_what_it_does_and_how_it_is_written() {
+    for entry in ENTRIES {
+      assert!(!entry.what.trim().is_empty());
+      assert!(!entry.chips.is_empty(), "{}", entry.what);
+    }
+  }
+
+  #[test]
+  fn no_key_is_bound_twice() {
+    let mut seen: Vec<(Key, bool, bool)> = Vec::new();
+    for bind in ENTRIES.iter().flat_map(|entry| entry.binds) {
+      let id = (bind.key, bind.mods.command, bind.mods.alt);
+      assert!(!seen.contains(&id), "{:?} is bound twice", bind.key);
+      seen.push(id);
+    }
+  }
+
+  #[test]
+  fn the_commands_that_are_engine_actions_name_the_matching_action() {
+    assert_eq!(Cmd::Next.action(), Some(Action::NextTrack));
+    assert_eq!(Cmd::Previous.action(), Some(Action::PreviousTrack));
+    assert_eq!(Cmd::SeekForward.action(), Some(Action::SeekForward));
+    assert_eq!(Cmd::SeekBack.action(), Some(Action::SeekBackward));
+    assert_eq!(Cmd::VolumeUp.action(), Some(Action::VolumeUp));
+    assert_eq!(Cmd::VolumeDown.action(), Some(Action::VolumeDown));
+    assert_eq!(Cmd::Like.action(), Some(Action::ToggleSaveCurrentItem));
+    assert_eq!(Cmd::Shuffle.action(), Some(Action::ToggleShuffle));
+    assert_eq!(Cmd::Repeat.action(), Some(Action::CycleRepeat));
+    assert_eq!(Cmd::Cheat.action(), None);
+    assert_eq!(Cmd::Colour(Colouring::Off).action(), None);
+  }
+}

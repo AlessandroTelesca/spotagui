@@ -10,8 +10,8 @@ use super::link::Shared;
 use super::model::{
   quality_label, ChoiceOption, CollectionView, Collections, ConnectionView, HistoryView, HomeView,
   Kind, LibraryView, NowPlaying, Pairing, PlaybackEngine, PlaybackView, Position, QueueView,
-  Repeat, RowButton, RowValue, SavedPlayback, SettingRow, SettingsView, Snapshot, SoloistTexts,
-  StatusView,
+  Repeat, RowButton, RowValue, SavedPlayback, SearchView, SettingRow, SettingsView, Snapshot,
+  SoloistTexts, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
@@ -44,6 +44,8 @@ pub struct Seen {
   liked_songs: u64,
   marks: u64,
   lists: u64,
+  /// The last search's hits.
+  search: u64,
 }
 
 impl Seen {
@@ -69,6 +71,7 @@ impl Seen {
       liked_songs: get(DisplayDomain::LikedSongs),
       marks: get(DisplayDomain::LikedMarks),
       lists: get(DisplayDomain::Library),
+      search: get(DisplayDomain::Search),
     }
   }
 }
@@ -92,6 +95,7 @@ pub struct Changes {
   pub liked_songs: bool,
   pub marks: bool,
   pub lists: bool,
+  pub search: bool,
 }
 
 impl Changes {
@@ -115,6 +119,7 @@ impl Changes {
         liked_songs: true,
         marks: true,
         lists: true,
+        search: true,
       };
     };
     Changes {
@@ -134,6 +139,7 @@ impl Changes {
       liked_songs: before.liked_songs != after.liked_songs,
       marks: before.marks != after.marks,
       lists: before.lists != after.lists,
+      search: before.search != after.search,
     }
   }
 
@@ -247,6 +253,12 @@ impl Publisher {
       .then(|| collections::liked_ids(app))
       .filter(|ids| *ids != *self.shared.snapshot().liked)
       .map(Arc::new);
+    // The liked marks bump the search revision too; hits that came out the same publish nothing.
+    let search = changes
+      .search
+      .then(|| search_view(app))
+      .filter(|view| *view != *self.shared.snapshot().search)
+      .map(Arc::new);
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
     let status = changes.status.then(|| Arc::new(status_view(app)));
     // The Soloist state moves with the settings, the status line (pairing, a finished download)
@@ -288,6 +300,9 @@ impl Publisher {
       }
       if let Some(ids) = liked {
         snapshot.liked = ids;
+      }
+      if let Some(view) = search {
+        snapshot.search = view;
       }
       if let Some(view) = devices {
         snapshot.devices = view;
@@ -420,6 +435,28 @@ impl Publisher {
         .shared
         .update_quietly(|snapshot| snapshot.position = next);
     }
+  }
+}
+
+/// How many hits of each kind are published: the dropdown lists a few of each.
+const SEARCH_KEEP: usize = 10;
+
+/// The engine's last search, from the same state the web page reads (`App::search_results`).
+fn search_view(app: &App) -> SearchView {
+  fn items<T: Clone>(page: &Option<crate::core::pagination::Paged<T>>) -> Vec<T> {
+    page
+      .as_ref()
+      .map(|page| page.items.iter().take(SEARCH_KEEP).cloned().collect())
+      .unwrap_or_default()
+  }
+  let results = app.search_results();
+  SearchView {
+    query: results.query.clone(),
+    tracks: items(&results.tracks),
+    artists: items(&results.artists),
+    albums: items(&results.albums),
+    playlists: items(&results.playlists),
+    shows: items(&results.shows),
   }
 }
 
@@ -702,6 +739,7 @@ mod tests {
       liked_songs: 1,
       marks: 1,
       lists: 1,
+      search: 1,
     }
   }
 
@@ -717,6 +755,52 @@ mod tests {
     );
     assert_eq!(engine_of(false, true, Some("Phone"), "spotagui"), None);
     assert_eq!(engine_of(false, false, Some("spotagui"), "spotagui"), None);
+  }
+
+  #[test]
+  fn the_search_view_is_the_engines_last_search_with_the_query_it_answers() {
+    use crate::core::app::SearchResult;
+    use crate::core::pagination::Paged;
+    let mut app = App::default();
+    assert_eq!(search_view(&app), SearchView::default());
+    let hits = |n: usize| Paged {
+      items: (0..n)
+        .map(|i| crate::egui_ui::demo::track(&format!("t{i}"), "a", i as u32))
+        .collect(),
+      ..Default::default()
+    };
+    app.set_search_results(SearchResult {
+      query: Some("kygo".into()),
+      tracks: Some(hits(30)),
+      ..Default::default()
+    });
+    let view = search_view(&app);
+    assert_eq!(view.query.as_deref(), Some("kygo"));
+    assert_eq!(view.tracks.len(), SEARCH_KEEP);
+    assert!(view.albums.is_empty());
+    // A newer search replaces the older one wholesale, query included.
+    app.set_search_results(SearchResult {
+      query: Some("kyg".into()),
+      ..Default::default()
+    });
+    let view = search_view(&app);
+    assert_eq!(view.query.as_deref(), Some("kyg"));
+    assert!(view.tracks.is_empty());
+  }
+
+  #[test]
+  fn a_new_search_rebuilds_only_the_search_view() {
+    let after = Seen {
+      search: 2,
+      ..seen()
+    };
+    assert_eq!(
+      Changes::between(Some(&seen()), &after),
+      Changes {
+        search: true,
+        ..Changes::default()
+      }
+    );
   }
 
   #[test]

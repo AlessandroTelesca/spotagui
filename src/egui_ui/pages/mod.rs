@@ -6,6 +6,7 @@ mod card;
 mod collection;
 mod home;
 mod library;
+mod omni;
 pub mod strip;
 mod table;
 
@@ -14,6 +15,7 @@ pub use collection::content_of;
 pub use collection::Content;
 
 use super::cache::Covers;
+use super::keys::Cmd;
 use super::link::{Command, Load};
 use super::model::{Card, CardKind, Phase, Snapshot};
 use super::nav::{History, Page, Target};
@@ -41,6 +43,8 @@ pub struct State {
   /// Counts openings, so each page fades in once.
   epoch: u32,
   entered: bool,
+  /// Commands the search box chose, for the shell to run.
+  asked: Vec<Cmd>,
 }
 
 /// What the content area asks of its caller.
@@ -78,6 +82,26 @@ impl Pick {
 }
 
 impl State {
+  /// The commands the search box chose since the last call.
+  pub fn take_asked(&mut self) -> Vec<Cmd> {
+    std::mem::take(&mut self.asked)
+  }
+
+  /// Ctrl+F: the filter of the open page takes the focus. Home has none.
+  pub fn focus_filter(&self, ctx: &egui::Context) {
+    let id = match self.nav.current() {
+      Page::Home => return,
+      Page::Library => "library-filter",
+      _ => collection::FILTER_ID,
+    };
+    ctx.memory_mut(|memory| memory.request_focus(Id::unique(id)));
+  }
+
+  /// Something on the page takes Escape for itself: a popup of a collection or the search box.
+  pub fn escape_taken(&self) -> bool {
+    self.collection.has_popup() || self.strip.omni.is_open()
+  }
+
   /// Opens `page` after the current one (a no-op for the open page) and asks the engine for it.
   pub fn open(&mut self, page: Page, view: &Snapshot, at: Instant) -> Vec<Command> {
     if self.nav.push(page) {
@@ -125,7 +149,7 @@ impl State {
   }
 
   /// The back button and the mouse's back button.
-  fn back(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
+  pub fn back(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
     if self.nav.back() {
       self.arrive(view, at)
     } else {
@@ -133,7 +157,7 @@ impl State {
     }
   }
 
-  fn forward(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
+  pub fn forward(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
     if self.nav.forward() {
       self.arrive(view, at)
     } else {
@@ -198,6 +222,8 @@ pub fn show(
   );
   let go = {
     let props = strip::Props {
+      view,
+      covers,
       history: &state.nav,
       busy,
       sync_text,
@@ -208,16 +234,20 @@ pub fn show(
       .show(ui, |ui| strip::show(ui, palette, &mut state.strip, &props))
       .inner
   };
-  match go {
-    Some(strip::Go::Back) => out.commands.extend(state.back(view, at)),
-    Some(strip::Go::Forward) => out.commands.extend(state.forward(view, at)),
-    Some(strip::Go::Tab(tab)) => {
-      if let Some(page) = tab.page() {
-        out.commands.extend(state.open(page, view, at));
+  for go in go {
+    match go {
+      strip::Go::Back => out.commands.extend(state.back(view, at)),
+      strip::Go::Forward => out.commands.extend(state.forward(view, at)),
+      strip::Go::Tab(tab) => {
+        if let Some(page) = tab.page() {
+          out.commands.extend(state.open(page, view, at));
+        }
       }
+      strip::Go::Engine => out.open_engine = true,
+      strip::Go::Open(page) => out.commands.extend(state.open(page, view, at)),
+      strip::Go::Command(command) => out.commands.push(command),
+      strip::Go::Run(cmd) => state.asked.push(cmd),
     }
-    Some(strip::Go::Engine) => out.open_engine = true,
-    None => {}
   }
   ui.spacing_mut().item_spacing.y = 0.0;
   between(ui);
