@@ -11,7 +11,7 @@ use crate::core::app::App;
 use crate::core::driver::{Driver, TickEnv};
 use crate::core::i18n::system_language;
 use crate::egui_ui::publish::Publisher;
-use crate::egui_ui::{self, Engine, EngineLink, Inbound, Mode, Phase};
+use crate::egui_ui::{self, Engine, EngineLink, Inbound, Load, Mode, Phase};
 use crate::infra::network::IoEvent;
 use anyhow::Result;
 use std::sync::mpsc;
@@ -263,6 +263,9 @@ async fn serve_until_quit(
   // the silent event does not navigate anywhere.
   request_history(&mut *app.lock().await);
   let mut history_asked = Instant::now();
+  // Home and the Library load once the session is up (it may come after the window), and the
+  // window asks again when the user opens them.
+  let mut catalogue_loaded = false;
   let mut ticks = tokio::time::interval(tick_rate);
   ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut last_tick = Instant::now();
@@ -281,6 +284,11 @@ async fn serve_until_quit(
         let mut app = app.lock().await;
         driver.tick(&mut app, now - last_tick, tick_env(now));
         last_tick = now;
+        if !catalogue_loaded && app.spotify_connected {
+          catalogue_loaded = true;
+          load(&mut app, Load::Library);
+          load(&mut app, Load::Home);
+        }
         if now.duration_since(history_asked) >= HISTORY_EVERY {
           history_asked = now;
           request_history(&mut app);
@@ -300,9 +308,35 @@ async fn serve_until_quit(
           app.apply(*action);
           publisher.publish(&app, Instant::now());
         }
+        Some(Inbound::Load(what)) => {
+          let mut app = app.lock().await;
+          load(&mut app, what);
+          publisher.publish(&app, Instant::now());
+        }
         Some(Inbound::Quit) | None => return Stop::Window,
       },
       () = &mut ctrl_c => return Stop::Signal,
+    }
+  }
+}
+
+/// What a page of the window refreshes. The same events the other frontends dispatch when they
+/// open these screens, without their navigation. The playlists are not asked again here: the
+/// startup loads them, and a reload would replace the complete list with its first page for a
+/// moment. The liked songs' count comes with the liked songs page, which loads them all.
+fn load(app: &mut App, what: Load) {
+  if !app.spotify_connected {
+    return;
+  }
+  match what {
+    Load::Home => {
+      app.fetch_discover();
+      request_history(app);
+    }
+    Load::Library => {
+      app.dispatch(IoEvent::GetCurrentUserSavedAlbums(None));
+      app.dispatch(IoEvent::GetFollowedArtists(None));
+      app.dispatch(IoEvent::GetCurrentUserSavedShows(None));
     }
   }
 }

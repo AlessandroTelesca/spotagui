@@ -1,0 +1,398 @@
+//! The content area below the shell's top strip: the page for the open entry of the navigation
+//! history. Home and Library are built here; the collection pages (playlist, album, artist,
+//! liked songs, podcast) show a placeholder that the next step replaces (see `collection`).
+
+mod card;
+mod collection;
+mod home;
+mod library;
+pub mod strip;
+
+use super::cache::Covers;
+use super::link::{Command, Load};
+use super::model::{Card, CardKind, Phase, Snapshot};
+use super::nav::{History, Page, Target};
+use super::style::{self, Palette};
+use crate::core::action::Action;
+use eframe::egui::{self, Id, Margin, PointerButton, RichText, ScrollArea, Ui};
+use std::time::{Duration, Instant};
+
+/// Home and Library ask the engine to refresh at most this often when the user opens them.
+const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// The mock's page fade (`vfade`), in seconds.
+const PAGE_FADE: f32 = 0.22;
+/// The page's inset from the area's sides.
+const SIDE: i8 = 20;
+
+/// What the pages remember between frames.
+#[derive(Default)]
+pub struct State {
+  pub nav: History,
+  pub strip: strip::State,
+  pub library: library::State,
+  /// When Home and Library were last asked of the engine.
+  refreshed: [Option<Instant>; 2],
+  /// Counts openings, so each page fades in once.
+  epoch: u32,
+  entered: bool,
+}
+
+/// What the content area asks of its caller.
+#[derive(Default)]
+pub struct Outcome {
+  pub commands: Vec<Command>,
+  /// The "Playback engine…" link was clicked.
+  pub open_engine: bool,
+}
+
+/// A card that was clicked on a page.
+pub enum Pick {
+  Open(Card),
+  Play(Card),
+}
+
+impl Pick {
+  /// The page a card opens; a folder opens inside the Library page instead.
+  fn page(card: &Card) -> Option<Page> {
+    let target = |id: String| Target {
+      id,
+      title: card.name.clone(),
+      sub: card.sub.clone(),
+      image_url: card.image_url.clone(),
+    };
+    match card.kind {
+      CardKind::Playlist if card.uri == library::LIKED_URI => Some(Page::LikedSongs),
+      CardKind::Playlist => Some(Page::Playlist(target(card.uri.clone()))),
+      CardKind::Album => Some(Page::Album(target(card.id().to_owned()))),
+      CardKind::Artist => Some(Page::Artist(target(card.id().to_owned()))),
+      CardKind::Podcast => Some(Page::Podcast(target(card.id().to_owned()))),
+      CardKind::Folder => None,
+    }
+  }
+}
+
+impl State {
+  /// Opens `page` after the current one (a no-op for the open page) and asks the engine for it.
+  pub fn open(&mut self, page: Page, view: &Snapshot, at: Instant) -> Vec<Command> {
+    if self.nav.push(page) {
+      self.arrive(view, at)
+    } else {
+      Vec::new()
+    }
+  }
+
+  /// The page just changed: fade it in and ask the engine for its data.
+  fn arrive(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
+    self.epoch = self.epoch.wrapping_add(1);
+    self.entered = false;
+    let page = self.nav.current().clone();
+    let mut commands = Vec::new();
+    let own = match &page {
+      Page::Playlist(target) => view
+        .library
+        .playlist_cards()
+        .iter()
+        .any(|card| card.uri == target.id),
+      _ => false,
+    };
+    if let Some(action) = page.open_action(own) {
+      commands.push(Command::act(action));
+    }
+    let refresh = match page {
+      Page::Home => Some((0, Load::Home)),
+      Page::Library => Some((1, Load::Library)),
+      _ => None,
+    };
+    if let Some((slot, load)) = refresh {
+      let due = self.refreshed[slot].is_none_or(|last| at.duration_since(last) >= REFRESH_EVERY);
+      if due {
+        self.refreshed[slot] = Some(at);
+        commands.push(Command::Load(load));
+      }
+    }
+    commands
+  }
+
+  /// The back button and the mouse's back button.
+  fn back(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
+    if self.nav.back() {
+      self.arrive(view, at)
+    } else {
+      Vec::new()
+    }
+  }
+
+  fn forward(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
+    if self.nav.forward() {
+      self.arrive(view, at)
+    } else {
+      Vec::new()
+    }
+  }
+}
+
+/// Whether the page on screen shows what the last session saved, or waits for the engine.
+fn is_busy(page: &Page, view: &Snapshot) -> bool {
+  match page {
+    Page::Home => view.stale.home,
+    Page::Library => view.stale.library,
+    // The collection pages are placeholders for now; the next step reports their loading here.
+    _ => false,
+  }
+}
+
+/// The strip and, under it, the open page. `between` draws whatever belongs between them
+/// (the engine's notices).
+pub fn show(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  palette: &Palette,
+  at: Instant,
+  between: &mut dyn FnMut(&mut Ui),
+) -> Outcome {
+  let mut out = Outcome::default();
+  // The mouse's back and forward buttons.
+  let (mouse_back, mouse_forward) = ui.input(|input| {
+    (
+      input.pointer.button_pressed(PointerButton::Extra1),
+      input.pointer.button_pressed(PointerButton::Extra2),
+    )
+  });
+  if mouse_back {
+    out.commands.extend(state.back(view, at));
+  }
+  if mouse_forward {
+    out.commands.extend(state.forward(view, at));
+  }
+  let page = state.nav.current().clone();
+  let busy = is_busy(&page, view);
+  let sync_text = strip::sync_text(
+    busy,
+    *view.phase == Phase::Running,
+    view.connection.spotify_connected,
+  );
+  let go = {
+    let props = strip::Props {
+      history: &state.nav,
+      busy,
+      sync_text,
+      engine_link: view.settings.has_soloist,
+    };
+    egui::Frame::new()
+      .inner_margin(Margin::symmetric(SIDE, 0))
+      .show(ui, |ui| strip::show(ui, palette, &mut state.strip, &props))
+      .inner
+  };
+  match go {
+    Some(strip::Go::Back) => out.commands.extend(state.back(view, at)),
+    Some(strip::Go::Forward) => out.commands.extend(state.forward(view, at)),
+    Some(strip::Go::Tab(tab)) => {
+      if let Some(page) = tab.page() {
+        out.commands.extend(state.open(page, view, at));
+      }
+    }
+    Some(strip::Go::Engine) => out.open_engine = true,
+    None => {}
+  }
+  between(ui);
+  ui.add_space(8.0);
+  // Each opening fades its page in once: the first frame holds it at nothing, the next ones
+  // move to full.
+  let fade_id = Id::unique(("page-fade", state.epoch));
+  // The very first page (the last session's, from the cache) is there at once.
+  let first = state.epoch == 0;
+  let target = if state.entered || first { 1.0 } else { 0.0 };
+  if !state.entered && !first {
+    ui.ctx().request_repaint();
+  }
+  state.entered = true;
+  let opacity = ui.ctx().animate_value_with_time(fade_id, target, PAGE_FADE);
+  ui.set_opacity(opacity);
+  let mut picks = Vec::new();
+  let current = state.nav.current().clone();
+  match &current {
+    Page::Home => home::show(ui, view, covers, palette, &mut picks),
+    Page::Library => library::show(
+      ui,
+      view,
+      &mut state.library,
+      covers,
+      palette,
+      &mut picks,
+      &mut out.commands,
+    ),
+    other => collection::show(ui, other, view, covers, palette),
+  }
+  for pick in picks {
+    match pick {
+      Pick::Open(card) => {
+        if let Some(page) = Pick::page(&card) {
+          out.commands.extend(state.open(page, view, at));
+        }
+      }
+      Pick::Play(card) => out.commands.push(Command::act(Action::PlayContext {
+        uri: card.uri,
+        offset: None,
+      })),
+    }
+  }
+  out
+}
+
+/// The page area's scroll area: one offset per page, the area's full width so the scroll bar
+/// sits at the edge, and the page inset inside it.
+fn scroll<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+  ScrollArea::vertical()
+    .id_salt(("page-scroll", key))
+    .auto_shrink([false, false])
+    .show(ui, |ui| {
+      egui::Frame::new()
+        .inner_margin(Margin {
+          left: SIDE,
+          right: SIDE,
+          top: 6,
+          bottom: 28,
+        })
+        .show(ui, add)
+        .inner
+    })
+    .inner
+}
+
+/// `h2.sh`: a section heading.
+fn heading(ui: &mut Ui, palette: &Palette, text: &str, first: bool) {
+  ui.add_space(if first { 6.0 } else { 22.0 });
+  ui.label(
+    RichText::new(text)
+      .font(style::semibold(18.2))
+      .color(palette.text),
+  );
+  ui.add_space(12.0);
+}
+
+/// A quiet line.
+fn quiet(ui: &mut Ui, palette: &Palette, text: &str) {
+  ui.label(
+    RichText::new(text)
+      .font(style::regular(13.0))
+      .color(palette.text_2),
+  );
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::core::action::OpenTarget;
+  use crate::egui_ui::model::{LibraryView, Node};
+
+  fn card(kind: CardKind, uri: &str) -> Card {
+    Card {
+      kind,
+      uri: uri.into(),
+      name: "Name".into(),
+      sub: "12 tracks".into(),
+      image_url: Some("https://example.org/c.jpg".into()),
+      pinned: false,
+    }
+  }
+
+  fn view_with_playlist(uri: &str) -> Snapshot {
+    let mut view = Snapshot::default();
+    view.library = std::sync::Arc::new(LibraryView {
+      playlists: vec![Node {
+        card: card(CardKind::Playlist, uri),
+        children: Vec::new(),
+      }],
+      ..LibraryView::default()
+    });
+    view
+  }
+
+  #[test]
+  fn a_card_opens_the_page_of_its_kind_with_what_is_already_known() {
+    let page = Pick::page(&card(CardKind::Album, "spotify:album:abc")).unwrap();
+    let Page::Album(target) = page else {
+      panic!("not an album page")
+    };
+    assert_eq!(target.id, "abc");
+    assert_eq!(target.title, "Name");
+    assert_eq!(target.sub, "12 tracks");
+    assert_eq!(
+      target.image_url.as_deref(),
+      Some("https://example.org/c.jpg")
+    );
+    let Page::Playlist(target) =
+      Pick::page(&card(CardKind::Playlist, "spotify:playlist:p")).unwrap()
+    else {
+      panic!("not a playlist page")
+    };
+    assert_eq!(
+      target.id, "spotify:playlist:p",
+      "a playlist is addressed by its URI"
+    );
+    assert!(Pick::page(&card(CardKind::Folder, "spotify:user:me:folder:f")).is_none());
+  }
+
+  #[test]
+  fn opening_a_playlist_from_the_library_pushes_it_and_asks_the_engine_for_its_tracks() {
+    let view = view_with_playlist("spotify:playlist:p");
+    let mut state = State::default();
+    let at = Instant::now();
+    let page = Pick::page(&card(CardKind::Playlist, "spotify:playlist:p")).unwrap();
+    let commands = state.open(page.clone(), &view, at);
+    assert_eq!(*state.nav.current(), page);
+    assert_eq!(
+      commands,
+      vec![Command::act(Action::Open(OpenTarget::Playlist {
+        id: "spotify:playlist:p".into(),
+        from_search: false,
+      }))]
+    );
+    // Back returns to Home and asks the engine for it; opening the open page again does nothing.
+    assert!(state.open(page, &view, at).is_empty());
+    let commands = state.back(&view, at);
+    assert_eq!(*state.nav.current(), Page::Home);
+    assert_eq!(commands, vec![Command::Load(Load::Home)]);
+  }
+
+  #[test]
+  fn a_playlist_that_is_not_in_the_library_opens_the_way_a_search_result_does() {
+    let mut state = State::default();
+    let page = Pick::page(&card(CardKind::Playlist, "spotify:playlist:other")).unwrap();
+    let commands = state.open(page, &Snapshot::default(), Instant::now());
+    assert!(matches!(
+      commands.as_slice(),
+      [Command::Act(action)] if matches!(**action, Action::Open(OpenTarget::Playlist { from_search: true, .. }))
+    ));
+  }
+
+  #[test]
+  fn home_and_library_refresh_at_most_once_a_minute_when_opened() {
+    let mut state = State::default();
+    let view = Snapshot::default();
+    let t0 = Instant::now();
+    assert_eq!(
+      state.open(Page::Library, &view, t0),
+      vec![Command::Load(Load::Library)]
+    );
+    state.open(Page::Home, &view, t0);
+    // Home was not asked yet at launch (the engine loads it itself), so this is its first ask.
+    let again = state.open(Page::Library, &view, t0 + Duration::from_secs(5));
+    assert!(again.is_empty(), "{again:?}");
+    let later = state.open(Page::Home, &view, t0 + Duration::from_secs(61));
+    assert_eq!(later, vec![Command::Load(Load::Home)]);
+  }
+
+  #[test]
+  fn the_sync_indicator_is_busy_while_the_page_on_screen_is_stale() {
+    let mut view = Snapshot::default();
+    assert!(!is_busy(&Page::Home, &view));
+    view.stale.home = true;
+    assert!(is_busy(&Page::Home, &view));
+    assert!(!is_busy(&Page::Library, &view));
+    view.stale.library = true;
+    assert!(is_busy(&Page::Library, &view));
+  }
+}

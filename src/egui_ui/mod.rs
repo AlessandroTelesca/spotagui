@@ -5,15 +5,18 @@
 
 mod bar;
 pub mod cache;
+mod catalogue;
 mod content;
 pub mod demo;
 mod dirs;
 pub mod engine_choice;
 pub mod link;
 pub mod model;
+mod nav;
 mod now;
 mod offline;
 mod onboarding;
+mod pages;
 pub mod publish;
 mod settings;
 mod shell;
@@ -25,7 +28,7 @@ mod widgets;
 
 use cache::Covers;
 use eframe::egui;
-pub use link::{EngineLink, Inbound};
+pub use link::{EngineLink, Inbound, Load};
 pub use model::Phase;
 pub use onboarding::Questions;
 pub use settings::SettingsHandle;
@@ -257,6 +260,10 @@ impl Window {
             .shared
             .update(|snapshot| offline::echo(snapshot, &action, now));
         }
+        Command::Load(_) if self.offline => {}
+        Command::Load(load) => {
+          let _ = self.link.inbox.send(Inbound::Load(load));
+        }
         Command::Act(action) => {
           // Back to librespot in the panel: the startup question must not fight that choice.
           if let Action::SetSetting {
@@ -286,10 +293,19 @@ impl eframe::App for Window {
   fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
     let now = Instant::now();
     let view = self.link.shared.snapshot();
+    // The cover of the opened album, artist or playlist tints the page; Home and Library are no
+    // collection, so they have none.
+    let opened = self
+      .shell
+      .content
+      .pages
+      .nav
+      .current()
+      .cover_url()
+      .map(str::to_owned);
     let sources = theme::Sources {
       mode: self.settings.get().colouring,
-      // The page screens give the opened album, artist or playlist's cover here.
-      opened: None,
+      opened: opened.as_deref(),
       context: view.playback.context_image_url.as_deref(),
       track: view
         .playback

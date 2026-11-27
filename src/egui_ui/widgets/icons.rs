@@ -22,9 +22,14 @@ pub enum Icon {
   Expand,
   AddToQueue,
   Close,
+  Back,
+  Forward,
+  Search,
+  Pin,
+  Folder,
 }
 
-const ALL: [Icon; 15] = [
+const ALL: [Icon; 20] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -40,6 +45,11 @@ const ALL: [Icon; 15] = [
   Icon::Expand,
   Icon::AddToQueue,
   Icon::Close,
+  Icon::Back,
+  Icon::Forward,
+  Icon::Search,
+  Icon::Pin,
+  Icon::Folder,
 ];
 
 const LINE: Option<f32> = Some(1.8);
@@ -108,6 +118,11 @@ impl Icon {
       Icon::Expand => vec![line("M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")],
       Icon::AddToQueue => vec![line("M4 6h11M4 11h11M4 16h6M17 13v7M13.5 16.5h7")],
       Icon::Close => vec![line("M6 6l12 12M18 6L6 18")],
+      Icon::Back => vec![line("M15 5l-7 7 7 7")],
+      Icon::Forward => vec![line("M9 5l7 7-7 7")],
+      Icon::Search => vec![line("M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM16 16l5 5")],
+      Icon::Pin => vec![line("M9 4h6l-1 5.5 3 3H7l3-3zM12 12.5V20")],
+      Icon::Folder => vec![line("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")],
     }
   }
 

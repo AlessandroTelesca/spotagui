@@ -8,7 +8,7 @@ use super::link::Command;
 use super::model::Snapshot;
 use super::theme::Theme;
 use super::{bar, content, now, style};
-use eframe::egui::{CentralPanel, Panel, Stroke, Ui};
+use eframe::egui::{CentralPanel, Color32, Panel, Stroke, Ui};
 use std::time::Instant;
 
 /// The bottom bar's height and the left column's width, in points.
@@ -32,6 +32,9 @@ pub struct State {
   pub bar: bar::State,
   pub now: now::State,
   pub content: content::State,
+  /// The link and selection colours the context style carries now: popups take that style, so
+  /// it follows the palette (set again only when the palette's colours moved).
+  tint: Option<(Color32, Color32)>,
 }
 
 pub fn show(
@@ -45,10 +48,19 @@ pub fn show(
   let mut commands = Vec::new();
   let palette = &theme.app;
   {
-    // Links and selections are egui's own widgets: they take the accent too.
+    // Links and selections are egui's own widgets: they take the accent too. This frame's root
+    // `Ui` has its own copy of the style; the context's is what popups and tooltips start from.
+    let (link, selection) = (palette.highlight_text, palette.accent.gamma_multiply(0.45));
     let visuals = &mut ui.style_mut().visuals;
-    visuals.hyperlink_color = palette.highlight_text;
-    visuals.selection.bg_fill = palette.accent.gamma_multiply(0.45);
+    visuals.hyperlink_color = link;
+    visuals.selection.bg_fill = selection;
+    if state.tint != Some((link, selection)) {
+      state.tint = Some((link, selection));
+      ui.ctx().all_styles_mut(|style| {
+        style.visuals.hyperlink_color = link;
+        style.visuals.selection.bg_fill = selection;
+      });
+    }
   }
   let hairline = Stroke::new(1.0, palette.hairline);
   // The window's gradient goes under everything; the bar and the column are translucent on it.
@@ -94,8 +106,15 @@ pub fn show(
         let bottom = style::mix(page.window_top, page.window_bottom, rise);
         style::gradient(ui.painter(), area, page.window_top, bottom);
       }
-      // The pages (a later step) draw with `theme.page`; this screen is the app's.
-      commands.extend(content::show(ui, view, &mut state.content, palette));
+      // The pages draw with the page's palette: the app's own unless the open page tints it.
+      commands.extend(content::show(
+        ui,
+        view,
+        &mut state.content,
+        covers,
+        page,
+        at,
+      ));
     });
   commands
 }

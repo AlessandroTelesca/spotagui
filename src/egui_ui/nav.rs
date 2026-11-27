@@ -1,0 +1,331 @@
+//! Pages and the navigation history: the stack of opened pages behind the back and forward
+//! buttons. Plain data with no `egui` in it, so the rules are tested here.
+
+use crate::core::action::{Action, LibraryTarget, OpenTarget};
+use serde::{Deserialize, Serialize};
+
+/// A collection page's identity and what is known about it before its data arrives, so the page
+/// can show its title and cover at once. Two targets are the same page when their ids are.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Target {
+  /// A playlist's URI, the base62 id of an album, an artist or a show.
+  pub id: String,
+  pub title: String,
+  /// The line under the title: "12 tracks", the artist and year.
+  pub sub: String,
+  pub image_url: Option<String>,
+}
+
+impl PartialEq for Target {
+  fn eq(&self, other: &Target) -> bool {
+    self.id == other.id
+  }
+}
+
+impl Eq for Target {}
+
+/// Where the content area is. Home and Library are the tabs; the others are collections the
+/// next step fills in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Page {
+  Home,
+  Library,
+  Playlist(Target),
+  Album(Target),
+  Artist(Target),
+  LikedSongs,
+  Podcast(Target),
+}
+
+/// The tabs along the top. Only Home and Library exist so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+  Home,
+  Library,
+  Lyrics,
+  Visualizer,
+  Party,
+}
+
+impl Tab {
+  pub const ALL: [Tab; 5] = [
+    Tab::Home,
+    Tab::Library,
+    Tab::Lyrics,
+    Tab::Visualizer,
+    Tab::Party,
+  ];
+
+  pub fn label(self) -> &'static str {
+    match self {
+      Tab::Home => "Home",
+      Tab::Library => "Library",
+      Tab::Lyrics => "Lyrics",
+      Tab::Visualizer => "Visualizer",
+      Tab::Party => "Party",
+    }
+  }
+
+  /// The page a click on the tab opens; `None` for a tab that is not built yet.
+  pub fn page(self) -> Option<Page> {
+    match self {
+      Tab::Home => Some(Page::Home),
+      Tab::Library => Some(Page::Library),
+      _ => None,
+    }
+  }
+}
+
+impl Page {
+  pub fn target(&self) -> Option<&Target> {
+    match self {
+      Page::Playlist(t) | Page::Album(t) | Page::Artist(t) | Page::Podcast(t) => Some(t),
+      Page::Home | Page::Library | Page::LikedSongs => None,
+    }
+  }
+
+  /// The opened collection's cover, which tints the page (Home and Library are no collection).
+  pub fn cover_url(&self) -> Option<&str> {
+    self.target().and_then(|t| t.image_url.as_deref())
+  }
+
+  /// What the page is called above its title.
+  pub fn kind(&self) -> &'static str {
+    match self {
+      Page::Home => "Home",
+      Page::Library => "Library",
+      Page::Playlist(_) => "Playlist",
+      Page::Album(_) => "Album",
+      Page::Artist(_) => "Artist",
+      Page::LikedSongs => "Playlist",
+      Page::Podcast(_) => "Podcast",
+    }
+  }
+
+  /// The engine action that fills the page's data, from the engine's own routing. `own_playlist`
+  /// says the playlist is in the user's library (the engine opens other ones the way it opens a
+  /// search result). The next step reads the answer from the engine's track table and the
+  /// album, artist and show state.
+  pub fn open_action(&self, own_playlist: bool) -> Option<Action> {
+    Some(Action::Open(match self {
+      Page::Playlist(t) => OpenTarget::Playlist {
+        id: t.id.clone(),
+        from_search: !own_playlist,
+      },
+      Page::Album(t) => OpenTarget::Album {
+        id: t.id.clone(),
+        from_search: false,
+      },
+      Page::Artist(t) => OpenTarget::Artist {
+        id: t.id.clone(),
+        name: t.title.clone(),
+      },
+      Page::Podcast(t) => OpenTarget::Show(t.id.clone()),
+      Page::LikedSongs => return Some(Action::OpenLibrary(LibraryTarget::LikedSongs)),
+      Page::Home | Page::Library => return None,
+    }))
+  }
+}
+
+/// The most pages the history keeps; the oldest ones drop off.
+const LIMIT: usize = 100;
+
+/// The pages opened so far and where the window is among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+  pages: Vec<Page>,
+  at: usize,
+}
+
+impl Default for History {
+  fn default() -> Self {
+    History {
+      pages: vec![Page::Home],
+      at: 0,
+    }
+  }
+}
+
+impl History {
+  pub fn current(&self) -> &Page {
+    &self.pages[self.at]
+  }
+
+  pub fn can_back(&self) -> bool {
+    self.at > 0
+  }
+
+  pub fn can_forward(&self) -> bool {
+    self.at + 1 < self.pages.len()
+  }
+
+  /// Opens `page` after the current one, dropping whatever lay ahead. Opening the page that is
+  /// open does nothing. Returns whether the page changed.
+  pub fn push(&mut self, page: Page) -> bool {
+    if *self.current() == page {
+      return false;
+    }
+    self.pages.truncate(self.at + 1);
+    self.pages.push(page);
+    if self.pages.len() > LIMIT {
+      self.pages.remove(0);
+    }
+    self.at = self.pages.len() - 1;
+    true
+  }
+
+  pub fn back(&mut self) -> bool {
+    let can = self.can_back();
+    if can {
+      self.at -= 1;
+    }
+    can
+  }
+
+  pub fn forward(&mut self) -> bool {
+    let can = self.can_forward();
+    if can {
+      self.at += 1;
+    }
+    can
+  }
+
+  /// The tab the current page belongs to: the nearest Home or Library at or before it.
+  pub fn tab(&self) -> Tab {
+    self.pages[..=self.at]
+      .iter()
+      .rev()
+      .find_map(|page| match page {
+        Page::Home => Some(Tab::Home),
+        Page::Library => Some(Tab::Library),
+        _ => None,
+      })
+      .unwrap_or(Tab::Home)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn playlist(id: &str) -> Page {
+    Page::Playlist(Target {
+      id: id.into(),
+      title: format!("List {id}"),
+      sub: String::new(),
+      image_url: None,
+    })
+  }
+
+  #[test]
+  fn a_new_history_is_on_home_with_nowhere_to_go() {
+    let history = History::default();
+    assert_eq!(*history.current(), Page::Home);
+    assert!(!history.can_back() && !history.can_forward());
+  }
+
+  #[test]
+  fn pushing_opens_the_page_and_back_and_forward_walk_the_stack() {
+    let mut history = History::default();
+    assert!(history.push(Page::Library));
+    assert!(history.push(playlist("a")));
+    assert_eq!(*history.current(), playlist("a"));
+    assert!(history.can_back() && !history.can_forward());
+    assert!(history.back());
+    assert_eq!(*history.current(), Page::Library);
+    assert!(history.can_forward());
+    assert!(history.forward());
+    assert_eq!(*history.current(), playlist("a"));
+    assert!(!history.forward());
+    assert!(history.back() && history.back());
+    assert_eq!(*history.current(), Page::Home);
+    assert!(!history.back(), "back stops at the first page");
+  }
+
+  #[test]
+  fn pushing_after_going_back_drops_the_forward_part() {
+    let mut history = History::default();
+    history.push(Page::Library);
+    history.push(playlist("a"));
+    history.back();
+    history.push(playlist("b"));
+    assert!(!history.can_forward());
+    history.back();
+    assert_eq!(*history.current(), Page::Library);
+    history.forward();
+    assert_eq!(*history.current(), playlist("b"));
+  }
+
+  #[test]
+  fn pushing_the_open_page_again_changes_nothing() {
+    let mut history = History::default();
+    assert!(!history.push(Page::Home));
+    history.push(playlist("a"));
+    // The same playlist with another title (a card from another shelf) is the same page.
+    let again = Page::Playlist(Target {
+      id: "a".into(),
+      title: "renamed".into(),
+      sub: String::new(),
+      image_url: Some("x".into()),
+    });
+    assert!(!history.push(again));
+    history.back();
+    assert!(
+      history.can_forward(),
+      "a refused push keeps the forward part"
+    );
+  }
+
+  #[test]
+  fn the_history_keeps_a_bounded_number_of_pages() {
+    let mut history = History::default();
+    for n in 0..300 {
+      history.push(playlist(&n.to_string()));
+    }
+    assert!(history.pages.len() <= LIMIT);
+    assert_eq!(*history.current(), playlist("299"));
+    assert!(history.can_back());
+  }
+
+  #[test]
+  fn a_collection_belongs_to_the_tab_it_was_opened_from() {
+    let mut history = History::default();
+    history.push(playlist("a"));
+    assert_eq!(history.tab(), Tab::Home);
+    history.push(Page::Library);
+    history.push(playlist("b"));
+    assert_eq!(history.tab(), Tab::Library);
+  }
+
+  #[test]
+  fn a_collection_page_asks_the_engine_for_its_data_and_home_and_library_ask_for_nothing() {
+    assert_eq!(
+      playlist("spotify:playlist:a").open_action(true),
+      Some(Action::Open(OpenTarget::Playlist {
+        id: "spotify:playlist:a".into(),
+        from_search: false
+      }))
+    );
+    assert!(matches!(
+      playlist("x").open_action(false),
+      Some(Action::Open(OpenTarget::Playlist {
+        from_search: true,
+        ..
+      }))
+    ));
+    assert_eq!(
+      Page::LikedSongs.open_action(false),
+      Some(Action::OpenLibrary(LibraryTarget::LikedSongs))
+    );
+    assert_eq!(Page::Home.open_action(false), None);
+    assert_eq!(Page::Library.open_action(false), None);
+  }
+
+  #[test]
+  fn only_home_and_library_tabs_open_pages() {
+    assert_eq!(Tab::Home.page(), Some(Page::Home));
+    assert_eq!(Tab::Library.page(), Some(Page::Library));
+    assert_eq!(Tab::Lyrics.page(), None);
+    assert_eq!(Tab::Party.page(), None);
+  }
+}

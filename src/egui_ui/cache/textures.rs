@@ -28,7 +28,6 @@ pub enum Size {
   /// Bottom bar and list rows (40 to 56 points).
   Thumb,
   /// Cards (about 160 points).
-  #[allow(dead_code)] // no card yet
   Card,
   /// The left column (about 248 points) and later the backdrop.
   Large,

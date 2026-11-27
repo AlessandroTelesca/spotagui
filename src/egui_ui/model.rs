@@ -188,6 +188,103 @@ impl QueueView {
   }
 }
 
+/// What a card on Home or in the Library stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardKind {
+  Playlist,
+  Album,
+  Artist,
+  Podcast,
+  /// A playlist folder of the Spotify rootlist; opens inside the Library page.
+  Folder,
+}
+
+/// One cover card: a playlist, an album, an artist, a show or a folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+  pub kind: CardKind,
+  /// The Spotify URI (the folder's own URI for a folder).
+  pub uri: String,
+  pub name: String,
+  /// The line under the name: the track count, the artist, "Artist", "Podcast".
+  pub sub: String,
+  pub image_url: Option<String>,
+  pub pinned: bool,
+}
+
+impl Card {
+  /// The last part of the URI: the base62 id the engine's album, artist and show pages take.
+  pub fn id(&self) -> &str {
+    self.uri.rsplit(':').next().unwrap_or(&self.uri)
+  }
+}
+
+/// A named row of cards (Spotify's "Your Daily Mixes").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shelf {
+  pub title: String,
+  pub cards: Vec<Card>,
+}
+
+/// Home: what the engine can fill. Saved to disk and shown stale at the next start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomeView {
+  /// The user's playlists (pinned first) and saved albums: where to jump back in.
+  pub jump_back: Vec<Card>,
+  /// Spotify's Made For You shelves.
+  pub made_for_you: Vec<Shelf>,
+  /// Albums of the recently played tracks (the engine's local listen log).
+  pub recent: Vec<Card>,
+}
+
+impl HomeView {
+  pub fn is_empty(&self) -> bool {
+    self.jump_back.is_empty() && self.made_for_you.is_empty() && self.recent.is_empty()
+  }
+}
+
+/// A playlist, or a folder holding more of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+  pub card: Card,
+  /// The folder's content; empty for a playlist.
+  pub children: Vec<Node>,
+}
+
+/// The Library: five sections. Saved to disk and shown stale at the next start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LibraryView {
+  /// Playlists and folders as the Spotify rootlist has them, pinned ones first.
+  pub playlists: Vec<Node>,
+  pub albums: Vec<Card>,
+  /// More albums, artists or podcasts exist than are loaded.
+  pub albums_more: bool,
+  pub artists: Vec<Card>,
+  pub artists_more: bool,
+  pub podcasts: Vec<Card>,
+  pub podcasts_more: bool,
+  /// How many liked songs there are (the page itself is the collection page's).
+  pub liked_total: u32,
+}
+
+impl LibraryView {
+  /// Every playlist card, folders flattened (the Home shelf and the open-page lookup).
+  pub fn playlist_cards(&self) -> Vec<&Card> {
+    fn walk<'a>(nodes: &'a [Node], out: &mut Vec<&'a Card>) {
+      for node in nodes {
+        if node.card.kind == CardKind::Folder {
+          walk(&node.children, out);
+        } else {
+          out.push(&node.card);
+        }
+      }
+    }
+    let mut out = Vec::new();
+    walk(&self.playlists, &mut out);
+    out
+  }
+}
+
 /// The engine's quiet status line and the live API error.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusView {
@@ -369,11 +466,13 @@ pub struct Stale {
   pub playback: bool,
   pub queue: bool,
   pub history: bool,
+  pub home: bool,
+  pub library: bool,
 }
 
 impl Stale {
   pub fn any(&self) -> bool {
-    self.playback || self.queue || self.history
+    self.playback || self.queue || self.history || self.home || self.library
   }
 }
 
@@ -384,6 +483,8 @@ pub struct Snapshot {
   pub playback: Arc<PlaybackView>,
   pub queue: Arc<QueueView>,
   pub history: Arc<HistoryView>,
+  pub home: Arc<HomeView>,
+  pub library: Arc<LibraryView>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub status: Arc<StatusView>,
   pub settings: Arc<SettingsView>,
@@ -400,6 +501,8 @@ impl Default for Snapshot {
       playback: Arc::default(),
       queue: Arc::default(),
       history: Arc::default(),
+      home: Arc::default(),
+      library: Arc::default(),
       devices: Arc::default(),
       status: Arc::default(),
       settings: Arc::default(),

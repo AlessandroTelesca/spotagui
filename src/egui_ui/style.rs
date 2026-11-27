@@ -12,19 +12,16 @@ const fn white(alpha: u8) -> Color32 {
 
 pub const WINDOW: Color32 = Color32::from_rgb(28, 28, 28);
 pub const BAR: Color32 = Color32::from_rgb(18, 18, 18);
-/// Text at 100%, 70% and about 49% white (the mock's 40% is only 3.8:1 on the window).
+/// Text at 100% and 70% white (the quiet tone and the error colour are the neutral palette's own).
 pub const TEXT: Color32 = Color32::WHITE;
 pub const TEXT_2: Color32 = white(178);
-pub const TEXT_3: Color32 = white(124);
 /// An empty slider track.
 pub const TRACK: Color32 = white(46);
 pub const FILL: Color32 = white(15);
 pub const FILL_2: Color32 = white(28);
 pub const LINE: Color32 = white(23);
-pub const ACCENT: Color32 = Color32::from_rgb(0xe8, 0x74, 0x3b);
 /// Text on the accent colour.
 pub const ON_ACCENT: Color32 = Color32::BLACK;
-pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x8a, 0x7a);
 
 const REGULAR: &str = "Inter-Regular";
 const MEDIUM: &str = "Inter-Medium";
@@ -101,8 +98,8 @@ pub fn install(ctx: &egui::Context) {
     visuals.window_fill = WINDOW;
     visuals.extreme_bg_color = BAR;
     visuals.faint_bg_color = FILL;
-    visuals.hyperlink_color = ACCENT;
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+    visuals.hyperlink_color = Palette::NEUTRAL.highlight_text;
+    visuals.selection.bg_fill = Palette::NEUTRAL.accent.gamma_multiply(0.45);
     visuals.widgets.noninteractive.fg_stroke.color = TEXT;
     visuals.widgets.noninteractive.bg_stroke.color = LINE;
     visuals.widgets.inactive.bg_fill = FILL;
@@ -165,9 +162,11 @@ pub struct Palette {
 }
 
 impl Palette {
+  /// The mock's own neutral, `NEU = derive([{h:0,s:0,l:.92,grey:true}])`: a grey window, a
+  /// near-white accent with a black glyph on it. A test pins it to `theme::derive`.
   pub const NEUTRAL: Palette = Palette {
-    window_top: WINDOW,
-    window_bottom: WINDOW,
+    window_top: Color32::from_rgb(43, 43, 43),
+    window_bottom: Color32::from_rgb(28, 28, 28),
     header: Color32::from_rgb(18, 18, 18),
     bar: Color32::from_black_alpha(87),
     side: Color32::from_black_alpha(56),
@@ -175,16 +174,16 @@ impl Palette {
     raised_hover: FILL_2,
     text: TEXT,
     text_2: TEXT_2,
-    text_3: TEXT_3,
+    text_3: white(148),
     track: TRACK,
-    accent: ACCENT,
+    accent: Color32::from_rgb(234, 234, 234),
     on_accent: ON_ACCENT,
-    highlight: Color32::from_rgb(0xee, 0x8a, 0x54),
-    highlight_text: Color32::from_rgb(0xf2, 0xa4, 0x7f),
+    highlight: Color32::from_rgb(234, 234, 234),
+    highlight_text: Color32::from_rgb(234, 234, 234),
     hairline: LINE,
     popup: Color32::from_rgb(0x0e, 0x0f, 0x12),
     knob: Color32::WHITE,
-    error: ERROR,
+    error: Color32::from_rgb(0xff, 0x96, 0x87),
   };
 }
 
@@ -236,9 +235,15 @@ pub fn side_frame(palette: &Palette) -> egui::Frame {
   })
 }
 
-/// The frame of the content area: the gradient is painted under it.
+/// The frame of the content area: the gradient is painted under it, the strip starts 16 points
+/// below the top edge (the mock's `.main` padding) and the pages inset themselves.
 pub fn content_frame() -> egui::Frame {
-  egui::Frame::new().inner_margin(Margin::symmetric(24, 20))
+  egui::Frame::new().inner_margin(Margin {
+    left: 0,
+    right: 0,
+    top: 16,
+    bottom: 0,
+  })
 }
 
 /// A vertical gradient from `top` to `bottom` over `rect`.
@@ -348,7 +353,7 @@ mod tests {
     let p = Palette::NEUTRAL;
     let bar = over(p.bar, WINDOW);
     let (second, third) = (over(p.text_2, bar), over(p.text_3, bar));
-    assert!(second.r() > third.r() + 40);
+    assert!(second.r() > third.r() + 20);
   }
 
   #[test]

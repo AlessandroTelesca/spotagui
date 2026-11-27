@@ -5,7 +5,10 @@
 //! sits in the app's own cover cache.
 
 use super::cache::{PageKey, Pages};
-use super::model::{HistoryView, NowPlaying, PlaybackView, QueueView, Repeat, SavedPlayback};
+use super::model::{
+  Card, CardKind, HistoryView, HomeView, LibraryView, Node, NowPlaying, PlaybackView, QueueView,
+  Repeat, SavedPlayback, Shelf,
+};
 use crate::core::plugin_api::{DeviceInfo, QueueItemSnapshot, QueueSnapshot, TrackInfo};
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -142,13 +145,214 @@ pub fn history() -> HistoryView {
   }
 }
 
-/// Writes the three page files into `dir`.
+/// How many differently coloured demo covers there are (`cover_url(0..COVERS)`).
+pub const COVERS: usize = 12;
+
+/// The URL of demo cover `n`; the visual check writes a coloured picture under its cache name.
+pub fn cover_url(n: usize) -> String {
+  format!("https://i.scdn.co/image/demo{:02}", n % COVERS)
+}
+
+fn card(kind: CardKind, id: &str, name: &str, sub: &str, cover: usize, pinned: bool) -> Card {
+  let noun = match kind {
+    CardKind::Playlist => "playlist",
+    CardKind::Album => "album",
+    CardKind::Artist => "artist",
+    CardKind::Podcast => "show",
+    CardKind::Folder => "user:demo:folder",
+  };
+  Card {
+    kind,
+    uri: format!("spotify:{noun}:{id}"),
+    name: name.to_owned(),
+    sub: sub.to_owned(),
+    image_url: (kind != CardKind::Folder).then(|| cover_url(cover)),
+    pinned,
+  }
+}
+
+fn playlists() -> Vec<Card> {
+  [
+    ("Late Shift", 10, true),
+    ("Morning Gravel", 11, true),
+    ("Focus, Quietly", 2, false),
+    ("Road Trip Static", 5, false),
+    ("Rainy Arcade", 7, false),
+    ("Sunday Kitchen", 1, false),
+    ("Deep Pines", 8, false),
+    ("Mixtape for Marlowe", 0, false),
+  ]
+  .iter()
+  .enumerate()
+  .map(|(i, (name, cover, pinned))| {
+    card(
+      CardKind::Playlist,
+      &format!("pl{i}"),
+      name,
+      &format!("{} tracks", 14 + i * 3),
+      *cover,
+      *pinned,
+    )
+  })
+  .collect()
+}
+
+fn albums() -> Vec<Card> {
+  [
+    ("Glass Orchard", "The Marlowe Set · 2021", 3),
+    ("Paper Moons", "Ines Calder · 2019", 4),
+    ("Hollow Summer", "Hush Parade · 2022", 6),
+    ("Velvet Signals", "Oku · 2020", 9),
+    ("Blue Hour Radio", "Low Tide Club · 2018", 0),
+    ("Ferrous", "Static Bloom · 2023", 2),
+    ("Sundial", "Daniel Verhoeven · 2017", 7),
+    ("Afterimage", "Aurelia Voss · 2021", 11),
+    ("Lanterns", "Kenji Mori · 2016", 5),
+    ("Small Hours", "Oku · 2024", 1),
+  ]
+  .iter()
+  .enumerate()
+  .map(|(i, (name, sub, cover))| card(CardKind::Album, &format!("al{i}"), name, sub, *cover, false))
+  .collect()
+}
+
+/// Home: pinned and recent playlists with albums, two made-for-you shelves, recent albums.
+pub fn home() -> HomeView {
+  let made = |i: usize, name: &str, cover: usize, shelf: &str| {
+    card(
+      CardKind::Playlist,
+      &format!("mix{i}"),
+      name,
+      shelf,
+      cover,
+      false,
+    )
+  };
+  HomeView {
+    jump_back: playlists()
+      .into_iter()
+      .chain(albums().into_iter().take(4))
+      .collect(),
+    made_for_you: vec![
+      Shelf {
+        title: "Your Daily Mixes".into(),
+        cards: vec![
+          made(1, "Daily Mix 1", 3, "Your Daily Mixes"),
+          made(2, "Daily Mix 2", 9, "Your Daily Mixes"),
+          made(3, "Discover Weekly", 6, "Your Daily Mixes"),
+          made(4, "Release Radar", 4, "Your Daily Mixes"),
+        ],
+      },
+      Shelf {
+        title: "Time capsule".into(),
+        cards: vec![made(5, "Summer 2016", 8, "Time capsule")],
+      },
+    ],
+    recent: albums().into_iter().skip(2).collect(),
+  }
+}
+
+/// The Library: playlists with a folder, albums, artists, podcasts and a liked songs count.
+pub fn library() -> LibraryView {
+  let node = |card: Card| Node {
+    card,
+    children: Vec::new(),
+  };
+  let mut playlists: Vec<Node> = playlists().into_iter().map(node).collect();
+  let mut folder = card(
+    CardKind::Folder,
+    "road",
+    "Road trips",
+    "2 playlists",
+    0,
+    false,
+  );
+  folder.uri = "spotify:user:demo:folder:road".into();
+  playlists.insert(
+    2,
+    Node {
+      card: folder,
+      children: vec![
+        node(card(
+          CardKind::Playlist,
+          "rt1",
+          "Highway Static",
+          "21 tracks",
+          5,
+          false,
+        )),
+        node(card(
+          CardKind::Playlist,
+          "rt2",
+          "Gas Station Gospel",
+          "17 tracks",
+          10,
+          false,
+        )),
+      ],
+    },
+  );
+  let artists = [
+    ("The Marlowe Set", 3),
+    ("Ines Calder", 4),
+    ("Hush Parade", 6),
+    ("Oku", 9),
+    ("Daniel Verhoeven", 0),
+    ("Low Tide Club", 2),
+    ("Static Bloom", 7),
+  ];
+  let podcasts = [
+    ("The Long Fade", 8),
+    ("Notes on Static", 3),
+    ("Small Hours", 11),
+  ];
+  LibraryView {
+    playlists,
+    albums: albums(),
+    albums_more: false,
+    artists: artists
+      .iter()
+      .enumerate()
+      .map(|(i, (name, cover))| {
+        card(
+          CardKind::Artist,
+          &format!("ar{i}"),
+          name,
+          "Artist",
+          *cover,
+          i == 0,
+        )
+      })
+      .collect(),
+    artists_more: false,
+    podcasts: podcasts
+      .iter()
+      .enumerate()
+      .map(|(i, (name, cover))| {
+        card(
+          CardKind::Podcast,
+          &format!("po{i}"),
+          name,
+          "Podcast",
+          *cover,
+          false,
+        )
+      })
+      .collect(),
+    podcasts_more: false,
+    liked_total: 482,
+  }
+}
+
+/// Writes the page files into `dir`.
 pub fn write_pages(dir: &Path) -> Result<()> {
   std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
   let pages = Pages::open(dir.to_path_buf(), 64 << 20, Duration::from_millis(1));
   pages.store(&PageKey::Playback, &playback());
   pages.store(&PageKey::Queue, &queue());
   pages.store(&PageKey::History, &history());
+  pages.store(&PageKey::Home, &home());
+  pages.store(&PageKey::Library, &library());
   pages.flush();
   Ok(())
 }
@@ -172,5 +376,24 @@ mod tests {
       50
     );
     assert_eq!(devices().len(), 4);
+    assert_eq!(pages.load::<HomeView>(&PageKey::Home), Some(home()));
+    assert_eq!(
+      pages.load::<LibraryView>(&PageKey::Library),
+      Some(library())
+    );
+  }
+
+  #[test]
+  fn the_demo_home_and_library_have_several_cards_in_every_section() {
+    let home = home();
+    assert!(home.jump_back.len() >= 8 && home.recent.len() >= 4);
+    assert_eq!(home.made_for_you.len(), 2);
+    let library = library();
+    assert!(library.playlist_cards().len() >= 8);
+    assert!(library
+      .playlists
+      .iter()
+      .any(|n| n.card.kind == CardKind::Folder));
+    assert!(library.albums.len() >= 8 && library.artists.len() >= 4 && library.podcasts.len() >= 3);
   }
 }

@@ -32,10 +32,24 @@ pub fn cover(
     };
     ui.painter().add(shadow.as_shape(rect, radius));
   }
+  paint(ui, palette, covers, url, bucket, rect, radius);
+  rect
+}
+
+/// The cover (or the flat placeholder) painted into `rect`, which the caller has placed.
+pub fn paint(
+  ui: &Ui,
+  palette: &Palette,
+  covers: &Covers,
+  url: Option<&str>,
+  bucket: Size,
+  rect: Rect,
+  radius: f32,
+) {
   match url.and_then(|url| covers.get(url, bucket)) {
     Some(texture) => {
       egui::Image::from_texture(&texture)
-        .fit_to_exact_size(vec2(side, side))
+        .fit_to_exact_size(rect.size())
         .corner_radius(radius)
         .paint_at(ui, rect);
     }
@@ -43,5 +57,4 @@ pub fn cover(
       ui.painter().rect_filled(rect, radius, palette.raised);
     }
   }
-  rect
 }

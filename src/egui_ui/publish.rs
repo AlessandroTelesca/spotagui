@@ -4,11 +4,12 @@
 //! nothing moved it does no snapshot work at all. The window never locks `App`.
 
 use super::cache::{PageKey, Pages};
+use super::catalogue;
 use super::link::Shared;
 use super::model::{
-  quality_label, ChoiceOption, ConnectionView, HistoryView, NowPlaying, Pairing, PlaybackEngine,
-  PlaybackView, Position, QueueView, Repeat, RowButton, RowValue, SavedPlayback, SettingRow,
-  SettingsView, Snapshot, SoloistTexts, StatusView,
+  quality_label, ChoiceOption, ConnectionView, HistoryView, HomeView, LibraryView, NowPlaying,
+  Pairing, PlaybackEngine, PlaybackView, Position, QueueView, Repeat, RowButton, RowValue,
+  SavedPlayback, SettingRow, SettingsView, Snapshot, SoloistTexts, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
@@ -28,6 +29,9 @@ pub struct Seen {
   status: u64,
   settings: u64,
   connection: u64,
+  /// The library lists and the liked songs' count.
+  library: u64,
+  discover: u64,
 }
 
 impl Seen {
@@ -44,6 +48,8 @@ impl Seen {
       connection: get(DisplayDomain::Library)
         .wrapping_add(get(DisplayDomain::Settings))
         .wrapping_add(get(DisplayDomain::Source)),
+      library: get(DisplayDomain::Library).wrapping_add(get(DisplayDomain::LikedSongs)),
+      discover: get(DisplayDomain::Discover),
     }
   }
 }
@@ -58,6 +64,8 @@ pub struct Changes {
   pub status: bool,
   pub settings: bool,
   pub connection: bool,
+  pub library: bool,
+  pub discover: bool,
 }
 
 impl Changes {
@@ -72,6 +80,8 @@ impl Changes {
         status: true,
         settings: true,
         connection: true,
+        library: true,
+        discover: true,
       };
     };
     Changes {
@@ -82,6 +92,8 @@ impl Changes {
       status: before.status != after.status,
       settings: before.settings != after.settings,
       connection: before.connection != after.connection,
+      library: before.library != after.library,
+      discover: before.discover != after.discover,
     }
   }
 
@@ -109,6 +121,14 @@ pub fn restore(snapshot: &mut Snapshot, pages: &Pages, now: Instant) {
   if let Some(view) = pages.load::<HistoryView>(&PageKey::History) {
     snapshot.history = Arc::new(view);
     snapshot.stale.history = true;
+  }
+  if let Some(view) = pages.load::<HomeView>(&PageKey::Home) {
+    snapshot.home = Arc::new(view);
+    snapshot.stale.home = true;
+  }
+  if let Some(view) = pages.load::<LibraryView>(&PageKey::Library) {
+    snapshot.library = Arc::new(view);
+    snapshot.stale.library = true;
   }
 }
 
@@ -180,6 +200,7 @@ impl Publisher {
     if let Some(view) = &history {
       self.pages.store(&PageKey::History, &**view);
     }
+    let (library, home, fresh) = self.catalogue(app, &changes);
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
     let status = changes.status.then(|| Arc::new(status_view(app)));
     // The Soloist state moves with the settings, the status line (pairing, a finished download)
@@ -205,6 +226,17 @@ impl Publisher {
         snapshot.history = view;
         snapshot.stale.history = false;
       }
+      if let Some(view) = library {
+        snapshot.library = view;
+      }
+      if let Some(view) = home {
+        snapshot.home = view;
+      }
+      if fresh {
+        // The playlists are the main section: once they are in, the pages are no longer last session's.
+        snapshot.stale.library = false;
+        snapshot.stale.home = false;
+      }
       if let Some(view) = devices {
         snapshot.devices = view;
       }
@@ -218,6 +250,40 @@ impl Publisher {
         snapshot.connection = view;
       }
     });
+  }
+
+  /// The Home and Library views when something they read moved and they came out different from
+  /// the ones on screen, and whether the engine has loaded the playlists (the pages are fresh).
+  /// A changed view is also saved as a page snapshot.
+  fn catalogue(
+    &self,
+    app: &App,
+    changes: &Changes,
+  ) -> (Option<Arc<LibraryView>>, Option<Arc<HomeView>>, bool) {
+    let fresh = app.playlists().is_some();
+    if !(changes.library || changes.discover || changes.history) {
+      return (None, None, false);
+    }
+    let before = self.shared.snapshot();
+    let library = catalogue::library_view(app, &before.library).0;
+    let home = catalogue::home_view(
+      &library,
+      app.discover_view().shelves.as_deref(),
+      app
+        .recently_played
+        .as_ref()
+        .map(|page| page.items.as_slice()),
+      &before.home,
+    );
+    let library = (library != *before.library).then(|| Arc::new(library));
+    let home = (home != *before.home).then(|| Arc::new(home));
+    if let Some(view) = &library {
+      self.pages.store(&PageKey::Library, &**view);
+    }
+    if let Some(view) = &home {
+      self.pages.store(&PageKey::Home, &**view);
+    }
+    (library, home, fresh)
   }
 
   /// The position is no revision: send it every tick, and wake the window only when it jumped
@@ -516,6 +582,8 @@ mod tests {
       status: 1,
       settings: 1,
       connection: 1,
+      library: 1,
+      discover: 1,
     }
   }
 
@@ -653,6 +721,8 @@ mod tests {
         playback: true,
         queue: true,
         history: true,
+        home: false,
+        library: false,
       };
     });
     let mut publisher = Publisher::new(Arc::clone(&shared), pages);
@@ -684,5 +754,42 @@ mod tests {
   fn fresh_revisions_read_as_zero() {
     let revisions = DisplayRevisions::default();
     assert_eq!(Seen::of(&revisions).connection, 0);
+  }
+
+  #[test]
+  fn home_and_library_survive_a_restart_stale_and_the_engines_answer_replaces_them_quietly() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    pages.store(&PageKey::Home, &crate::egui_ui::demo::home());
+    pages.store(&PageKey::Library, &crate::egui_ui::demo::library());
+    pages.flush();
+    let mut snapshot = Snapshot::default();
+    restore(&mut snapshot, &saved_pages(dir.path()), Instant::now());
+    assert_eq!(*snapshot.home, crate::egui_ui::demo::home());
+    assert_eq!(*snapshot.library, crate::egui_ui::demo::library());
+    assert!(snapshot.stale.home && snapshot.stale.library);
+
+    let shared = Shared::new(eframe::egui::Context::default());
+    shared.update(|s| *s = snapshot);
+    let mut publisher = Publisher::new(Arc::clone(&shared), pages);
+    // The engine is up but has loaded nothing yet: the saved pages stay, still stale.
+    let mut app = App::default();
+    publisher.publish(&app, Instant::now());
+    let waiting = shared.snapshot();
+    assert_eq!(*waiting.library, crate::egui_ui::demo::library());
+    assert!(waiting.stale.library && waiting.stale.home);
+    // The playlists arrive: that section is replaced, the others keep their saved content, and
+    // the pages are no longer stale.
+    *app.playlists_mut() = Some(Default::default());
+    *app.all_playlists_mut() = vec![crate::core::test_helpers::playlist_info(
+      "n", "New list", "me", false,
+    )];
+    publisher.publish(&app, Instant::now());
+    let fresh = shared.snapshot();
+    assert_eq!(fresh.library.playlists.len(), 1);
+    assert_eq!(fresh.library.playlists[0].card.name, "New list");
+    assert_eq!(fresh.library.albums, crate::egui_ui::demo::library().albums);
+    assert_eq!(fresh.home.jump_back[0].name, "New list");
+    assert!(!fresh.stale.library && !fresh.stale.home);
   }
 }

@@ -1,16 +1,20 @@
-//! The content area. For now it shows the connection state, the playing device, whatever boot
-//! is saying or asking (the Spotify pairing link, a yes/no question), and the engine's status
-//! line. Later steps replace its body with the pages; the entry point stays.
+//! The content area: the pages with their top strip once the engine runs; before that (and while
+//! boot asks a question) the connection state, whatever boot is saying or asking (the Spotify
+//! pairing link, a yes/no question) and the engine's status line. The Soloist setup panel
+//! replaces whichever is showing.
 
+use super::cache::Covers;
 use super::engine_choice;
 use super::link::Command;
 use super::model::{ConnectionView, OnboardingView, Phase, PlaybackEngine, Snapshot, StatusView};
+use super::pages;
 use super::soloist;
 use super::style::{self, Palette};
 use super::widgets::prefs::{self, Pill};
 use super::widgets::{Icon, IconButton, Tone};
 use crate::core::action::Action;
-use eframe::egui::{Id, Key, RichText, ScrollArea, Ui};
+use eframe::egui::{Frame, Id, Key, Margin, RichText, ScrollArea, Ui};
+use std::time::Instant;
 
 /// What the content area remembers between frames.
 #[derive(Default)]
@@ -20,9 +24,26 @@ pub struct State {
   pub soloist: soloist::State,
   /// The panel has opened by itself in this run (it does so once, and the user can close it).
   pub auto_opened: bool,
+  /// The open page and the history behind it.
+  pub pages: pages::State,
 }
 
-pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) -> Vec<Command> {
+/// The margin of the screens that are not pages (the setup panel, the boot screen).
+fn padded<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+  Frame::new()
+    .inner_margin(Margin::symmetric(24, 4))
+    .show(ui, add)
+    .inner
+}
+
+pub fn show(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  palette: &Palette,
+  at: Instant,
+) -> Vec<Command> {
   if *view.phase == Phase::Running
     && engine_choice::open_panel_now(&view.settings, state.auto_opened)
   {
@@ -30,8 +51,26 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
     state.soloist_open = true;
   }
   if state.soloist_open {
-    return soloist_page(ui, view, state, palette);
+    return padded(ui, |ui| soloist_page(ui, view, state, palette));
   }
+  if *view.phase != Phase::Running || view.onboarding.pending.is_some() {
+    return padded(ui, |ui| boot_page(ui, view, state, palette));
+  }
+  let mut commands = Vec::new();
+  let mut soloist_open = state.soloist_open;
+  let outcome = pages::show(ui, view, &mut state.pages, covers, palette, at, &mut |ui| {
+    padded(ui, |ui| {
+      show_soloist_notices(ui, &view.status, &mut soloist_open, palette, &mut commands);
+      status(ui, palette, &view.status);
+    });
+  });
+  state.soloist_open = soloist_open || outcome.open_engine;
+  commands.extend(outcome.commands);
+  commands
+}
+
+/// Before the engine runs: what it is doing, and what boot asks.
+fn boot_page(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) -> Vec<Command> {
   let mut commands = Vec::new();
   ScrollArea::vertical()
     .auto_shrink([false, false])
@@ -72,7 +111,13 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
         }
         onboarding(ui, &view.onboarding, palette, &mut commands);
         if *view.phase == Phase::Running {
-          show_soloist_notices(ui, &view.status, state, palette, &mut commands);
+          show_soloist_notices(
+            ui,
+            &view.status,
+            &mut state.soloist_open,
+            palette,
+            &mut commands,
+          );
         }
         status(ui, palette, &view.status);
       });
@@ -160,7 +205,7 @@ pub fn soloist_notices(status: &StatusView) -> Vec<Notice> {
 fn show_soloist_notices(
   ui: &mut Ui,
   status: &StatusView,
-  state: &mut State,
+  soloist_open: &mut bool,
   palette: &Palette,
   commands: &mut Vec<Command>,
 ) {
@@ -177,7 +222,7 @@ fn show_soloist_notices(
         if notice.set_up
           && prefs::pill_button(ui, palette, "Set up Soloist", true, Pill::Primary).clicked()
         {
-          state.soloist_open = true;
+          *soloist_open = true;
         }
         if prefs::pill_button(ui, palette, "Dismiss", true, Pill::Quiet).clicked() {
           commands.push(Command::act(notice.dismiss.clone()));
@@ -461,7 +506,14 @@ mod tests {
     };
     let view = Snapshot::default();
     let mut output = ctx.run_ui(input, |ui| {
-      show(ui, &view, state, &Palette::NEUTRAL);
+      show(
+        ui,
+        &view,
+        state,
+        &Covers::off(),
+        &Palette::NEUTRAL,
+        Instant::now(),
+      );
     });
     output.textures_delta.clear();
   }
@@ -482,6 +534,7 @@ mod tests {
       soloist_open: true,
       soloist: soloist::State::typed("half-typed"),
       auto_opened: true,
+      ..State::default()
     };
     run_page(&mut state, vec![escape()]);
     assert!(!state.soloist_open);
@@ -494,6 +547,7 @@ mod tests {
       soloist_open: true,
       soloist: soloist::State::editing_with("x"),
       auto_opened: true,
+      ..State::default()
     };
     run_page(&mut state, vec![escape()]);
     assert!(state.soloist_open);

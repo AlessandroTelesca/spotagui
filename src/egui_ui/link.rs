@@ -18,6 +18,17 @@ pub enum Command {
   Act(Box<Action>),
   /// Answer the open first-run question with this `seq`.
   Answer { seq: u64, yes: bool },
+  /// Fetch a page's data again, in the background.
+  Load(Load),
+}
+
+/// The pages whose data the engine refreshes when the window opens them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Load {
+  /// Made For You and the recently played tracks (the playlists and albums are Library's).
+  Home,
+  /// Playlists, saved albums, followed artists, saved podcasts and the liked songs' count.
+  Library,
 }
 
 impl Command {
@@ -30,6 +41,7 @@ impl Command {
 #[derive(Debug)]
 pub enum Inbound {
   Action(Box<Action>),
+  Load(Load),
   Quit,
 }
 

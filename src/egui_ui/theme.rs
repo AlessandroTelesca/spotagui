@@ -380,6 +380,16 @@ impl Held {
   }
 }
 
+/// What counts as navigation: the mode, the opened page's cover and that cover's palette. A
+/// change in any of them fades fast (the palette arrives a frame or more after the page opens);
+/// a new context or track never does.
+#[derive(Debug, Clone, PartialEq)]
+struct Nav {
+  mode: Colouring,
+  opened_url: Option<String>,
+  opened_palette: Option<Palette>,
+}
+
 /// Decides and fades the window's palettes, once per frame.
 pub struct Themer {
   app: Fader,
@@ -387,8 +397,11 @@ pub struct Themer {
   opened: Held,
   context: Held,
   track: Held,
-  /// What the last frame's navigation looked like: a change in it fades fast.
-  nav: Option<(Colouring, Option<String>)>,
+  /// What the last frame's navigation looked like.
+  nav: Option<Nav>,
+  /// A cover palette has been shown at least once: the first one snaps instead of fading in
+  /// from the neutral palette the window starts with.
+  settled: bool,
 }
 
 impl Themer {
@@ -400,6 +413,7 @@ impl Themer {
       context: Held::default(),
       track: Held::default(),
       nav: None,
+      settled: false,
     }
   }
 
@@ -414,13 +428,32 @@ impl Themer {
     let opened = self.opened.get(covers, sources.opened);
     let context = self.context.get(covers, sources.context);
     let track = self.track.get(covers, sources.track);
-    let (app, page) = decide(sources.mode, opened, context, track);
-    let nav = (sources.mode, sources.opened);
-    let navigated = self.nav.as_ref().map(|(m, u)| (*m, u.as_deref())) != Some(nav);
+    let nav = Nav {
+      mode: sources.mode,
+      opened_url: sources.opened.map(str::to_owned),
+      opened_palette: opened,
+    };
+    self.fade(ctx, nav, [opened, context, track], now)
+  }
+
+  /// Decides from the resolved palettes (`[opened, context, track]`) and retargets the faders.
+  fn fade(
+    &mut self,
+    ctx: &egui::Context,
+    nav: Nav,
+    [opened, context, track]: [Option<Palette>; 3],
+    now: Instant,
+  ) -> Theme {
+    let mode = nav.mode;
+    let (app, page) = decide(mode, opened, context, track);
+    let navigated = self.nav.as_ref() != Some(&nav);
     if navigated {
-      self.nav = Some((nav.0, nav.1.map(str::to_owned)));
+      self.nav = Some(nav);
     }
-    let length = if navigated {
+    let length = if app != Palette::NEUTRAL && !self.settled {
+      self.settled = true;
+      Duration::ZERO
+    } else if navigated {
       NAVIGATION_FADE
     } else {
       PLAYBACK_FADE
@@ -433,7 +466,7 @@ impl Themer {
     Theme {
       app: self.app.shown(now),
       page: self.page.shown(now),
-      track: (sources.mode != Colouring::Off).then_some(track).flatten(),
+      track: (mode != Colouring::Off).then_some(track).flatten(),
     }
   }
 }
@@ -662,5 +695,99 @@ mod tests {
     assert!(p.window_top.r() > p.window_top.g());
     assert_eq!(Palette::lerp(&p, &Palette::NEUTRAL, 0.0), p);
     assert_eq!(Palette::lerp(&p, &Palette::NEUTRAL, 1.0), Palette::NEUTRAL);
+  }
+
+  #[test]
+  fn the_neutral_palette_is_the_mocks_own_derived_from_a_light_grey() {
+    let derived = derive(&[Hsl {
+      h: 0.0,
+      s: 0.0,
+      l: 0.92,
+      grey: true,
+    }]);
+    assert_eq!(derived, Palette::NEUTRAL);
+    assert_legible(&Palette::NEUTRAL, "neutral");
+    let n = Palette::NEUTRAL;
+    // No orange anywhere: every colour is grey.
+    for c in [
+      n.window_top,
+      n.window_bottom,
+      n.accent,
+      n.highlight,
+      n.highlight_text,
+    ] {
+      assert!(c.r() == c.g() && c.g() == c.b(), "{c:?}");
+    }
+    assert_eq!(n.window_top, Color32::from_rgb(0x2b, 0x2b, 0x2b));
+    assert_eq!(n.window_bottom, Color32::from_rgb(0x1c, 0x1c, 0x1c));
+    assert_eq!(n.on_accent, Color32::BLACK);
+  }
+
+  fn nav(url: Option<&str>, palette: Option<Palette>) -> Nav {
+    Nav {
+      mode: Colouring::PlaylistFirst,
+      opened_url: url.map(str::to_owned),
+      opened_palette: palette,
+    }
+  }
+
+  /// One frame at `t0 + ms` with `[opened, context, track]` palettes.
+  fn frame_at(themer: &mut Themer, t0: Instant, ms: u64, nav: Nav, palettes: [Option<Palette>; 3]) {
+    let ctx = egui::Context::default();
+    themer.fade(&ctx, nav, palettes, t0 + Duration::from_millis(ms));
+  }
+
+  #[test]
+  fn the_first_cover_palette_snaps_in_instead_of_fading_from_the_neutral_one() {
+    let t0 = Instant::now();
+    let mut themer = Themer::new(t0);
+    let track = marker(90);
+    let ctx = egui::Context::default();
+    let theme = themer.fade(&ctx, nav(None, None), [None, None, Some(track)], t0);
+    assert_eq!(theme.app, track);
+    assert!(!themer.app.running(t0));
+  }
+
+  #[test]
+  fn a_late_arriving_page_palette_fades_with_the_navigation_length_but_a_new_track_does_not() {
+    let t0 = Instant::now();
+    let mut themer = Themer::new(t0);
+    let (track, other_track, page) = (marker(90), marker(140), marker(30));
+    frame_at(
+      &mut themer,
+      t0,
+      0,
+      nav(None, None),
+      [None, None, Some(track)],
+    );
+    // The page opens first and its palette follows 100 ms later: that is navigation.
+    frame_at(
+      &mut themer,
+      t0,
+      5000,
+      nav(Some("page"), None),
+      [None, None, Some(track)],
+    );
+    let opened = [Some(page), None, Some(track)];
+    frame_at(&mut themer, t0, 5100, nav(Some("page"), Some(page)), opened);
+    assert_eq!(themer.app.length, NAVIGATION_FADE);
+    // Leaving the page is navigation too.
+    frame_at(
+      &mut themer,
+      t0,
+      12_000,
+      nav(None, None),
+      [None, None, Some(track)],
+    );
+    assert_eq!(themer.app.length, NAVIGATION_FADE);
+    // A new track is playback.
+    frame_at(
+      &mut themer,
+      t0,
+      20_000,
+      nav(None, None),
+      [None, None, Some(other_track)],
+    );
+    assert_eq!(themer.app.length, PLAYBACK_FADE);
   }
 }

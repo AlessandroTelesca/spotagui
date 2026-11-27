@@ -10,7 +10,7 @@ mod slider;
 mod svg;
 
 pub use button::{IconButton, Tone};
-pub use cover::cover;
+pub use cover::{cover, paint as paint_cover};
 pub use icons::Icon;
 pub use row::{middle_click_command, track_row, Trailing, HEIGHT as ROW_HEIGHT};
 pub use slider::{Slide, Slider, TRACK_HEIGHT};
