@@ -370,8 +370,8 @@ pub fn remote(search: &SearchView, query: &str) -> Option<Vec<Item>> {
   Some(items)
 }
 
-/// The commands of the `>` mode: the mock's list, limited to what exists today. Lyrics, the
-/// visualizer, ambient and mini mode, the party and preferences have no target yet and are left out.
+/// The commands of the `>` mode: the mock's list, limited to what exists today. Mini mode and
+/// preferences have no target yet and are left out.
 pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
   (
     "Play / pause",
@@ -464,6 +464,30 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
     Icon::Expand,
     Cmd::Fullscreen,
   ),
+  (
+    "Go to Party",
+    "Host or join a listening party",
+    Icon::Users,
+    Cmd::Party,
+  ),
+  (
+    "Host a party",
+    "Start a listening party",
+    Icon::Users,
+    Cmd::HostParty,
+  ),
+  (
+    "Join a party",
+    "Enter the code from the host",
+    Icon::Users,
+    Cmd::JoinParty,
+  ),
+  (
+    "Leave the party",
+    "Leave or end the listening party",
+    Icon::Users,
+    Cmd::LeaveParty,
+  ),
   ("Go back", "The page before", Icon::Back, Cmd::GoBack),
   (
     "Go forward",
@@ -503,11 +527,18 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
   ),
 ];
 
-/// The commands whose name has every word of `filter`.
-pub fn commands(filter: &str) -> Vec<Item> {
+/// The commands whose name has every word of `filter`. Hosting or joining is offered outside a
+/// party and leaving only inside one.
+pub fn commands(view: &Snapshot, filter: &str) -> Vec<Item> {
   let words = words(filter);
+  let in_party = view.party.in_party();
   COMMANDS
     .iter()
+    .filter(|(.., cmd)| match cmd {
+      Cmd::HostParty | Cmd::JoinParty => !in_party,
+      Cmd::LeaveParty => in_party,
+      _ => true,
+    })
     .filter(|(title, ..)| matches(&[title], &words))
     .map(|(title, sub, icon, cmd)| Item {
       group: Group::None,
@@ -554,7 +585,7 @@ pub struct Built {
 pub struct BuiltKey {
   text: String,
   silent: bool,
-  data: [usize; 5],
+  data: [usize; 6],
 }
 
 impl BuiltKey {
@@ -568,6 +599,7 @@ impl BuiltKey {
         Arc::as_ptr(&view.collections) as usize,
         Arc::as_ptr(&view.cached) as usize,
         Arc::as_ptr(&view.search) as usize,
+        Arc::as_ptr(&view.party) as usize,
       ],
     }
   }
@@ -595,7 +627,7 @@ pub fn build(view: &Snapshot, text: &str) -> Built {
 pub fn build_with(view: &Snapshot, text: &str, silent: bool) -> Built {
   if let Some(filter) = text.trim_start().strip_prefix('>') {
     return Built {
-      items: commands(filter),
+      items: commands(view, filter),
       local: 0,
       mode: Mode::Commands,
     };
@@ -656,7 +688,12 @@ fn context_uri(page: &Page) -> Option<String> {
     Page::Album(target) => Some(format!("spotify:album:{}", target.id)),
     Page::Artist(target) => Some(format!("spotify:artist:{}", target.id)),
     Page::Podcast(target) => Some(format!("spotify:show:{}", target.id)),
-    Page::Home | Page::Library | Page::LikedSongs | Page::Lyrics | Page::Visualizer => None,
+    Page::Home
+    | Page::Library
+    | Page::LikedSongs
+    | Page::Lyrics
+    | Page::Visualizer
+    | Page::Party => None,
   }
 }
 
@@ -1573,7 +1610,8 @@ mod tests {
     let view = Snapshot::default();
     let all = build(&view, ">");
     assert_eq!(all.mode, Mode::Commands);
-    assert_eq!(all.items.len(), COMMANDS.len());
+    // Outside a party everything is there but leaving one.
+    assert_eq!(all.items.len(), COMMANDS.len() - 1);
     assert_eq!(
       titles(&build(&view, "> colour off").items),
       vec!["Colour: Off"]
@@ -1599,6 +1637,28 @@ mod tests {
         .iter()
         .any(|(_, _, _, cmd)| *cmd == Cmd::Colour(mode)));
     }
+  }
+
+  #[test]
+  fn the_party_commands_follow_whether_a_party_runs() {
+    use crate::egui_ui::model::{PartyPhase, PartyView};
+    let outside = Snapshot::default();
+    for filter in ["> host a party", "> join a party"] {
+      assert_eq!(build(&outside, filter).items.len(), 1, "{filter}");
+    }
+    assert!(build(&outside, "> leave the party").items.is_empty());
+    let inside = Snapshot {
+      party: Arc::new(PartyView {
+        phase: PartyPhase::Joined,
+        ..PartyView::default()
+      }),
+      ..Snapshot::default()
+    };
+    let leave = build(&inside, "> leave").items.remove(0);
+    assert_eq!(leave.title, "Leave the party");
+    assert_eq!(activate(&leave, How::Enter), vec![Go::Run(Cmd::LeaveParty)]);
+    assert!(build(&inside, "> host a party").items.is_empty());
+    assert!(build(&inside, "> join a party").items.is_empty());
   }
 
   #[test]

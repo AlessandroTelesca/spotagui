@@ -6,8 +6,9 @@
 use super::demo;
 use super::engine_choice;
 use super::model::{
-  ChoiceOption, Kind, LyricsState, LyricsView, NowPlaying, Pairing, Phase, PlaybackEngine,
-  Position, Question, RowButton, RowValue, SettingRow, SettingsView, Snapshot, Stale,
+  ChoiceOption, Kind, LyricsState, LyricsView, NowPlaying, Pairing, PartyPhase, PartyView, Phase,
+  PlaybackEngine, Position, Question, RowButton, RowValue, SettingRow, SettingsView, Snapshot,
+  Stale,
 };
 use super::publish::soloist_texts;
 use super::viz::Synthetic;
@@ -28,12 +29,63 @@ const LYRICS_ENV: &str = "SPOTAGUI_OFFLINE_LYRICS";
 /// like the mock's fake audio), `silence` or `loud`.
 const VIZ_ENV: &str = "SPOTAGUI_OFFLINE_VIZ";
 
+/// The listening party offline: `none` (the default), `nosession` (no Spotify session),
+/// `connecting`, `hosting` (three guests, one with a long name), `guest`, `guest-shared` or
+/// `error`. The page's buttons then change this state in memory.
+const PARTY_ENV: &str = "SPOTAGUI_OFFLINE_PARTY";
+
 /// The synthetic level source of `--offline` ([`VIZ_ENV`]).
 pub fn viz_source() -> Synthetic {
   std::env::var(VIZ_ENV)
     .ok()
     .and_then(|value| Synthetic::parse(&value))
     .unwrap_or(Synthetic::Beat)
+}
+
+const DEMO_CODE: &str = "K7M2XQ";
+
+/// The party a [`PARTY_ENV`] scenario shows.
+fn demo_party(scenario: &str) -> PartyView {
+  let guest = |shared: bool| PartyView {
+    phase: PartyPhase::Joined,
+    code: DEMO_CODE.to_owned(),
+    host_name: "Nia Okafor".to_owned(),
+    guests: vec!["Tomás Reyes".to_owned(), "Wren Halloran".to_owned()],
+    shared_control: shared,
+    available: true,
+    error: None,
+  };
+  let none = PartyView {
+    available: true,
+    ..PartyView::default()
+  };
+  match scenario {
+    "nosession" => PartyView {
+      available: false,
+      ..none
+    },
+    "connecting" => PartyView {
+      phase: PartyPhase::Connecting,
+      ..none
+    },
+    "hosting" => PartyView {
+      phase: PartyPhase::Hosting,
+      code: DEMO_CODE.to_owned(),
+      guests: vec![
+        "Nia Okafor".to_owned(),
+        "Tomás Reyes".to_owned(),
+        "Bartholomew Maximilian Featherstonehaugh-Worthington the Third".to_owned(),
+      ],
+      ..none
+    },
+    "guest" => guest(false),
+    "guest-shared" => guest(true),
+    "error" => PartyView {
+      error: Some("Failed to join party: the relay does not know that code".to_owned()),
+      ..none
+    },
+    _ => none,
+  }
 }
 
 /// Seeds the lyrics page's state from the flags of [`LYRICS_ENV`].
@@ -244,6 +296,8 @@ pub fn seed(snapshot: &mut Snapshot) {
   let value = std::env::var(LYRICS_ENV).unwrap_or_default();
   let flags: Vec<&str> = value.split(',').map(str::trim).collect();
   seed_lyrics(snapshot, &flags, Instant::now());
+  let party = std::env::var(PARTY_ENV).unwrap_or_default();
+  snapshot.party = Arc::new(demo_party(party.trim()));
 }
 
 fn seed_with(snapshot: &mut Snapshot, flags: &[String]) {
@@ -420,6 +474,34 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
       {
         button.busy = true;
       }
+    }
+    Action::StartParty | Action::JoinParty { .. } if !snapshot.party.available => {}
+    Action::StartParty => {
+      snapshot.party = Arc::new(PartyView {
+        phase: PartyPhase::Hosting,
+        code: DEMO_CODE.to_owned(),
+        available: true,
+        ..PartyView::default()
+      });
+    }
+    Action::JoinParty { code, .. } => {
+      snapshot.party = Arc::new(PartyView {
+        phase: PartyPhase::Joined,
+        code: code.clone(),
+        host_name: "Nia Okafor".to_owned(),
+        available: true,
+        ..PartyView::default()
+      });
+    }
+    Action::LeaveParty => {
+      snapshot.party = Arc::new(PartyView {
+        available: true,
+        ..PartyView::default()
+      });
+    }
+    Action::TogglePartyControlMode if snapshot.party.is_host() => {
+      let party = Arc::make_mut(&mut snapshot.party);
+      party.shared_control = !party.shared_control;
     }
     Action::AnswerSoloistOffer { .. } => Arc::make_mut(&mut snapshot.status).soloist_offer = false,
     Action::DismissSoloistPairing => Arc::make_mut(&mut snapshot.status).soloist_pairing = None,
@@ -601,6 +683,64 @@ mod tests {
     assert_eq!(*snapshot.phase, Phase::Running);
     assert!(!snapshot.stale.any());
     assert_eq!(snapshot.devices.len(), 4);
+  }
+}
+
+#[cfg(test)]
+mod party_tests {
+  use super::*;
+
+  fn after(snapshot: &mut Snapshot, action: Action) -> PartyView {
+    echo(snapshot, &action, Instant::now());
+    (*snapshot.party).clone()
+  }
+
+  #[test]
+  fn the_party_scenarios_show_each_state() {
+    assert_eq!(demo_party("").phase, PartyPhase::Disconnected);
+    assert!(demo_party("").available);
+    assert!(!demo_party("nosession").available);
+    assert_eq!(demo_party("connecting").phase, PartyPhase::Connecting);
+    let hosting = demo_party("hosting");
+    assert_eq!(hosting.phase, PartyPhase::Hosting);
+    assert_eq!(hosting.guests.len(), 3);
+    assert!(!demo_party("guest").shared_control);
+    assert!(demo_party("guest-shared").shared_control);
+    assert!(demo_party("error").error.is_some());
+  }
+
+  #[test]
+  fn the_echo_hosts_joins_toggles_and_leaves_in_memory() {
+    let mut snapshot = Snapshot {
+      party: Arc::new(demo_party("")),
+      ..Snapshot::default()
+    };
+    let hosting = after(&mut snapshot, Action::StartParty);
+    assert_eq!(hosting.phase, PartyPhase::Hosting);
+    assert!(after(&mut snapshot, Action::TogglePartyControlMode).shared_control);
+    let left = after(&mut snapshot, Action::LeaveParty);
+    assert_eq!(left.phase, PartyPhase::Disconnected);
+    let joined = after(
+      &mut snapshot,
+      Action::JoinParty {
+        code: "ABC123".into(),
+        name: "Mo".into(),
+      },
+    );
+    assert_eq!(joined.phase, PartyPhase::Joined);
+    assert_eq!(joined.code, "ABC123");
+    // A guest cannot switch the mode.
+    assert!(!after(&mut snapshot, Action::TogglePartyControlMode).shared_control);
+  }
+
+  #[test]
+  fn without_a_session_the_echo_does_not_start_a_party() {
+    let mut snapshot = Snapshot {
+      party: Arc::new(demo_party("nosession")),
+      ..Snapshot::default()
+    };
+    let party = after(&mut snapshot, Action::StartParty);
+    assert_eq!(party.phase, PartyPhase::Disconnected);
   }
 }
 

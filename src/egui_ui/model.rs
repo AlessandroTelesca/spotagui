@@ -490,6 +490,50 @@ pub struct StatusView {
   pub soloist_pairing: Option<String>,
 }
 
+/// Where the listening party stands (the engine's `PartyStatus`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartyPhase {
+  #[default]
+  Disconnected,
+  Connecting,
+  Hosting,
+  Joined,
+}
+
+/// The listening party: the engine's status and session, and what the page needs to say.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartyView {
+  pub phase: PartyPhase,
+  /// Empty until the relay answers.
+  pub code: String,
+  /// A guest's host; empty until the relay says.
+  pub host_name: String,
+  /// The guests the host sees (or the ones a guest saw join after it), not counting you.
+  pub guests: Vec<String>,
+  /// Everyone may control playback; the host sets it.
+  pub shared_control: bool,
+  /// A party needs a Spotify session to start or join.
+  pub available: bool,
+  /// The engine's failure to start or join, while it is live.
+  pub error: Option<String>,
+}
+
+impl PartyView {
+  pub fn in_party(&self) -> bool {
+    matches!(self.phase, PartyPhase::Hosting | PartyPhase::Joined)
+  }
+
+  pub fn is_host(&self) -> bool {
+    self.phase == PartyPhase::Hosting
+  }
+
+  /// The people in the room, you included: a host and its guests, or a guest, its host and the
+  /// guests it saw join.
+  pub fn members(&self) -> usize {
+    self.guests.len() + if self.is_host() { 1 } else { 2 }
+  }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionView {
   pub spotify_connected: bool,
@@ -717,6 +761,7 @@ pub struct Snapshot {
   pub search: Arc<SearchView>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub lyrics: Arc<LyricsView>,
+  pub party: Arc<PartyView>,
   pub status: Arc<StatusView>,
   pub settings: Arc<SettingsView>,
   pub connection: Arc<ConnectionView>,
@@ -740,6 +785,7 @@ impl Default for Snapshot {
       search: Arc::default(),
       devices: Arc::default(),
       lyrics: Arc::default(),
+      party: Arc::default(),
       status: Arc::default(),
       settings: Arc::default(),
       connection: Arc::default(),

@@ -72,6 +72,9 @@ settings! {
   lyrics_offset_ms: i64 = 0,
   /// The visualizer page's style.
   viz_style: VizStyle = VizStyle::Bars,
+  /// The name a guest joins a listening party with, remembered from the last join. The engine
+  /// has no display name of its own (its terminal and web frontends ask for one each time).
+  party_name: String = String::new(),
 }
 
 /// Reads `<dir>/settings.yml`. A missing file gives the defaults; a broken one is renamed to
@@ -261,6 +264,25 @@ mod tests {
     handle.wait_saved();
     assert_eq!(load(dir.path()).viz_style, VizStyle::Glow);
     assert_eq!(VizStyle::Glow.other(), VizStyle::Bars);
+  }
+
+  #[test]
+  fn the_party_name_defaults_to_empty_survives_a_round_trip_and_an_old_file_without_it_loads() {
+    assert_eq!(Settings::default().party_name, "");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join(FILE),
+      "cover_cache_mb: 10\nviz_style: glow\n",
+    )
+    .unwrap();
+    let old = load(dir.path());
+    assert_eq!((old.party_name.as_str(), old.cover_cache_mb), ("", 10));
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), old);
+    handle.update(|s| s.party_name = "Mo".to_owned());
+    handle.wait_saved();
+    let reloaded = load(dir.path());
+    assert_eq!(reloaded.party_name, "Mo");
+    assert_eq!(reloaded.viz_style, VizStyle::Glow);
   }
 
   #[test]

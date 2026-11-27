@@ -9,9 +9,9 @@ use super::collections;
 use super::link::Shared;
 use super::model::{
   quality_label, ChoiceOption, CollectionView, Collections, ConnectionView, HistoryView, HomeView,
-  Kind, LibraryView, LyricLine, LyricsState, LyricsView, NowPlaying, Pairing, PlaybackEngine,
-  PlaybackView, Position, QueueView, Repeat, RowButton, RowValue, SavedPlayback, SearchView,
-  SettingRow, SettingsView, Snapshot, SoloistTexts, StatusView,
+  Kind, LibraryView, LyricLine, LyricsState, LyricsView, NowPlaying, Pairing, PartyPhase,
+  PartyView, PlaybackEngine, PlaybackView, Position, QueueView, Repeat, RowButton, RowValue,
+  SavedPlayback, SearchView, SettingRow, SettingsView, Snapshot, SoloistTexts, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
@@ -32,6 +32,7 @@ pub struct Seen {
   status: u64,
   settings: u64,
   connection: u64,
+  party: u64,
   /// The library lists and the liked songs' count.
   library: u64,
   discover: u64,
@@ -64,6 +65,7 @@ impl Seen {
       connection: get(DisplayDomain::Library)
         .wrapping_add(get(DisplayDomain::Settings))
         .wrapping_add(get(DisplayDomain::Source)),
+      party: get(DisplayDomain::Party),
       library: get(DisplayDomain::Library).wrapping_add(get(DisplayDomain::LikedSongs)),
       discover: get(DisplayDomain::Discover),
       table: get(DisplayDomain::TrackTable),
@@ -89,6 +91,7 @@ pub struct Changes {
   pub status: bool,
   pub settings: bool,
   pub connection: bool,
+  pub party: bool,
   pub library: bool,
   pub discover: bool,
   pub table: bool,
@@ -114,6 +117,7 @@ impl Changes {
         status: true,
         settings: true,
         connection: true,
+        party: true,
         library: true,
         discover: true,
         table: true,
@@ -135,6 +139,7 @@ impl Changes {
       status: before.status != after.status,
       settings: before.settings != after.settings,
       connection: before.connection != after.connection,
+      party: before.party != after.party,
       library: before.library != after.library,
       discover: before.discover != after.discover,
       table: before.table != after.table,
@@ -282,6 +287,12 @@ impl Publisher {
       self.settings = Some(Arc::clone(view));
     }
     let connection = changes.connection.then(|| Arc::new(connection_view(app)));
+    // The failure text lives in the status and the Spotify session in the connection; a rebuild
+    // that came out the same publishes nothing.
+    let party = (changes.party || changes.status || changes.connection)
+      .then(|| party_view(app))
+      .filter(|view| *view != *self.shared.snapshot().party)
+      .map(Arc::new);
     self.shared.update(move |snapshot: &mut Snapshot| {
       if let Some(view) = playback {
         snapshot.playback = view;
@@ -329,6 +340,9 @@ impl Publisher {
       }
       if let Some(view) = connection {
         snapshot.connection = view;
+      }
+      if let Some(view) = party {
+        snapshot.party = view;
       }
     });
   }
@@ -729,6 +743,43 @@ fn status_view(app: &App) -> StatusView {
   }
 }
 
+/// The party as the engine holds it. A failure to start or join has no field of its own: the
+/// engine writes it to the live API error ("Failed to join party: …"), so the error is that text
+/// while no party runs and it begins with the words of one of the party failures.
+fn party_view(app: &App) -> PartyView {
+  use crate::infra::network::sync::{ControlMode, PartyStatus};
+  let phase = match app.party_status() {
+    PartyStatus::Disconnected => PartyPhase::Disconnected,
+    PartyStatus::Connecting => PartyPhase::Connecting,
+    PartyStatus::Hosting => PartyPhase::Hosting,
+    PartyStatus::Joined => PartyPhase::Joined,
+  };
+  let infra = &app.strings().status.infra;
+  let failures = [
+    infra.party_start_failed(""),
+    infra.party_join_failed(""),
+    infra.party_error(""),
+  ];
+  let error = app.api_error();
+  let failed = phase == PartyPhase::Disconnected
+    && failures
+      .iter()
+      .any(|prefix| error.starts_with(prefix.trim_end()));
+  let mut view = PartyView {
+    phase,
+    available: app.spotify_connected,
+    error: failed.then(|| error.to_owned()),
+    ..PartyView::default()
+  };
+  if let Some(session) = app.party_session() {
+    view.code = session.code.clone();
+    view.host_name = session.host_name.clone();
+    view.guests = session.guests.clone();
+    view.shared_control = session.control_mode == ControlMode::SharedControl;
+  }
+  view
+}
+
 fn connection_view(app: &App) -> ConnectionView {
   ConnectionView {
     spotify_connected: app.spotify_connected,
@@ -771,6 +822,7 @@ mod tests {
       status: 1,
       settings: 1,
       connection: 1,
+      party: 1,
       library: 1,
       discover: 1,
       table: 1,
@@ -796,6 +848,62 @@ mod tests {
     );
     assert_eq!(engine_of(false, true, Some("Phone"), "spotagui"), None);
     assert_eq!(engine_of(false, false, Some("spotagui"), "spotagui"), None);
+  }
+
+  #[test]
+  fn the_party_view_follows_each_state_of_the_engines_party() {
+    use crate::infra::network::sync::{ControlMode, PartyRole, PartySession, PartyStatus};
+    let session = |role, mode| PartySession {
+      role,
+      code: "ABC123".into(),
+      guests: vec!["Sam".into(), "Kim".into()],
+      control_mode: mode,
+      host_name: "Nia".into(),
+      host_state_at: None,
+    };
+    let mut app = App::default();
+    let none = party_view(&app);
+    assert_eq!(none.phase, PartyPhase::Disconnected);
+    assert!(!none.available && none.error.is_none() && !none.in_party());
+    app.spotify_connected = true;
+    assert!(party_view(&app).available);
+    app.set_party_status(PartyStatus::Connecting);
+    assert_eq!(party_view(&app).phase, PartyPhase::Connecting);
+    app.set_party_status(PartyStatus::Hosting);
+    app.set_party_session(Some(session(PartyRole::Host, ControlMode::HostOnly)));
+    let hosting = party_view(&app);
+    assert_eq!(hosting.phase, PartyPhase::Hosting);
+    assert_eq!((hosting.code.as_str(), hosting.guests.len()), ("ABC123", 2));
+    assert!(!hosting.shared_control && hosting.is_host());
+    assert_eq!(hosting.members(), 3);
+    app.set_party_status(PartyStatus::Joined);
+    app.set_party_session(Some(session(PartyRole::Guest, ControlMode::SharedControl)));
+    let joined = party_view(&app);
+    assert_eq!(joined.phase, PartyPhase::Joined);
+    assert_eq!(joined.host_name, "Nia");
+    assert!(joined.shared_control && !joined.is_host());
+    assert_eq!(joined.members(), 4);
+  }
+
+  #[test]
+  fn a_party_failure_is_the_error_only_while_no_party_runs_and_other_errors_are_not() {
+    use crate::infra::network::sync::PartyStatus;
+    let mut app = App::default();
+    app.handle_error_with_message(
+      anyhow::anyhow!("x"),
+      app.strings().status.infra.party_join_failed("no such code"),
+    );
+    let failed = party_view(&app);
+    assert_eq!(
+      failed.error.as_deref(),
+      Some("Failed to join party: no such code")
+    );
+    app.set_party_status(PartyStatus::Connecting);
+    assert!(party_view(&app).error.is_none());
+    app.set_party_status(PartyStatus::Disconnected);
+    app.clear_api_error();
+    app.handle_error_with_message(anyhow::anyhow!("x"), "Spotify said no".into());
+    assert!(party_view(&app).error.is_none());
   }
 
   #[test]

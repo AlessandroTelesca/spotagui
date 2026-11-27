@@ -32,6 +32,8 @@ pub enum Command {
   VizStyle(super::settings::VizStyle),
   /// The other visualizer style (the `V` key and the command).
   ToggleVizStyle,
+  /// The name the guest joined a party with, remembered as spotagui's own setting.
+  PartyName(String),
 }
 
 /// The pages whose data the engine refreshes when the window opens them.

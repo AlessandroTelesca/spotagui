@@ -5,9 +5,9 @@ use super::card::{self, Grid, Tile};
 use super::{heading, quiet, scroll, Pick};
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::model::{Card, Phase, Snapshot};
-use crate::egui_ui::style::{self, Palette};
+use crate::egui_ui::style::Palette;
 use chrono::Timelike;
-use eframe::egui::{vec2, Align2, Sense, Ui};
+use eframe::egui::{vec2, Ui};
 
 /// The wide cards' columns: two when the area is wide enough, as the mock does above 1000 px.
 const WIDE_TWO_COLUMNS: f32 = 600.0;
@@ -33,16 +33,7 @@ pub fn show(
 ) {
   let home = &view.home;
   scroll(ui, "home", |ui| {
-    // `.greet`: margin 8 and 2, line height 1.
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.4), Sense::hover());
-    ui.painter().text(
-      rect.left_top() - vec2(0.0, 12.0),
-      Align2::LEFT_TOP,
-      greeting(chrono::Local::now().hour()),
-      style::serif(36.4),
-      palette.text,
-    );
-    ui.add_space(2.0);
+    super::greet(ui, palette, greeting(chrono::Local::now().hour()));
     quiet(ui, palette, "Pick up where you left off.");
     ui.add_space(4.0);
     if home.is_empty() {

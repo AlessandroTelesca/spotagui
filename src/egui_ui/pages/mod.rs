@@ -9,6 +9,7 @@ mod home;
 mod library;
 mod lyrics;
 mod omni;
+mod party;
 pub mod strip;
 mod table;
 mod visualizer;
@@ -26,7 +27,9 @@ use super::model::{Card, CardKind, Phase, Snapshot};
 use super::nav::{History, Page, Target};
 use super::style::{self, Palette};
 use crate::core::action::Action;
-use eframe::egui::{self, Id, Margin, PointerButton, RichText, ScrollArea, Ui};
+use eframe::egui::{
+  self, vec2, Align2, Id, Margin, PointerButton, RichText, ScrollArea, Sense, Ui,
+};
 use std::time::{Duration, Instant};
 
 /// Home and Library ask the engine to refresh at most this often when the user opens them.
@@ -44,6 +47,7 @@ pub struct State {
   pub library: library::State,
   lyrics: lyrics::State,
   viz: visualizer::State,
+  party: party::State,
   collection: collection::State,
   /// When Home and Library were last asked of the engine.
   refreshed: [Option<Instant>; 2],
@@ -118,6 +122,21 @@ impl State {
   /// Something on the page takes Escape for itself: a popup of a collection or the search box.
   pub fn escape_taken(&self) -> bool {
     self.collection.has_popup() || self.strip.omni.is_open()
+  }
+
+  /// The name a guest joins with, as the settings remembered it.
+  pub fn seed_party_name(&mut self, name: &str) {
+    self.party.seed_name(name);
+  }
+
+  #[cfg(test)]
+  pub fn party_name(&self) -> &str {
+    self.party.name()
+  }
+
+  /// The party page's code field takes the focus the next time it is drawn.
+  pub fn focus_party_code(&mut self) {
+    self.party.focus_code();
   }
 
   /// Opens `page` after the current one (a no-op for the open page) and asks the engine for it.
@@ -195,8 +214,8 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
   match page {
     Page::Home => view.stale.home,
     Page::Library => view.stale.library,
-    // The lyrics and visualizer pages have no saved copy to refresh.
-    Page::Lyrics | Page::Visualizer => false,
+    // These pages have no saved copy to refresh and nothing the engine fetches for them.
+    Page::Lyrics | Page::Visualizer | Page::Party => false,
     // A collection page is up to date once the engine's own content is on it.
     _ => !matches!(collection::content_of(page, view), Content::Live(_)),
   }
@@ -329,6 +348,7 @@ pub fn show(
       at,
       &mut out.commands,
     ),
+    Page::Party => party::show(ui, view, &mut state.party, palette, at, &mut out.commands),
     other => collection::show(
       ui,
       other,
@@ -386,6 +406,19 @@ fn heading(ui: &mut Ui, palette: &Palette, text: &str, first: bool) {
       .color(palette.text),
   );
   ui.add_space(14.0);
+}
+
+/// `.greet`: the page's serif title, margin 8 and 2, line height 1.
+fn greet(ui: &mut Ui, palette: &Palette, text: &str) {
+  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.4), Sense::hover());
+  ui.painter().text(
+    rect.left_top() - vec2(0.0, 12.0),
+    Align2::LEFT_TOP,
+    text,
+    style::serif(36.4),
+    palette.text,
+  );
+  ui.add_space(2.0);
 }
 
 /// A quiet line.
@@ -518,5 +551,6 @@ mod tests {
     assert!(is_busy(&Page::Library, &view));
     assert!(!is_busy(&Page::Lyrics, &view));
     assert!(!is_busy(&Page::Visualizer, &view));
+    assert!(!is_busy(&Page::Party, &view));
   }
 }

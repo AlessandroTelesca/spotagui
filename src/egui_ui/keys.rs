@@ -2,7 +2,7 @@
 //! ([`poll`]) and the cheat sheet both read it, so a key that works is a key that is listed.
 //! The mock's keys that have a target today are here, with its case rules: the letters `n` `p`
 //! `q` `h` `d` `b` take either case, `f` is Like (and, on the lyrics page, "resume following")
-//! while `F` always likes. Mini mode and the party have no target yet.
+//! while `F` always likes. Mini mode has no target yet.
 //!
 //! No key fires while a text field has the keyboard (the omnibox, a filter, the playlist name,
 //! the Soloist key); the field handles its own keys, Escape included. `Ctrl+K` is the one
@@ -34,6 +34,14 @@ pub enum Cmd {
   VizStyle,
   /// Start or end the fullscreen ambient view.
   Fullscreen,
+  /// Open the party page.
+  Party,
+  /// Open the party page and host a party.
+  HostParty,
+  /// Open the party page with the code field focused.
+  JoinParty,
+  /// Leave (or end) the party.
+  LeaveParty,
   Shuffle,
   Repeat,
   ClearQueue,
@@ -72,6 +80,7 @@ impl Cmd {
       Cmd::Shuffle => Action::ToggleShuffle,
       Cmd::Repeat => Action::CycleRepeat,
       Cmd::ClearQueue => Action::ClearQueue,
+      Cmd::LeaveParty => Action::LeaveParty,
       _ => return None,
     })
   }
@@ -249,6 +258,11 @@ pub const ENTRIES: &[Entry] = &[
     what: "Fullscreen view",
     chips: &["A"],
     binds: &[bind(Key::A, Cmd::Fullscreen)],
+  },
+  Entry {
+    what: "Party",
+    chips: &["Ctrl", "P"],
+    binds: &[ctrl(Key::P, Cmd::Party, false)],
   },
   Entry {
     what: "Help",
@@ -555,6 +569,20 @@ mod tests {
   }
 
   #[test]
+  fn ctrl_p_opens_the_party_and_a_plain_p_still_goes_to_the_previous_track() {
+    let ctx = Context::default();
+    assert_eq!(
+      frame(&ctx, vec![press(Key::P, Modifiers::COMMAND)], |_| {}),
+      vec![Cmd::Party]
+    );
+    assert_eq!(
+      frame(&ctx, vec![press(Key::P, Modifiers::NONE)], |_| {}),
+      vec![Cmd::Previous]
+    );
+    assert_eq!(Cmd::LeaveParty.action(), Some(Action::LeaveParty));
+  }
+
+  #[test]
   fn the_letter_keys_take_either_case_as_the_mocks_handler_does() {
     let ctx = Context::default();
     let both = [
@@ -573,7 +601,16 @@ mod tests {
           "{key:?} {modifiers:?}"
         );
       }
-      assert!(frame(&ctx, vec![press(key, Modifiers::COMMAND)], |_| {}).is_empty());
+      // With Ctrl held a letter is another key: Ctrl+P is the party, the rest are nothing.
+      let with_ctrl = frame(&ctx, vec![press(key, Modifiers::COMMAND)], |_| {});
+      assert_eq!(
+        with_ctrl,
+        if key == Key::P {
+          vec![Cmd::Party]
+        } else {
+          vec![]
+        }
+      );
     }
   }
 

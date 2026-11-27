@@ -39,9 +39,11 @@ pub enum Page {
   Lyrics,
   /// The audio visualizer, in the style the settings hold.
   Visualizer,
+  /// The listening party: host one or join one.
+  Party,
 }
 
-/// The tabs along the top. The visualizer and the party do not exist yet.
+/// The tabs along the top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
   Home,
@@ -77,7 +79,7 @@ impl Tab {
       Tab::Library => Some(Page::Library),
       Tab::Lyrics => Some(Page::Lyrics),
       Tab::Visualizer => Some(Page::Visualizer),
-      Tab::Party => None,
+      Tab::Party => Some(Page::Party),
     }
   }
 }
@@ -86,7 +88,12 @@ impl Page {
   pub fn target(&self) -> Option<&Target> {
     match self {
       Page::Playlist(t) | Page::Album(t) | Page::Artist(t) | Page::Podcast(t) => Some(t),
-      Page::Home | Page::Library | Page::LikedSongs | Page::Lyrics | Page::Visualizer => None,
+      Page::Home
+      | Page::Library
+      | Page::LikedSongs
+      | Page::Lyrics
+      | Page::Visualizer
+      | Page::Party => None,
     }
   }
 
@@ -107,6 +114,7 @@ impl Page {
       Page::Podcast(_) => "Podcast",
       Page::Lyrics => "Lyrics",
       Page::Visualizer => "Visualizer",
+      Page::Party => "Party",
     }
   }
 
@@ -130,7 +138,7 @@ impl Page {
       },
       Page::Podcast(t) => OpenTarget::Show(t.id.clone()),
       Page::LikedSongs => return Some(Action::OpenLibrary(LibraryTarget::LikedSongs)),
-      Page::Home | Page::Library | Page::Lyrics | Page::Visualizer => return None,
+      Page::Home | Page::Library | Page::Lyrics | Page::Visualizer | Page::Party => return None,
     }))
   }
 }
@@ -212,6 +220,7 @@ impl History {
         Page::Library => Some(Tab::Library),
         Page::Lyrics => Some(Tab::Lyrics),
         Page::Visualizer => Some(Tab::Visualizer),
+        Page::Party => Some(Tab::Party),
         _ => None,
       })
       .unwrap_or(Tab::Home)
@@ -341,7 +350,7 @@ mod tests {
     assert_eq!(Tab::Library.page(), Some(Page::Library));
     assert_eq!(Tab::Lyrics.page(), Some(Page::Lyrics));
     assert_eq!(Tab::Visualizer.page(), Some(Page::Visualizer));
-    assert_eq!(Tab::Party.page(), None);
+    assert_eq!(Tab::Party.page(), Some(Page::Party));
     let mut history = History::default();
     history.push(Page::Lyrics);
     assert_eq!(history.tab(), Tab::Lyrics);

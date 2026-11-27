@@ -33,6 +33,14 @@ pub enum Tab {
 #[derive(Default)]
 pub struct State {
   pub tab: Tab,
+  /// Window commands the party badge asked for, for the shell to run.
+  asked: Vec<crate::egui_ui::keys::Cmd>,
+}
+
+impl State {
+  pub fn take_asked(&mut self) -> Vec<crate::egui_ui::keys::Cmd> {
+    std::mem::take(&mut self.asked)
+  }
 }
 
 /// The cover's side: as wide as the column allows, at least 160, and short enough that the list
@@ -59,7 +67,10 @@ pub fn show(
     if view.stale.playback {
       ui.multiply_opacity(STALE_OPACITY);
     }
-    head::cover(ui, view, covers, palette, edge);
+    let cover = head::cover(ui, view, covers, palette, edge);
+    if view.party.in_party() && head::party_badge(ui, palette, cover, view.party.members()) {
+      state.asked.push(crate::egui_ui::keys::Cmd::Party);
+    }
     ui.add_space(TITLE_GAP);
     head::title(ui, view, palette);
   });

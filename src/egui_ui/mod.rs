@@ -241,11 +241,16 @@ impl Window {
     began: Instant,
     pages: Arc<cache::Pages>,
   ) -> Self {
+    let mut shell = shell::State::default();
+    shell
+      .content
+      .pages
+      .seed_party_name(&settings.get().party_name);
     Window {
       link,
       covers,
       settings,
-      shell: shell::State::default(),
+      shell,
       themer: theme::Themer::new(Instant::now()),
       offline: false,
       pages,
@@ -309,6 +314,9 @@ impl Window {
             .settings
             .update(|settings| settings.lyrics_offset_ms = ms);
           ctx.request_repaint();
+        }
+        Command::PartyName(name) => {
+          self.settings.update(|settings| settings.party_name = name);
         }
         Command::Answer { yes, .. } if self.offline => {
           // No engine and no settings file: only the screen changes.
@@ -446,6 +454,42 @@ mod window_tests {
       settings::load(dir.path()).colouring,
       settings::Colouring::Off
     );
+  }
+
+  #[test]
+  fn the_guest_name_is_saved_by_a_command_and_a_new_window_starts_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+    let ctx = egui::Context::default();
+    let pages = Arc::new(cache::Pages::open(
+      dir.path().join("pages"),
+      1 << 20,
+      Duration::from_millis(1),
+    ));
+    let make = |settings: &Arc<settings::SettingsHandle>| {
+      let (ui_link, _engine) = pair(
+        ctx.clone(),
+        crate::core::i18n::Language::En,
+        Arc::clone(&pages),
+        Arc::clone(settings),
+      );
+      Window::new(
+        ui_link,
+        Covers::off(),
+        Arc::clone(settings),
+        false,
+        Instant::now(),
+        Arc::clone(&pages),
+      )
+    };
+    let window = make(&settings);
+    assert_eq!(window.shell.content.pages.party_name(), "");
+    window.dispatch(&ctx, vec![Command::PartyName("Mo".into())]);
+    settings.wait_saved();
+    let reloaded =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::load(dir.path()));
+    assert_eq!(make(&reloaded).shell.content.pages.party_name(), "Mo");
   }
 }
 

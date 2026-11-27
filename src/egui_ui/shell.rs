@@ -80,9 +80,14 @@ impl State {
         | Cmd::ShowHistory
         | Cmd::Devices => return,
         // A page of the window: the view ends and the page opens.
-        Cmd::Lyrics | Cmd::Visualizer | Cmd::Home | Cmd::Library | Cmd::LikedSongs => {
-          self.fullscreen.leave(ctx)
-        }
+        Cmd::Lyrics
+        | Cmd::Visualizer
+        | Cmd::Home
+        | Cmd::Library
+        | Cmd::LikedSongs
+        | Cmd::Party
+        | Cmd::HostParty
+        | Cmd::JoinParty => self.fullscreen.leave(ctx),
         _ => {}
       }
     }
@@ -108,6 +113,17 @@ impl State {
       Cmd::Lyrics => go(self, Page::Lyrics, out),
       Cmd::Visualizer => go(self, Page::Visualizer, out),
       Cmd::VizStyle => out.push(Command::ToggleVizStyle),
+      Cmd::Party => go(self, Page::Party, out),
+      Cmd::HostParty => {
+        go(self, Page::Party, out);
+        if *view.phase == Phase::Running && !view.party.in_party() {
+          out.push(Command::act(Action::StartParty));
+        }
+      }
+      Cmd::JoinParty => {
+        go(self, Page::Party, out);
+        self.content.pages.focus_party_code();
+      }
       Cmd::Fullscreen if pages => self.fullscreen.enter(ctx),
       // The mock: on the lyrics page `f` resumes following, anywhere else it likes the track.
       Cmd::LikeOrFollow => {
@@ -252,6 +268,7 @@ pub fn show(
     .take_asked()
     .into_iter()
     .chain(state.bar.take_asked())
+    .chain(state.now.take_asked())
   {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
   }
