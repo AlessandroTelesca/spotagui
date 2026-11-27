@@ -1,0 +1,40 @@
+# Cover cache — fetching, storing and decoding cover art
+
+Everything that turns a cover URL into pixels or a palette (`src/egui_ui/cache/covers.rs`, `disk.rs`, `textures.rs`, wired in `cache/mod.rs:Services::open`). The window calls `Covers::get / palette / backdrop` every frame a cover is visible; each returns `None` while the work runs and the window is repainted when it finishes. A cover from the last session needs no engine.
+
+## How it works
+
+- **Three layers.** `Fetcher` (bytes: disk or one HTTPS GET) -> `DiskLru` (the files) -> `Covers` (worker pool, decoded textures, palettes). `Covers::off()` loads nothing (the first-frame probe, no cache folder).
+- **Folder and file names.** The folder is `covers` under the cache folder resolved in `dirs.rs` (see [settings-and-remembered-state.md](settings-and-remembered-state.md)). A cover is stored as the bytes that came back under `{fnv1a(url):016x}.img` (`covers.rs:file_name`). *Why* FNV-1a (`cache/mod.rs:fnv1a`): `std::hash` is not stable across Rust versions and `sha2` is not in the `spotagui` feature set; a collision only shows the wrong cover.
+- **Worker pool.** `Covers::start` spawns `WORKERS` = 4 threads named `spotagui-cover-N`; jobs go over a channel. `get(url, Size)` returns the texture or queues one job per key; `palette(url)` and `backdrop(url)` are separate jobs with their own keys (`palette_key`, `backdrop_key`), so one URL's texture, palette and backdrop never collide.
+- **Sizes** (`Size::edge`, pixels): `Thumb` 112 (bar and rows), `Card` 320 (cards), `Large` 512 (left column). `decode` shrinks to the bucket's edge and never enlarges. *Why:* the edge is the largest display size of the bucket at 2x, so one cover is never held at ten sizes.
+- **Backdrop** (lyrics page): the cover at 64 x 64, saturation 0.4, brightness 0.6, blur 1.6, smoothed up to 192; made once per URL on a worker (`textures::blurred`).
+- **Texture cap.** `TextureStore` keeps decoded textures under `texture_cache_mb` (default 96 MB, in memory) with least-recently-used eviction that never drops what the current frame asked for, so a frame may exceed the cap by what it shows.
+- **De-duplication.** `Fetcher::bytes` takes the disk first; otherwise one thread inserts the URL into `inflight` and downloads while others wait on a condvar and then re-read the disk, so any number of askers make one request. `Covers` also keeps its own `inflight` set per key.
+- **Back-off.** A URL whose fetch failed is not requested again for `RETRY_AFTER` = 60 s (both in `Fetcher` and in `Covers`). `Fetcher::reject(url)` (bytes that cannot be decoded) deletes the file and starts the same back-off.
+- **Host policy** (`Policy::spotify`): HTTPS, default port, no user or password in the URL, and the host exactly one of `i.scdn.co`, `mosaic.scdn.co`, `image-cdn-ak.spotifycdn.com`, `image-cdn-fa.spotifycdn.com`, `seed-mix-image.spotifycdn.com`, `daily-mix.scdn.co`, `thisis-images.spotifycdn.com`; anything else is `FetchError::Refused` with no request sent. *Why:* the engine has no list of its own and fetches whatever URL the metadata carries, so this frontend checks before it sends anything (comment on `CDN_HOSTS`). The client sends no credentials, follows no redirects (*why:* a redirect could leave the allow-list), identifies as `spotagui`, times out after 15 s and refuses a body over `MAX_BYTES` = 10 MiB.
+- **Mosaic keys** (`mosaic:...`) bypass the host check and are composed from four covers instead of downloaded: see [playlist-mosaics.md](playlist-mosaics.md).
+
+## The disk LRU (`DiskLru`)
+
+- Cap `cover_cache_mb` (default 512 MB) from `settings.yml`, taken once at start from the loaded settings.
+- One scan at startup (its own thread, `spotagui-cover-scan`) builds an in-memory index and trims; afterwards totals are kept by the writes and no fetch rescans. Leftover `.*.tmp` files older than 60 s are deleted by the scan.
+- Writes are atomic (temp file then rename). Over the cap, the oldest files by modification time go until the total is under 90% of the cap. A read refreshes the stamp only when it is more than a day old (`TOUCH_AFTER`), so reading does not write on every frame. The folder is created with private permissions (`paths::ensure_private_dir`).
+- Failure tolerance: an unreadable or missing file is just a miss; a failed store logs a warning and the cover is still shown from memory for that run.
+
+## Where else it is used
+
+`widgets/cover.rs` (`cover`, `paint`) draws the placeholder (the `raised` colour) while a texture is missing. The preferences "Covers" line measures this folder ([preferences.md](preferences.md)). The theme reads palettes ([theme-and-colour.md](theme-and-colour.md)).
+
+## Tests that pin it
+
+`cache/covers.rs`: one fetch then served from disk after a "restart", refused URLs (wrong scheme, port, userinfo, look-alike host, `file:`), oversize refused and nothing stored, concurrent askers make one fetch, back-off holds, a mosaic composed once and found again without its sources. `cache/disk.rs`: the cap holds and oldest go first, scan rebuilds totals and trims, day-old touch, old temp swept. `cache/textures.rs`: store cap and LRU, a texture used this frame never evicted, no double counting, backdrop is small/dim/desaturated/opaque, bucket shrink without enlarging. `cache/mod.rs`: the FNV-1a constants.
+
+## Known limits
+
+- Only Spotify CDN hosts load; other URLs stay as the placeholder. The offline window still builds the normal `Covers` (see [offline-demo.md](offline-demo.md)).
+- The palette map evicts an arbitrary entry at 64.
+
+## Related
+
+[playlist-mosaics.md](playlist-mosaics.md), [theme-and-colour.md](theme-and-colour.md), [page-cache.md](page-cache.md), [widgets.md](widgets.md), [../../architecture/overview.md](../../architecture/overview.md)
