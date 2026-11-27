@@ -46,6 +46,25 @@ pub struct PlaybackView {
   pub shuffle: bool,
   #[serde(default)]
   pub repeat: Repeat,
+  /// Which engine plays, when this app's own device is where playback runs.
+  #[serde(default)]
+  pub engine: Option<PlaybackEngine>,
+}
+
+/// The player behind this app's own Connect device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaybackEngine {
+  Soloist,
+  Librespot,
+}
+
+impl PlaybackEngine {
+  pub fn name(self) -> &'static str {
+    match self {
+      PlaybackEngine::Soloist => "Soloist",
+      PlaybackEngine::Librespot => "librespot",
+    }
+  }
 }
 
 /// The repeat mode as the transport shows it.
@@ -161,6 +180,12 @@ pub struct StatusView {
   pub message: Option<String>,
   pub is_error: bool,
   pub api_error: String,
+  /// The engine offers Soloist after librespot failed several tracks in a row.
+  #[serde(default)]
+  pub soloist_offer: bool,
+  /// The device name to pick in Spotify while Soloist waits to be paired.
+  #[serde(default)]
+  pub soloist_pairing: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

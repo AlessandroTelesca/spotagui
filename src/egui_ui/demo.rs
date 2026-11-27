@@ -110,6 +110,7 @@ pub fn playback() -> SavedPlayback<PlaybackView> {
       volume_percent: 62,
       device: Some("This computer".into()),
       liked: true,
+      engine: None,
       shuffle: false,
       repeat: Repeat::Off,
     },

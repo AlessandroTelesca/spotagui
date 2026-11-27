@@ -4,7 +4,7 @@
 //! repeat, device, queue edits, playing a queue or history row). Nothing is saved or sent.
 
 use super::demo;
-use super::model::{NowPlaying, Phase, Position, Snapshot, Stale};
+use super::model::{NowPlaying, Phase, PlaybackEngine, Position, Snapshot, Stale};
 use crate::core::action::Action;
 use crate::core::plugin_api::TrackInfo;
 use std::sync::Arc;
@@ -12,6 +12,9 @@ use std::time::Instant;
 
 /// Marks the restored pages as stale (dimmed) when set, to look at that state.
 const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
+
+/// Shows the Soloist engine line and the Soloist offer notice when set.
+const SOLOIST_ENV: &str = "SPOTAGUI_OFFLINE_SOLOIST";
 
 /// The state the offline window starts from: the engine looks connected, the restored pages
 /// look fresh, and there are demo devices to choose from.
@@ -21,6 +24,11 @@ pub fn seed(snapshot: &mut Snapshot) {
     snapshot.stale = Stale::default();
   }
   snapshot.devices = Arc::new(demo::devices());
+  // To look at the Soloist surfaces: the engine line, and the offer notice.
+  if std::env::var_os(SOLOIST_ENV).is_some() {
+    Arc::make_mut(&mut snapshot.playback).engine = Some(PlaybackEngine::Soloist);
+    Arc::make_mut(&mut snapshot.status).soloist_offer = true;
+  }
 }
 
 /// Applies what `action` would have done to the snapshot, as far as the echo knows.
@@ -90,6 +98,8 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
         start(snapshot, &track, now);
       }
     }
+    Action::AnswerSoloistOffer { .. } => Arc::make_mut(&mut snapshot.status).soloist_offer = false,
+    Action::DismissSoloistPairing => Arc::make_mut(&mut snapshot.status).soloist_pairing = None,
     _ => {}
   }
 }

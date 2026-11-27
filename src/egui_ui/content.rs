@@ -3,8 +3,9 @@
 //! line. Later steps replace its body with the pages; the entry point stays.
 
 use super::link::Command;
-use super::model::{ConnectionView, OnboardingView, Phase, Snapshot, StatusView};
+use super::model::{ConnectionView, OnboardingView, Phase, PlaybackEngine, Snapshot, StatusView};
 use super::style;
+use crate::core::action::Action;
 use eframe::egui::{RichText, ScrollArea, Ui};
 
 pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
@@ -25,17 +26,73 @@ pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
           .as_deref()
           .filter(|_| *view.phase == Phase::Running)
         {
-          quiet(ui, &format!("Playing on {device}"));
+          quiet(ui, &device_line(device, view.playback.engine));
         }
         if let Phase::Refused(text) | Phase::Failed(text) = &*view.phase {
           ui.add_space(8.0);
           ui.label(RichText::new(text).color(style::TEXT_2));
         }
         onboarding(ui, &view.onboarding, &mut commands);
+        if *view.phase == Phase::Running {
+          show_soloist_notices(ui, &view.status, &mut commands);
+        }
         status(ui, &view.status);
       });
     });
   commands
+}
+
+/// The playing-device line, with the engine when this app's own device plays.
+pub fn device_line(device: &str, engine: Option<PlaybackEngine>) -> String {
+  match engine {
+    Some(engine) => format!("Playing on {device} · {}", engine.name()),
+    None => format!("Playing on {device}"),
+  }
+}
+
+/// A quiet notice about Soloist and the one action its Dismiss button sends.
+#[derive(Debug, PartialEq)]
+pub struct Notice {
+  pub text: String,
+  pub dismiss: Action,
+}
+
+/// The Soloist notices the engine has raised. Setting Soloist up (download, API key) is done in
+/// spotatui, and accepting the engine's offer only opens a settings screen this window has not
+/// got, so the only answer offered is the one that closes it.
+pub fn soloist_notices(status: &StatusView) -> Vec<Notice> {
+  let mut notices = Vec::new();
+  if status.soloist_offer {
+    notices.push(Notice {
+      text: "Spotify refuses audio keys for this account. Set up Soloist in spotatui's settings, \
+             or pick another device."
+        .to_owned(),
+      dismiss: Action::AnswerSoloistOffer { set_up: false },
+    });
+  }
+  if let Some(device) = &status.soloist_pairing {
+    notices.push(Notice {
+      text: format!(
+        "Soloist is waiting to be paired. Open Spotify once and pick the device “{device}”."
+      ),
+      dismiss: Action::DismissSoloistPairing,
+    });
+  }
+  notices
+}
+
+fn show_soloist_notices(ui: &mut Ui, status: &StatusView, commands: &mut Vec<Command>) {
+  for notice in soloist_notices(status) {
+    ui.add_space(16.0);
+    ui.label(
+      RichText::new(&notice.text)
+        .font(style::regular(13.0))
+        .color(style::TEXT_2),
+    );
+    if ui.button("Dismiss").clicked() {
+      commands.push(Command::act(notice.dismiss));
+    }
+  }
 }
 
 /// The headline: what the engine is doing.
@@ -223,6 +280,45 @@ mod tests {
         Part::Link("https://b.example"),
       ]
     );
+  }
+
+  #[test]
+  fn the_device_line_names_the_engine_when_this_apps_own_device_plays() {
+    assert_eq!(
+      device_line("spotagui", Some(PlaybackEngine::Soloist)),
+      "Playing on spotagui · Soloist"
+    );
+    assert_eq!(
+      device_line("spotagui", Some(PlaybackEngine::Librespot)),
+      "Playing on spotagui · librespot"
+    );
+    assert_eq!(device_line("Phone", None), "Playing on Phone");
+  }
+
+  #[test]
+  fn the_offer_notice_appears_with_a_dismiss_that_answers_no_and_never_offers_setup() {
+    assert!(soloist_notices(&StatusView::default()).is_empty());
+    let notices = soloist_notices(&StatusView {
+      soloist_offer: true,
+      ..StatusView::default()
+    });
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("Set up Soloist in spotatui"));
+    assert_eq!(
+      notices[0].dismiss,
+      Action::AnswerSoloistOffer { set_up: false }
+    );
+  }
+
+  #[test]
+  fn the_pairing_notice_names_the_device_and_dismisses_the_guide() {
+    let notices = soloist_notices(&StatusView {
+      soloist_pairing: Some("spotagui".into()),
+      ..StatusView::default()
+    });
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("“spotagui”"));
+    assert_eq!(notices[0].dismiss, Action::DismissSoloistPairing);
   }
 
   #[test]

@@ -6,8 +6,8 @@
 use super::cache::{PageKey, Pages};
 use super::link::Shared;
 use super::model::{
-  ConnectionView, HistoryView, NowPlaying, PlaybackView, Position, QueueView, Repeat,
-  SavedPlayback, Snapshot, StatusView,
+  ConnectionView, HistoryView, NowPlaying, PlaybackEngine, PlaybackView, Position, QueueView,
+  Repeat, SavedPlayback, Snapshot, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions};
 use crate::core::plugin_api::{device_list, queue_snapshot, recently_played_snapshot};
@@ -241,6 +241,29 @@ fn playback_view(app: &App) -> PlaybackView {
       Some(RepeatState::Track) => Repeat::Track,
       _ => Repeat::Off,
     },
+    engine: engine_of(
+      app.soloist_is_target(),
+      app.is_streaming_active && app.native_device_id.is_some(),
+      device.as_deref(),
+      &app.user_config.behavior.streaming_device_name,
+    ),
+  }
+}
+
+/// Which engine plays on this app's own device, if the playback runs there: Soloist when it is
+/// the target, librespot when its device is up and the playing device carries this app's name.
+fn engine_of(
+  soloist_is_target: bool,
+  librespot_up: bool,
+  playing_device: Option<&str>,
+  own_device_name: &str,
+) -> Option<PlaybackEngine> {
+  if soloist_is_target {
+    Some(PlaybackEngine::Soloist)
+  } else if librespot_up && playing_device == Some(own_device_name) {
+    Some(PlaybackEngine::Librespot)
+  } else {
+    None
   }
 }
 
@@ -262,6 +285,8 @@ fn status_view(app: &App) -> StatusView {
     message: app.status_message().map(str::to_owned),
     is_error: app.status_message_is_error(),
     api_error: app.api_error().to_owned(),
+    soloist_offer: app.soloist_offer_shows(),
+    soloist_pairing: app.soloist_pairing_device().map(str::to_owned),
   }
 }
 
@@ -288,6 +313,20 @@ mod tests {
       status: 1,
       connection: 1,
     }
+  }
+
+  #[test]
+  fn soloist_is_the_engine_when_it_is_the_target_and_librespot_only_on_its_own_device() {
+    assert_eq!(
+      engine_of(true, false, Some("Phone"), "spotagui"),
+      Some(PlaybackEngine::Soloist)
+    );
+    assert_eq!(
+      engine_of(false, true, Some("spotagui"), "spotagui"),
+      Some(PlaybackEngine::Librespot)
+    );
+    assert_eq!(engine_of(false, true, Some("Phone"), "spotagui"), None);
+    assert_eq!(engine_of(false, false, Some("spotagui"), "spotagui"), None);
   }
 
   #[test]
