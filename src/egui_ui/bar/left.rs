@@ -5,7 +5,7 @@ use super::State;
 use crate::core::action::Action;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
-use crate::egui_ui::model::Snapshot;
+use crate::egui_ui::model::{quality_label, Snapshot};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{cover, Icon, IconButton, Tone};
 use eframe::egui::{self, vec2, Id, Layout, RichText, Sense, Ui};
@@ -73,12 +73,9 @@ pub fn show(
           ui.add(egui::Label::new(title).truncate().sense(Sense::hover()))
             .on_hover_text(&tip);
         });
-        let artists = RichText::new(artists)
-          .font(style::regular(12.9))
-          .color(palette.text_2);
+        let quality = quality_label(view.playback.quality.as_deref());
         line(ui, ARTIST_LINE, |ui| {
-          ui.add(egui::Label::new(artists).truncate().sense(Sense::hover()))
-            .on_hover_text(tip);
+          artist_line(ui, palette, &artists, quality, &tip);
         });
       }
       None => {
@@ -124,4 +121,149 @@ fn line(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
     Layout::left_to_right(egui::Align::Center),
     add,
   );
+}
+
+/// The separator and codec text after the artists, as the web GUI words it: `Artist • FLAC 44.1`.
+pub fn quality_text(quality: &str) -> String {
+  format!(" • {quality}")
+}
+
+/// What the artists may take of `available`: all but the codec part, which stays whole.
+pub fn artist_budget(available: f32, quality_width: f32) -> f32 {
+  (available - quality_width).max(0.0)
+}
+
+/// The artists, ellipsised first, then the codec and quality (dimmer than the artists, never
+/// shortened). Returns the placed rectangles of both parts.
+fn artist_line(
+  ui: &mut Ui,
+  palette: &Palette,
+  artists: &str,
+  quality: Option<&str>,
+  tip: &str,
+) -> (egui::Rect, Option<egui::Rect>) {
+  ui.spacing_mut().item_spacing.x = 0.0;
+  let font = style::regular(12.9);
+  let quality = quality.map(quality_text);
+  let quality_width = quality.as_ref().map_or(0.0, |text| {
+    ui.painter()
+      .layout_no_wrap(text.clone(), font.clone(), palette.text_3)
+      .size()
+      .x
+  });
+  // The codec part is never drawn in pieces: when even it alone does not fit, it is left out.
+  let fits = quality_width <= ui.available_width();
+  let (quality, quality_width) = if fits {
+    (quality, quality_width)
+  } else {
+    (None, 0.0)
+  };
+  let artist_width = artist_budget(ui.available_width(), quality_width);
+  let height = ui.available_height();
+  let artists = RichText::new(artists)
+    .font(font.clone())
+    .color(palette.text_2);
+  let artist_rect = ui
+    .allocate_ui_with_layout(
+      vec2(artist_width, height),
+      Layout::left_to_right(egui::Align::Center),
+      |ui| {
+        ui.add(egui::Label::new(artists).truncate().sense(Sense::hover()))
+          .on_hover_text(tip)
+          .rect
+      },
+    )
+    .inner;
+  let quality_rect = quality.map(|text| {
+    ui.add(
+      egui::Label::new(RichText::new(text).font(font).color(palette.text_3))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .sense(Sense::hover()),
+    )
+    .rect
+  });
+  (artist_rect, quality_rect)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use eframe::egui::{Context, Pos2, Rect, UiBuilder};
+
+  /// Runs the artist line in a block `width` wide and returns the rectangles of its two parts.
+  fn place(width: f32, artists: &str, quality: Option<&str>) -> (Rect, Option<Rect>) {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let mut out = None;
+    for _ in 0..2 {
+      let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width + 40.0, 60.0))),
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        let block = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(width, ARTIST_LINE));
+        let mut child = ui.new_child(
+          UiBuilder::new()
+            .max_rect(block)
+            .layout(Layout::left_to_right(egui::Align::Center)),
+        );
+        child.set_clip_rect(block);
+        out = Some(artist_line(
+          &mut child,
+          &Palette::NEUTRAL,
+          artists,
+          quality,
+          "",
+        ));
+      });
+      output.textures_delta.clear();
+    }
+    out.unwrap()
+  }
+
+  #[test]
+  fn the_codec_text_follows_the_artist_after_a_bullet_as_the_web_player_bar_words_it() {
+    assert_eq!(quality_text("FLAC 44.1"), " • FLAC 44.1");
+  }
+
+  #[test]
+  fn the_artists_get_what_the_codec_part_leaves_and_never_less_than_nothing() {
+    assert_eq!(artist_budget(200.0, 80.0), 120.0);
+    assert_eq!(artist_budget(50.0, 80.0), 0.0);
+    assert_eq!(artist_budget(200.0, 0.0), 200.0);
+  }
+
+  #[test]
+  fn nothing_is_appended_when_the_engine_has_no_quality() {
+    let (artists, quality) = place(300.0, "An artist", None);
+    assert!(quality.is_none());
+    assert!(artists.width() > 0.0);
+  }
+
+  #[test]
+  fn a_block_too_narrow_for_the_codec_part_leaves_it_out_instead_of_cutting_it() {
+    let (artists, quality) = place(40.0, "An artist", Some("FLAC 44.1"));
+    assert!(quality.is_none());
+    assert!(artists.right() <= 10.0 + 40.0 + 0.5);
+  }
+
+  #[test]
+  fn in_a_roomy_block_the_codec_sits_right_after_the_artist() {
+    let (artists, quality) = place(400.0, "An artist", Some("FLAC 44.1"));
+    let quality = quality.unwrap();
+    assert!(quality.left() >= artists.right() - 0.5);
+    assert!(quality.right() <= 410.0);
+  }
+
+  #[test]
+  fn in_a_narrow_block_the_artist_ellipsises_while_the_codec_part_stays_whole_and_inside() {
+    let long = "Aurelia Voss, Kenji Mori, The Marlowe Set, Ines Calder";
+    let (wide_artists, wide_quality) = place(600.0, long, Some("FLAC 44.1"));
+    let (narrow_artists, narrow_quality) = place(150.0, long, Some("FLAC 44.1"));
+    let (wide_quality, narrow_quality) = (wide_quality.unwrap(), narrow_quality.unwrap());
+    assert!(narrow_artists.width() < wide_artists.width());
+    assert!((narrow_quality.width() - wide_quality.width()).abs() < 0.5);
+    assert!(narrow_quality.right() <= 10.0 + 150.0 + 0.5);
+    assert!(narrow_artists.right() <= narrow_quality.left() + 0.5);
+  }
 }

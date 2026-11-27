@@ -31,6 +31,7 @@ pub fn left_width(window_width: f32) -> f32 {
 pub struct State {
   pub bar: bar::State,
   pub now: now::State,
+  pub content: content::State,
 }
 
 pub fn show(
@@ -69,7 +70,7 @@ pub fn show(
   CentralPanel::default()
     .frame(style::content_frame())
     .show(ui, |ui| {
-      commands.extend(content::show(ui, view));
+      commands.extend(content::show(ui, view, &mut state.content, palette));
     });
   commands
 }

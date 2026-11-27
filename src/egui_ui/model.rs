@@ -49,6 +49,16 @@ pub struct PlaybackView {
   /// Which engine plays, when this app's own device is where playback runs.
   #[serde(default)]
   pub engine: Option<PlaybackEngine>,
+  /// The codec and quality of the stream that plays (`FLAC 44.1`), when the engine has measured
+  /// one: only Soloist reports it. Absent in pages saved by older builds.
+  #[serde(default)]
+  pub quality: Option<String>,
+}
+
+/// The codec and quality shown after the artist: the engine's text, or nothing when it has none
+/// (or only blank text).
+pub fn quality_label(quality: Option<&str>) -> Option<&str> {
+  quality.map(str::trim).filter(|text| !text.is_empty())
 }
 
 /// The player behind this app's own Connect device.
@@ -194,6 +204,102 @@ pub struct ConnectionView {
   pub user: Option<String>,
 }
 
+/// One settings row as the window shows it, built from the engine's schema by
+/// `publish::settings_view`. It never carries a secret: a password row says only whether one is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingRow {
+  /// The schema id, such as `behavior.soloist_audio_quality`; what `SetSetting` addresses.
+  pub id: String,
+  pub name: String,
+  pub description: String,
+  pub value: RowValue,
+  /// The row's one button (download, get a key) and whether its work runs.
+  pub button: Option<RowButton>,
+  /// The schema's requirement is met (a session, for the Soloist rows); a control is off when not.
+  pub enabled: bool,
+  /// Why the row is off, in the engine's words.
+  pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RowButton {
+  pub label: String,
+  pub busy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RowValue {
+  Bool(bool),
+  Number(i64),
+  Text(String),
+  /// One of a fixed list: `value` is the raw option the engine takes back.
+  Choice {
+    value: String,
+    options: Vec<ChoiceOption>,
+  },
+  /// A password. The window never learns it, only whether one is set.
+  Secret {
+    set: bool,
+  },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+  /// What `SetSetting` sends back.
+  pub value: String,
+  pub label: String,
+}
+
+/// How far the Soloist child has got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pairing {
+  /// No supervisor and no link: the engine is librespot, or Soloist is not set up.
+  #[default]
+  Off,
+  /// Started, not logged in and not asking to be paired yet.
+  Starting,
+  /// Soloist asks to be picked in Spotify.
+  Waiting,
+  /// Soloist is logged in.
+  Paired,
+}
+
+/// The engine's texts for the Soloist setup, in its language (the web GUI's offer and pairing
+/// dialogs read the same strings).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoloistTexts {
+  pub title: String,
+  pub body: String,
+  pub steps: Vec<String>,
+  pub pair_title: String,
+  pub pair_steps: Vec<String>,
+  pub waiting: String,
+  pub paired: String,
+  pub key_env: String,
+}
+
+/// The rows of the settings the panels show, and what the Soloist setup needs besides the rows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SettingsView {
+  pub rows: Vec<SettingRow>,
+  /// The engine has the Soloist rows (a Soloist build exists for this system).
+  pub has_soloist: bool,
+  /// The file at Soloist Path exists.
+  pub installed: bool,
+  /// `SPOTATUI_SOLOIST_API_KEY` is set (it wins over the saved key). A flag, never the value.
+  pub key_from_env: bool,
+  pub pairing: Pairing,
+  /// The name to pick in Spotify.
+  pub device_name: String,
+  pub texts: SoloistTexts,
+}
+
+impl SettingsView {
+  pub fn row(&self, id: &str) -> Option<&SettingRow> {
+    self.rows.iter().find(|row| row.id == id)
+  }
+}
+
 /// What boot says while it waits for the user: its transcript and an open yes/no question.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OnboardingView {
@@ -274,6 +380,7 @@ pub struct Snapshot {
   pub history: Arc<HistoryView>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub status: Arc<StatusView>,
+  pub settings: Arc<SettingsView>,
   pub connection: Arc<ConnectionView>,
   pub onboarding: Arc<OnboardingView>,
   pub position: Position,
@@ -289,6 +396,7 @@ impl Default for Snapshot {
       history: Arc::default(),
       devices: Arc::default(),
       status: Arc::default(),
+      settings: Arc::default(),
       connection: Arc::default(),
       onboarding: Arc::default(),
       position: Position::new(0, Instant::now()),
@@ -366,6 +474,28 @@ mod tests {
     // Paused, the playhead should not have moved at all.
     let paused_move = at(13_000, base + Duration::from_millis(250));
     assert!(before.jumped_to(&paused_move, false));
+  }
+
+  #[test]
+  fn a_cached_playback_page_from_an_older_build_loads_without_the_quality_field() {
+    let old = r#"{"view":{"item":null,"volume_percent":40,"device":"Phone","liked":false},"position_ms":5}"#;
+    let saved: SavedPlayback<PlaybackView> = serde_json::from_str(old).unwrap();
+    assert_eq!(saved.view.quality, None);
+    assert_eq!(saved.view.engine, None);
+    let with = PlaybackView {
+      quality: Some("FLAC 44.1".into()),
+      ..PlaybackView::default()
+    };
+    let round: PlaybackView = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(round.quality.as_deref(), Some("FLAC 44.1"));
+  }
+
+  #[test]
+  fn the_quality_label_is_the_engines_text_trimmed_and_absent_when_blank() {
+    assert_eq!(quality_label(Some("FLAC 44.1")), Some("FLAC 44.1"));
+    assert_eq!(quality_label(Some("  Vorbis 320 ")), Some("Vorbis 320"));
+    assert_eq!(quality_label(Some("   ")), None);
+    assert_eq!(quality_label(None), None);
   }
 
   #[test]

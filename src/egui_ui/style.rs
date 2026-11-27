@@ -156,6 +156,8 @@ pub struct Palette {
   pub popup: Color32,
   /// The slider knob.
   pub knob: Color32,
+  /// An error line.
+  pub error: Color32,
 }
 
 impl Palette {
@@ -175,6 +177,7 @@ impl Palette {
     hairline: LINE,
     popup: Color32::from_rgb(0x0e, 0x0f, 0x12),
     knob: Color32::WHITE,
+    error: ERROR,
   };
 }
 

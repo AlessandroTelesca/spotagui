@@ -4,11 +4,24 @@
 
 use super::link::Command;
 use super::model::{ConnectionView, OnboardingView, Phase, PlaybackEngine, Snapshot, StatusView};
-use super::style;
+use super::soloist;
+use super::style::{self, Palette};
+use super::widgets::{Icon, IconButton, Tone};
 use crate::core::action::Action;
-use eframe::egui::{RichText, ScrollArea, Ui};
+use eframe::egui::{Id, Key, RichText, ScrollArea, Ui};
 
-pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
+/// What the content area remembers between frames.
+#[derive(Default)]
+pub struct State {
+  /// The Soloist setup panel replaces the page.
+  pub soloist_open: bool,
+  pub soloist: soloist::State,
+}
+
+pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) -> Vec<Command> {
+  if state.soloist_open {
+    return soloist_page(ui, view, state, palette);
+  }
   let mut commands = Vec::new();
   ScrollArea::vertical()
     .auto_shrink([false, false])
@@ -28,13 +41,22 @@ pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
         {
           quiet(ui, &device_line(device, view.playback.engine));
         }
+        if *view.phase == Phase::Running && view.settings.has_soloist {
+          // A quiet link, not a button: the setup is a page of its own.
+          if ui
+            .link(RichText::new("Playback engine…").font(style::regular(13.0)))
+            .clicked()
+          {
+            state.soloist_open = true;
+          }
+        }
         if let Phase::Refused(text) | Phase::Failed(text) = &*view.phase {
           ui.add_space(8.0);
           ui.label(RichText::new(text).color(style::TEXT_2));
         }
         onboarding(ui, &view.onboarding, &mut commands);
         if *view.phase == Phase::Running {
-          show_soloist_notices(ui, &view.status, &mut commands);
+          show_soloist_notices(ui, &view.status, state, &mut commands);
         }
         status(ui, &view.status);
       });
@@ -50,24 +72,61 @@ pub fn device_line(device: &str, engine: Option<PlaybackEngine>) -> String {
   }
 }
 
-/// A quiet notice about Soloist and the one action its Dismiss button sends.
+/// The setup page: a close control and Escape (unless a text field is being edited) lead back.
+fn soloist_page(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+) -> Vec<Command> {
+  let mut close = !state.soloist.editing() && ui.input(|input| input.key_pressed(Key::Escape));
+  ui.horizontal(|ui| {
+    let button = IconButton::new(Icon::Close, 34.0, 20.0, Tone::Plain)
+      .show(ui, palette, Id::unique("soloist-close"))
+      .on_hover_text("Close (Esc)");
+    close |= button.clicked();
+    ui.label(
+      RichText::new("Close")
+        .font(style::regular(13.0))
+        .color(palette.text_2),
+    );
+  });
+  if close {
+    state.soloist_open = false;
+    // The typed key does not outlive the page.
+    state.soloist = soloist::State::default();
+    return Vec::new();
+  }
+  let mut commands = Vec::new();
+  ScrollArea::vertical()
+    .auto_shrink([false, false])
+    .show(ui, |ui| {
+      commands = soloist::show(ui, view, palette, &mut state.soloist);
+    });
+  commands
+}
+
+/// A quiet notice about Soloist, the one action its Dismiss button sends, and whether it offers
+/// to open the setup page.
 #[derive(Debug, PartialEq)]
 pub struct Notice {
   pub text: String,
   pub dismiss: Action,
+  pub set_up: bool,
 }
 
-/// The Soloist notices the engine has raised. Setting Soloist up (download, API key) is done in
-/// spotatui, and accepting the engine's offer only opens a settings screen this window has not
-/// got, so the only answer offered is the one that closes it.
+/// The Soloist notices the engine has raised. The offer's "Set up Soloist" opens this window's
+/// own setup page (the engine's `AnswerSoloistOffer { set_up: true }` would only navigate a
+/// settings route this window has not got), so the only answer sent is the one that closes it.
 pub fn soloist_notices(status: &StatusView) -> Vec<Notice> {
   let mut notices = Vec::new();
   if status.soloist_offer {
     notices.push(Notice {
-      text: "Spotify refuses audio keys for this account. Set up Soloist in spotatui's settings, \
-             or pick another device."
+      text: "Spotify refuses audio keys for this account. Soloist, Spotify's own player, can \
+             play it, or pick another device."
         .to_owned(),
       dismiss: Action::AnswerSoloistOffer { set_up: false },
+      set_up: true,
     });
   }
   if let Some(device) = &status.soloist_pairing {
@@ -76,12 +135,18 @@ pub fn soloist_notices(status: &StatusView) -> Vec<Notice> {
         "Soloist is waiting to be paired. Open Spotify once and pick the device “{device}”."
       ),
       dismiss: Action::DismissSoloistPairing,
+      set_up: false,
     });
   }
   notices
 }
 
-fn show_soloist_notices(ui: &mut Ui, status: &StatusView, commands: &mut Vec<Command>) {
+fn show_soloist_notices(
+  ui: &mut Ui,
+  status: &StatusView,
+  state: &mut State,
+  commands: &mut Vec<Command>,
+) {
   for notice in soloist_notices(status) {
     ui.add_space(16.0);
     ui.label(
@@ -89,9 +154,14 @@ fn show_soloist_notices(ui: &mut Ui, status: &StatusView, commands: &mut Vec<Com
         .font(style::regular(13.0))
         .color(style::TEXT_2),
     );
-    if ui.button("Dismiss").clicked() {
-      commands.push(Command::act(notice.dismiss));
-    }
+    ui.horizontal(|ui| {
+      if notice.set_up && ui.button("Set up Soloist").clicked() {
+        state.soloist_open = true;
+      }
+      if ui.button("Dismiss").clicked() {
+        commands.push(Command::act(notice.dismiss));
+      }
+    });
   }
 }
 
@@ -296,14 +366,15 @@ mod tests {
   }
 
   #[test]
-  fn the_offer_notice_appears_with_a_dismiss_that_answers_no_and_never_offers_setup() {
+  fn the_offer_notice_offers_the_setup_page_and_its_dismiss_answers_no() {
     assert!(soloist_notices(&StatusView::default()).is_empty());
     let notices = soloist_notices(&StatusView {
       soloist_offer: true,
       ..StatusView::default()
     });
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].text.contains("Set up Soloist in spotatui"));
+    assert!(!notices[0].text.contains("spotatui"));
+    assert!(notices[0].set_up);
     assert_eq!(
       notices[0].dismiss,
       Action::AnswerSoloistOffer { set_up: false }
@@ -319,6 +390,57 @@ mod tests {
     assert_eq!(notices.len(), 1);
     assert!(notices[0].text.contains("“spotagui”"));
     assert_eq!(notices[0].dismiss, Action::DismissSoloistPairing);
+    assert!(!notices[0].set_up);
+  }
+
+  fn run_page(state: &mut State, events: Vec<eframe::egui::Event>) {
+    use eframe::egui::{Context, Pos2, Rect};
+    let ctx = Context::default();
+    style::install(&ctx);
+    let input = eframe::egui::RawInput {
+      screen_rect: Some(Rect::from_min_size(
+        Pos2::ZERO,
+        eframe::egui::vec2(800.0, 600.0),
+      )),
+      events,
+      ..Default::default()
+    };
+    let view = Snapshot::default();
+    let mut output = ctx.run_ui(input, |ui| {
+      show(ui, &view, state, &Palette::NEUTRAL);
+    });
+    output.textures_delta.clear();
+  }
+
+  fn escape() -> eframe::egui::Event {
+    eframe::egui::Event::Key {
+      key: Key::Escape,
+      physical_key: Some(Key::Escape),
+      pressed: true,
+      repeat: false,
+      modifiers: eframe::egui::Modifiers::NONE,
+    }
+  }
+
+  #[test]
+  fn escape_closes_the_soloist_page_and_drops_a_typed_key_but_not_while_the_key_field_is_edited() {
+    let mut state = State {
+      soloist_open: true,
+      soloist: soloist::State::typed("half-typed"),
+    };
+    run_page(&mut state, vec![escape()]);
+    assert!(!state.soloist_open);
+    assert!(
+      state.soloist.is_empty(),
+      "the typed key must not outlive the page"
+    );
+    // While the field has the focus, Escape only leaves the field.
+    let mut state = State {
+      soloist_open: true,
+      soloist: soloist::State::editing_with("x"),
+    };
+    run_page(&mut state, vec![escape()]);
+    assert!(state.soloist_open);
   }
 
   #[test]

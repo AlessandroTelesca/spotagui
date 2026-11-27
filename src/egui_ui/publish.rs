@@ -6,10 +6,11 @@
 use super::cache::{PageKey, Pages};
 use super::link::Shared;
 use super::model::{
-  ConnectionView, HistoryView, NowPlaying, PlaybackEngine, PlaybackView, Position, QueueView,
-  Repeat, SavedPlayback, Snapshot, StatusView,
+  quality_label, ChoiceOption, ConnectionView, HistoryView, NowPlaying, Pairing, PlaybackEngine,
+  PlaybackView, Position, QueueView, Repeat, RowButton, RowValue, SavedPlayback, SettingRow,
+  SettingsView, Snapshot, SoloistTexts, StatusView,
 };
-use crate::core::app::{App, DisplayDomain, DisplayRevisions};
+use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{device_list, queue_snapshot, recently_played_snapshot};
 use rspotify::model::RepeatState;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ pub struct Seen {
   history: u64,
   devices: u64,
   status: u64,
+  settings: u64,
   connection: u64,
 }
 
@@ -35,6 +37,7 @@ impl Seen {
       history: get(DisplayDomain::RecentlyPlayed),
       devices: get(DisplayDomain::Devices),
       status: get(DisplayDomain::Status),
+      settings: get(DisplayDomain::Settings),
       // The user loads with the library, and a login finishing bumps the settings.
       connection: get(DisplayDomain::Library)
         .wrapping_add(get(DisplayDomain::Settings))
@@ -51,6 +54,7 @@ pub struct Changes {
   pub history: bool,
   pub devices: bool,
   pub status: bool,
+  pub settings: bool,
   pub connection: bool,
 }
 
@@ -64,6 +68,7 @@ impl Changes {
         history: true,
         devices: true,
         status: true,
+        settings: true,
         connection: true,
       };
     };
@@ -73,6 +78,7 @@ impl Changes {
       history: before.history != after.history,
       devices: before.devices != after.devices,
       status: before.status != after.status,
+      settings: before.settings != after.settings,
       connection: before.connection != after.connection,
     }
   }
@@ -110,6 +116,7 @@ pub struct Publisher {
   seen: Option<Seen>,
   position: Option<Position>,
   playback: Option<Arc<PlaybackView>>,
+  settings: Option<Arc<SettingsView>>,
 }
 
 impl Publisher {
@@ -120,6 +127,7 @@ impl Publisher {
       seen: None,
       position: None,
       playback: None,
+      settings: None,
     }
   }
 
@@ -167,6 +175,15 @@ impl Publisher {
     }
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
     let status = changes.status.then(|| Arc::new(status_view(app)));
+    // The Soloist state moves with the settings, the status line (pairing, a finished download)
+    // and the playback (the stream measured); a rebuilt view that came out the same publishes nothing.
+    let settings = (changes.settings || changes.status || changes.playback)
+      .then(|| settings_view(app))
+      .filter(|view| self.settings.as_deref() != Some(view))
+      .map(Arc::new);
+    if let Some(view) = &settings {
+      self.settings = Some(Arc::clone(view));
+    }
     let connection = changes.connection.then(|| Arc::new(connection_view(app)));
     self.shared.update(move |snapshot: &mut Snapshot| {
       if let Some(view) = playback {
@@ -186,6 +203,9 @@ impl Publisher {
       }
       if let Some(view) = status {
         snapshot.status = view;
+      }
+      if let Some(view) = settings {
+        snapshot.settings = view;
       }
       if let Some(view) = connection {
         snapshot.connection = view;
@@ -220,7 +240,7 @@ impl Publisher {
 }
 
 fn playback_view(app: &App) -> PlaybackView {
-  let (snapshot, volume, device, liked, _quality, _context) = app.playback_view();
+  let (snapshot, volume, device, liked, quality, _context) = app.playback_view();
   PlaybackView {
     item: snapshot.as_ref().map(|snapshot| NowPlaying {
       title: snapshot.metadata.title.clone(),
@@ -247,6 +267,7 @@ fn playback_view(app: &App) -> PlaybackView {
       device.as_deref(),
       &app.user_config.behavior.streaming_device_name,
     ),
+    quality: quality_label(quality.as_deref()).map(str::to_owned),
   }
 }
 
@@ -264,6 +285,138 @@ fn engine_of(
     Some(PlaybackEngine::Librespot)
   } else {
     None
+  }
+}
+
+/// The rows the Soloist setup shows, in the order it shows them.
+const SOLOIST_ROWS: [&str; 5] = [
+  "behavior.playback_engine",
+  "behavior.soloist_path",
+  "behavior.soloist_api_key",
+  "behavior.soloist_audio_quality",
+  "behavior.streaming_bitrate",
+];
+
+/// One schema row as a view row. A password becomes "set or not" here and nowhere else, so the
+/// key's text goes no further than this function's argument.
+pub fn setting_row(
+  item: &SettingItem,
+  label_of: impl Fn(&str, &str) -> String,
+  hint: Option<String>,
+  button: Option<(String, bool)>,
+) -> SettingRow {
+  let value = match &item.value {
+    SettingValue::Bool(value) => RowValue::Bool(*value),
+    SettingValue::Number(value) => RowValue::Number(*value),
+    SettingValue::String(value)
+    | SettingValue::Color(value)
+    | SettingValue::Key(value)
+    | SettingValue::Preset(value) => RowValue::Text(value.clone()),
+    SettingValue::Cycle(value, options) => RowValue::Choice {
+      value: value.clone(),
+      options: options
+        .iter()
+        .map(|option| ChoiceOption {
+          value: (*option).to_owned(),
+          label: label_of(&item.id, option),
+        })
+        .collect(),
+    },
+    SettingValue::Secret(value) => RowValue::Secret {
+      set: !value.trim().is_empty(),
+    },
+  };
+  SettingRow {
+    id: item.id.clone(),
+    name: item.name.clone(),
+    description: item.description.clone(),
+    value,
+    button: button.map(|(label, busy)| RowButton { label, busy }),
+    enabled: hint.is_none(),
+    hint,
+  }
+}
+
+/// How far Soloist has got, from the three facts that tell.
+pub fn pairing_of(waiting_for_pairing: bool, logged_in: bool, running: bool) -> Pairing {
+  if waiting_for_pairing {
+    Pairing::Waiting
+  } else if logged_in {
+    Pairing::Paired
+  } else if running {
+    Pairing::Starting
+  } else {
+    Pairing::Off
+  }
+}
+
+/// The engine's texts for the Soloist setup: the web GUI's offer and pairing dialogs, in the
+/// language the engine runs in.
+pub fn soloist_texts(strings: &crate::core::i18n::Strings, device: &str) -> SoloistTexts {
+  let popups = &strings.popups;
+  SoloistTexts {
+    title: popups.soloist_offer_title.to_owned(),
+    body: popups.soloist_offer_body.to_owned(),
+    steps: vec![
+      popups.soloist_offer_step_download.to_owned(),
+      popups.soloist_offer_step_key.to_owned(),
+      popups.soloist_offer_step_engine.to_owned(),
+    ],
+    pair_title: popups.soloist_pair_title.to_owned(),
+    pair_steps: vec![
+      popups.soloist_pair_open.to_owned(),
+      popups.soloist_pair_pick(device),
+    ],
+    waiting: popups.soloist_pair_waiting.to_owned(),
+    paired: strings.status.infra.soloist_paired.to_owned(),
+    key_env: strings.status.infra.soloist_key_env_wins.to_owned(),
+  }
+}
+
+/// The settings rows of the Soloist setup, with their option labels and availability from the
+/// engine's schema, and the Soloist state beside them.
+pub fn settings_view(app: &App) -> SettingsView {
+  let items = app.behavior_setting_items();
+  let strings = app.strings();
+  let rows: Vec<SettingRow> = SOLOIST_ROWS
+    .iter()
+    .filter_map(|id| items.iter().find(|item| item.id == *id))
+    .map(|item| {
+      let hint = app
+        .availability(crate::core::app::setting_requirement(&item.id))
+        .localized_hint(strings);
+      let label_of = |id: &str, option: &str| strings.settings.option_label(id, option).to_owned();
+      setting_row(
+        item,
+        label_of,
+        hint,
+        app
+          .setting_button_label(&item.id)
+          .map(|(label, busy)| (label.to_owned(), busy)),
+      )
+    })
+    .collect();
+  let device = app.user_config.behavior.streaming_device_name.clone();
+  let installed = rows.iter().any(|row| {
+    row.id == "behavior.soloist_path"
+      && matches!(&row.value, RowValue::Text(path) if !path.is_empty() && std::path::Path::new(path).is_file())
+  });
+  let logged_in = app
+    .soloist_link()
+    .is_some_and(|link| link.snapshot().logged_in);
+  let running = app.soloist_engine_installed() || crate::infra::soloist::supervisor::running();
+  SettingsView {
+    has_soloist: rows.iter().any(|row| row.id == "behavior.playback_engine"),
+    rows,
+    installed,
+    key_from_env: crate::infra::soloist::auth::key_with(
+      std::env::var(crate::infra::soloist::auth::KEY_ENV).ok(),
+      None,
+    )
+    .is_some(),
+    pairing: pairing_of(app.soloist_pairing_device().is_some(), logged_in, running),
+    texts: soloist_texts(strings, &device),
+    device_name: device,
   }
 }
 
@@ -311,6 +464,7 @@ mod tests {
       history: 1,
       devices: 1,
       status: 1,
+      settings: 1,
       connection: 1,
     }
   }
@@ -456,6 +610,24 @@ mod tests {
     let snapshot = shared.snapshot();
     assert!(!snapshot.stale.any());
     assert!(snapshot.playback.item.is_none());
+  }
+
+  #[test]
+  fn the_first_publish_fills_the_settings_view_and_an_unchanged_one_is_not_published_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    let shared = Shared::new(eframe::egui::Context::default());
+    let mut publisher = Publisher::new(Arc::clone(&shared), pages);
+    let app = App::default();
+    publisher.publish(&app, Instant::now());
+    let first = shared.snapshot().settings;
+    assert!(first.has_soloist);
+    assert_eq!(first.rows.len(), 5);
+    // A status-only change rebuilds the view, finds it equal and keeps the same `Arc`.
+    let mut app = app;
+    app.set_status_message("hello", 5);
+    publisher.publish(&app, Instant::now());
+    assert!(Arc::ptr_eq(&first, &shared.snapshot().settings));
   }
 
   #[test]

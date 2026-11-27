@@ -4,8 +4,12 @@
 //! repeat, device, queue edits, playing a queue or history row). Nothing is saved or sent.
 
 use super::demo;
-use super::model::{NowPlaying, Phase, PlaybackEngine, Position, Snapshot, Stale};
-use crate::core::action::Action;
+use super::model::{
+  ChoiceOption, NowPlaying, Pairing, Phase, PlaybackEngine, Position, RowButton, RowValue,
+  SettingRow, SettingsView, Snapshot, Stale,
+};
+use super::publish::soloist_texts;
+use crate::core::action::{Action, SettingInput};
 use crate::core::plugin_api::TrackInfo;
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,8 +17,155 @@ use std::time::Instant;
 /// Marks the restored pages as stale (dimmed) when set, to look at that state.
 const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
 
-/// Shows the Soloist engine line and the Soloist offer notice when set.
+/// Soloist scenarios, a comma separated list (an empty value or `1` means `offer,soloist`):
+/// `offer` the refused-keys notice, `soloist` the Soloist engine plays, `installed` the player is
+/// downloaded, `downloading` a download runs, `key` an API key is saved, `waiting` / `paired` the
+/// pairing state, `codec` the bar shows `FLAC 44.1`, `panel` opens the setup page.
 const SOLOIST_ENV: &str = "SPOTAGUI_OFFLINE_SOLOIST";
+
+fn scenario() -> Option<Vec<String>> {
+  let value = std::env::var(SOLOIST_ENV).ok()?;
+  Some(parse_scenario(&value))
+}
+
+fn parse_scenario(value: &str) -> Vec<String> {
+  let value = value.trim();
+  let value = if value.is_empty() || value == "1" {
+    "offer,soloist"
+  } else {
+    value
+  };
+  value
+    .split(',')
+    .map(|word| word.trim().to_owned())
+    .collect()
+}
+
+/// Whether the scenario asks for the setup page to be open at the start.
+pub fn wants_panel() -> bool {
+  scenario().is_some_and(|flags| flags.iter().any(|flag| flag == "panel"))
+}
+
+const DEMO_PATH: &str = "/home/demo/.local/state/spotatui/soloist-bin/soloist";
+
+fn demo_row(id: &str, name: &str, description: &str, value: RowValue) -> SettingRow {
+  SettingRow {
+    id: id.to_owned(),
+    name: name.to_owned(),
+    description: description.to_owned(),
+    value,
+    button: None,
+    enabled: true,
+    hint: None,
+  }
+}
+
+fn choice(value: &str, options: &[(&str, &str)]) -> RowValue {
+  RowValue::Choice {
+    value: value.to_owned(),
+    options: options
+      .iter()
+      .map(|(value, label)| ChoiceOption {
+        value: (*value).to_owned(),
+        label: (*label).to_owned(),
+      })
+      .collect(),
+  }
+}
+
+/// The Soloist rows as the engine's English schema words them, for the flags in `flags`.
+fn demo_settings(flags: &[String]) -> SettingsView {
+  let has = |flag: &str| flags.iter().any(|f| f == flag);
+  let settings = &crate::core::i18n::Language::En.strings().settings;
+  let mut path = demo_row(
+    super::soloist::PATH,
+    settings.behavior_soloist_path_name,
+    settings.behavior_soloist_path_description,
+    RowValue::Text(if has("installed") {
+      DEMO_PATH.to_owned()
+    } else {
+      String::new()
+    }),
+  );
+  path.button = Some(RowButton {
+    label: if has("downloading") {
+      settings.soloist_downloading_button
+    } else {
+      settings.soloist_download_button
+    }
+    .to_owned(),
+    busy: has("downloading"),
+  });
+  let mut key = demo_row(
+    super::soloist::KEY,
+    settings.behavior_soloist_api_key_name,
+    settings.behavior_soloist_api_key_description,
+    RowValue::Secret { set: has("key") },
+  );
+  key.button = Some(RowButton {
+    label: settings.soloist_get_key_button.to_owned(),
+    busy: false,
+  });
+  let engine = if has("soloist") {
+    "Soloist"
+  } else {
+    "librespot"
+  };
+  let quality = |raw: &str| {
+    settings
+      .option_label(super::soloist::QUALITY, raw)
+      .to_owned()
+  };
+  SettingsView {
+    rows: vec![
+      demo_row(
+        super::soloist::ENGINE,
+        settings.behavior_playback_engine_name,
+        settings.behavior_playback_engine_description,
+        choice(
+          engine,
+          &[("librespot", "librespot"), ("Soloist", "Soloist")],
+        ),
+      ),
+      path,
+      key,
+      demo_row(
+        super::soloist::QUALITY,
+        settings.behavior_soloist_audio_quality_name,
+        settings.behavior_soloist_audio_quality_description,
+        choice(
+          "Lossless",
+          &[
+            ("Normal", &quality("Normal")),
+            ("High", &quality("High")),
+            ("Very high", &quality("Very high")),
+            ("Lossless", &quality("Lossless")),
+          ],
+        ),
+      ),
+      demo_row(
+        super::soloist::BITRATE,
+        settings.behavior_streaming_bitrate_name,
+        settings.behavior_streaming_bitrate_description,
+        choice("320", &[("96", "96"), ("160", "160"), ("320", "320")]),
+      ),
+    ],
+    has_soloist: true,
+    installed: has("installed"),
+    key_from_env: false,
+    pairing: if has("paired") {
+      Pairing::Paired
+    } else if has("waiting") {
+      Pairing::Waiting
+    } else if has("soloist") {
+      Pairing::Starting
+    } else {
+      Pairing::Off
+    },
+    device_name: "spotagui".to_owned(),
+    texts: soloist_texts(crate::core::i18n::Language::En.strings(), "spotagui"),
+  }
+}
 
 /// The state the offline window starts from: the engine looks connected, the restored pages
 /// look fresh, and there are demo devices to choose from.
@@ -24,10 +175,30 @@ pub fn seed(snapshot: &mut Snapshot) {
     snapshot.stale = Stale::default();
   }
   snapshot.devices = Arc::new(demo::devices());
-  // To look at the Soloist surfaces: the engine line, and the offer notice.
-  if std::env::var_os(SOLOIST_ENV).is_some() {
+  // To look at the Soloist surfaces: see `SOLOIST_ENV`. Without the variable the settings
+  // are the demo's "nothing set up" ones, so the setup page can still be opened.
+  let flags = scenario().unwrap_or_default();
+  let has = |flag: &str| flags.iter().any(|f| f == flag);
+  snapshot.settings = Arc::new(demo_settings(&flags));
+  if has("soloist") {
     Arc::make_mut(&mut snapshot.playback).engine = Some(PlaybackEngine::Soloist);
+  }
+  if has("offer") {
     Arc::make_mut(&mut snapshot.status).soloist_offer = true;
+  }
+  if has("waiting") {
+    Arc::make_mut(&mut snapshot.status).soloist_pairing = Some("spotagui".to_owned());
+  }
+  if has("downloading") {
+    let message = crate::core::i18n::Language::En
+      .strings()
+      .status
+      .infra
+      .soloist_downloading(42);
+    Arc::make_mut(&mut snapshot.status).message = Some(message);
+  }
+  if has("codec") {
+    Arc::make_mut(&mut snapshot.playback).quality = Some("FLAC 44.1".to_owned());
   }
 }
 
@@ -98,8 +269,33 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
         start(snapshot, &track, now);
       }
     }
+    Action::SetSetting { id, value } => set_row(snapshot, id, value),
+    Action::PressSettingButton { id } if id == super::soloist::PATH => {
+      let view = Arc::make_mut(&mut snapshot.settings);
+      if let Some(button) = view
+        .rows
+        .iter_mut()
+        .find(|row| row.id == *id)
+        .and_then(|row| row.button.as_mut())
+      {
+        button.busy = true;
+      }
+    }
     Action::AnswerSoloistOffer { .. } => Arc::make_mut(&mut snapshot.status).soloist_offer = false,
     Action::DismissSoloistPairing => Arc::make_mut(&mut snapshot.status).soloist_pairing = None,
+    _ => {}
+  }
+}
+
+/// A settings row set in memory: a choice takes the option, the key row says "set" or "not set".
+fn set_row(snapshot: &mut Snapshot, id: &str, input: &SettingInput) {
+  let view = Arc::make_mut(&mut snapshot.settings);
+  let Some(row) = view.rows.iter_mut().find(|row| row.id == id) else {
+    return;
+  };
+  match (&mut row.value, input) {
+    (RowValue::Choice { value, .. }, SettingInput::Text(text)) => *value = text.clone(),
+    (RowValue::Secret { set }, SettingInput::Text(text)) => *set = !text.trim().is_empty(),
     _ => {}
   }
 }
@@ -250,5 +446,47 @@ mod tests {
     assert_eq!(*snapshot.phase, Phase::Running);
     assert!(!snapshot.stale.any());
     assert_eq!(snapshot.devices.len(), 4);
+  }
+}
+
+#[cfg(test)]
+mod soloist_tests {
+  use super::*;
+
+  #[test]
+  fn an_empty_scenario_value_is_the_old_offer_and_soloist_pair_and_flags_split_on_commas() {
+    assert_eq!(parse_scenario(""), vec!["offer", "soloist"]);
+    assert_eq!(parse_scenario("1"), vec!["offer", "soloist"]);
+    assert_eq!(
+      parse_scenario("installed, key,paired"),
+      vec!["installed", "key", "paired"]
+    );
+  }
+
+  #[test]
+  fn the_demo_rows_follow_the_flags_and_the_echo_changes_a_choice_and_the_key_state() {
+    use super::super::soloist::{KEY, PATH, QUALITY};
+    let flags = parse_scenario("installed,downloading,waiting");
+    let view = demo_settings(&flags);
+    assert!(view.installed);
+    assert_eq!(view.pairing, Pairing::Waiting);
+    assert!(view.row(PATH).unwrap().button.as_ref().unwrap().busy);
+    let mut snapshot = Snapshot {
+      settings: Arc::new(view),
+      ..Snapshot::default()
+    };
+    let now = Instant::now();
+    let set = |id: &str, text: &str| Action::SetSetting {
+      id: id.into(),
+      value: SettingInput::Text(text.into()),
+    };
+    echo(&mut snapshot, &set(QUALITY, "High"), now);
+    echo(&mut snapshot, &set(KEY, "abc"), now);
+    let view = &snapshot.settings;
+    assert!(matches!(
+      &view.row(QUALITY).unwrap().value,
+      RowValue::Choice { value, .. } if value == "High"
+    ));
+    assert_eq!(view.row(KEY).unwrap().value, RowValue::Secret { set: true });
   }
 }

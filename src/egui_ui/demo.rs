@@ -111,6 +111,7 @@ pub fn playback() -> SavedPlayback<PlaybackView> {
       device: Some("This computer".into()),
       liked: true,
       engine: None,
+      quality: None,
       shuffle: false,
       repeat: Repeat::Off,
     },

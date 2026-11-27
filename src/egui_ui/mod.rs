@@ -16,6 +16,7 @@ mod onboarding;
 pub mod publish;
 mod settings;
 mod shell;
+mod soloist;
 mod style;
 mod trace;
 mod widgets;
@@ -109,6 +110,7 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
       }
       let mut window = Window::new(ui_link, services.covers, settings, probe, began);
       window.offline = offline;
+      window.shell.content.soloist_open = offline && offline::wants_panel();
       Ok(Box::new(window))
     }),
   )
@@ -124,11 +126,68 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     } else {
       Duration::from_secs(1)
     };
-    if engine.stopped.recv_timeout(grace).is_err() {
-      log::warn!("the engine did not stop within {grace:?}; exiting anyway");
-    }
+    wait_for_engine(&engine.stopped, grace, stop_soloist);
   }
   Ok(())
+}
+
+/// How long the explicit Soloist stop may take, at most, when the engine did not stop in time.
+const SOLOIST_STOP_BOUND: Duration = Duration::from_secs(3);
+
+/// Waits up to `grace` for the engine's orderly shutdown (which stops Soloist itself). When it
+/// does not come, `stop_soloist` runs with its own bound: a Soloist start the engine began while
+/// it was still booting would otherwise outlive this process (its child is `kill_on_drop`, which
+/// does not run on process exit). Either way this returns within `grace` plus that bound.
+fn wait_for_engine(
+  stopped: &mpsc::Receiver<()>,
+  grace: Duration,
+  stop_soloist: impl FnOnce(Duration),
+) {
+  if stopped.recv_timeout(grace).is_err() {
+    log::warn!("the engine did not stop within {grace:?}; stopping Soloist and exiting");
+    stop_soloist(SOLOIST_STOP_BOUND);
+  }
+}
+
+/// Stops the Soloist supervisor from this thread: it refuses any later start, asks a running
+/// child to leave and waits for it, at most `bound`. With no Soloist started it returns at once.
+fn stop_soloist(bound: Duration) {
+  let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+  else {
+    return;
+  };
+  // The supervisor's state is process-wide, so a runtime of our own can wait on it. The outer
+  // timeout is the hard bound.
+  let _ = runtime.block_on(tokio::time::timeout(
+    bound,
+    crate::infra::soloist::supervisor::stop(bound),
+  ));
+}
+
+#[cfg(test)]
+mod quit_tests {
+  use super::*;
+
+  #[test]
+  fn an_engine_that_stops_in_time_needs_no_soloist_stop() {
+    let (tx, rx) = mpsc::channel();
+    tx.send(()).unwrap();
+    let mut stopped = false;
+    wait_for_engine(&rx, Duration::from_secs(5), |_| stopped = true);
+    assert!(!stopped);
+  }
+
+  #[test]
+  fn an_engine_that_does_not_stop_within_the_grace_gets_the_bounded_soloist_stop() {
+    let (_tx, rx) = mpsc::channel::<()>();
+    let began = Instant::now();
+    let mut bound = None;
+    wait_for_engine(&rx, Duration::from_millis(30), |b| bound = Some(b));
+    assert_eq!(bound, Some(SOLOIST_STOP_BOUND));
+    assert!(began.elapsed() < Duration::from_secs(2));
+  }
 }
 
 /// The eframe app: draws the snapshot and passes commands on.

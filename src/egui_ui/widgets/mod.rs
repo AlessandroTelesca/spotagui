@@ -4,6 +4,7 @@
 mod button;
 mod cover;
 pub mod icons;
+pub mod prefs;
 mod row;
 mod slider;
 mod svg;
