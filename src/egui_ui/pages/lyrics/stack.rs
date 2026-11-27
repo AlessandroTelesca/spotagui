@@ -203,9 +203,22 @@ pub struct Stack {
 }
 
 impl Stack {
+  /// Forgets where the lines were: the next frame takes its poses at once (the page was left and
+  /// is shown again).
+  pub fn reset(&mut self) {
+    self.nodes.clear();
+    self.last_quad = None;
+  }
+
+  /// The stack is wanted and its lyrics are synced.
+  pub fn is_on(&self) -> bool {
+    self.shown
+  }
+
   /// Paints the stack in `host`. `time` is the frame's clock in seconds, `position_ms` the
   /// playhead and `offset_ms` the user's lyric nudge. Shows nothing unless the playing track's
-  /// lyrics are synced. Returns true while something moves.
+  /// lyrics are synced. Lines centre on `host` but may run past it: only `clip` cuts them (the
+  /// mock's stack has no `overflow:hidden`). Returns true while something moves.
   #[allow(clippy::too_many_arguments)]
   pub fn show(
     &mut self,
@@ -217,6 +230,7 @@ impl Stack {
     position_ms: u64,
     offset_ms: i64,
     time: f64,
+    clip: Rect,
   ) -> bool {
     let synced = super::situation(view) == super::Situation::Synced;
     let on = wanted && synced;
@@ -256,7 +270,7 @@ impl Stack {
       .as_ref()
       .map_or(0, |item| u64::from(item.duration_ms));
     let q = quad(lines, timing::lyric_time(position_ms, offset_ms), duration);
-    let painter = ui.painter().with_clip_rect(host.intersect(ui.clip_rect()));
+    let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
     let measure = Measure::new(&painter, style::serif(fs));
     // Everything the stack could draw this frame: the three lines and the ones still gliding.
     let mut wanted_lines: Vec<usize> = [q.prev, q.cur, q.next].into_iter().flatten().collect();

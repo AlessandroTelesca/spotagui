@@ -223,6 +223,8 @@ pub struct Feed {
   /// When the capture began to be wanted without being open yet.
   waiting_since: Option<Instant>,
   capturing: bool,
+  /// The page was on screen at the last note.
+  watched: bool,
 }
 
 impl Feed {
@@ -237,6 +239,7 @@ impl Feed {
       self.sounded_at = Some(now);
     }
     self.capturing = capturing;
+    self.watched = watched;
     if capturing || !self.wants_capture(true, now) {
       self.waiting_since = None;
     } else {
@@ -253,7 +256,7 @@ impl Feed {
 
   /// Whether frames should be read now: the capture is open and the page is still on screen.
   pub fn streaming(&self, available: bool, now: Instant) -> bool {
-    self.capturing && self.wants_capture(available, now)
+    self.capturing && self.watched && self.wants_capture(available, now)
   }
 
   pub fn status(&self, available: bool, now: Instant) -> Capture {
@@ -544,6 +547,17 @@ mod tests {
     assert_eq!(feed.status(true, t0 + OPEN_LIMIT), Capture::Open);
     assert_eq!(feed.status(false, t0), Capture::Unavailable);
     assert!(feed.streaming(true, t0 + OPEN_LIMIT));
+  }
+
+  #[test]
+  fn frames_are_read_only_while_the_page_is_shown_though_the_capture_lingers() {
+    let t0 = Instant::now();
+    let mut feed = Feed::default();
+    feed.note(true, true, true, t0);
+    assert!(feed.streaming(true, t0));
+    feed.note(false, true, true, t0 + Duration::from_secs(1));
+    assert!(feed.wants_capture(true, t0 + Duration::from_secs(1)));
+    assert!(!feed.streaming(true, t0 + Duration::from_secs(1)));
   }
 
   #[test]

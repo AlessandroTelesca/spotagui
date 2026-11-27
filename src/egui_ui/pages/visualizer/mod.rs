@@ -22,8 +22,8 @@ use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::viz::{approach, Capture, Levels, Synthetic, VizSlot, BARS, STALE, TINT_TAU};
 use crate::egui_ui::widgets::cover;
 use eframe::egui::{
-  pos2, vec2, Align2, Color32, CornerRadius, Painter, Rect, RichText, Sense, Stroke, StrokeKind,
-  TextureHandle, TextureOptions, Ui, UiBuilder,
+  pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Painter, Rect, RichText, Sense, Stroke,
+  StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder,
 };
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,7 @@ impl State {
   /// The page opens: a cover that is ready shows at once.
   pub fn enter(&mut self) {
     self.backdrop.enter();
+    self.stack.reset();
     self.last_time = None;
   }
 }
@@ -125,7 +126,10 @@ pub fn show(
   let time = ui.input(|input| input.time);
   let dt = state.last_time.map_or(0.0, |last| (time - last) as f32);
   state.last_time = Some(time);
-  env.slot.watch(at);
+  // A minimised window may keep painting on some backends: it is not watching.
+  if ui.input(|input| input.viewport().minimized) != Some(true) {
+    env.slot.watch(at);
+  }
   let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
   // The page uses the track's palette in every colouring mode but Off, which is neutral grey.
   let palette = lyrics.track.unwrap_or(Palette::NEUTRAL);
@@ -269,6 +273,7 @@ pub fn show(
     position,
     lyrics.offset_ms,
     time,
+    area,
   );
 
   head(
@@ -288,7 +293,8 @@ pub fn show(
   // Every frame while something moves; a playing page with nothing to hear still ticks the sweep.
   if !settled || colours_moving || room_moving || moving {
     ui.ctx().request_repaint();
-  } else if playing {
+  } else if playing && (env.style == VizStyle::Glow || state.stack.is_on()) {
+    // The drift of the glow's cover and the lyric sweep need frames; resting bars do not.
     ui.ctx().request_repaint_after(SWEEP_FRAME);
   }
 }
@@ -378,7 +384,9 @@ fn head(
       return;
     }
     ui.add_space(14.0);
-    ui.horizontal(|ui| {
+    // `align-items: center`: a row exactly as tall as the cover, its text centred on it.
+    let row = vec2(ui.available_width(), cover_side);
+    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
       ui.spacing_mut().item_spacing.x = 0.0;
       // `margin: 14px 0 0 12px`, and no left margin on a small window.
       ui.add_space(if cover_side < 96.0 { 0.0 } else { 12.0 });
@@ -390,8 +398,11 @@ fn head(
       cover(ui, palette, covers, url, Size::Card, cover_side, 18.0, true);
       ui.add_space(14.0);
       if let Some(item) = &view.playback.item {
-        ui.vertical(|ui| {
+        let text = vec2(ui.available_width(), cover_side);
+        ui.allocate_ui_with_layout(text, Layout::top_down(Align::Min), |ui| {
           ui.spacing_mut().item_spacing.y = 0.0;
+          // Centred on the cover by hand (two lines of about 1.2 x their font size).
+          ui.add_space(((cover_side - (16.8 + 14.0) * 1.2) / 2.0).max(0.0));
           ui.label(
             RichText::new(&item.title)
               .font(style::semibold(16.8))

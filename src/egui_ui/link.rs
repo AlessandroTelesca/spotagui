@@ -92,6 +92,11 @@ impl Shared {
     change(&mut self.lock());
   }
 
+  /// Wake the window for a repaint without changing the snapshot (a new visualizer frame).
+  pub fn wake(&self) {
+    self.ctx.request_repaint();
+  }
+
   /// Ask the window to close (a signal stopped the engine).
   pub fn close_window(&self) {
     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);

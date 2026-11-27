@@ -324,6 +324,7 @@ async fn serve_until_quit(
       _ = frames.tick(), if feed.streaming(available, Instant::now()) => {
         if let Some(spectrum) = driver.spectrum(BARS) {
           shared.viz.publish(&spectrum.bands, Instant::now());
+          shared.wake();
         }
       }
       // A command or a request that the pump has answered shows at once, not at the next tick.
@@ -409,34 +410,25 @@ fn sounding(app: &App) -> bool {
 }
 
 /// `--probe-viz [SECONDS]`: opens the engine's audio capture (the visualizer's own: PipeWire, the
-/// cpal fallback) without logging in or starting Spotify, and prints one line a second with the
-/// peak bar and the three band averages, then closes it and exits. Returns an error when the
-/// capture never opened.
+/// cpal fallback) directly, with no driver, no config and no scripts, and prints one line a
+/// second with the peak bar and the three band averages, then closes it and exits.
 fn probe_viz(seconds: u64) -> Result<()> {
   bootstrap::init_audio_backend();
   let available = crate::gui::visualizer::AVAILABLE;
   println!("[probe-viz] capture available on this build: {available}; reading for {seconds} s");
-  let mut app = App::default();
-  let mut driver = Driver::new(None, None);
+  let capture = if available {
+    crate::infra::audio::AudioCaptureManager::new(BARS)
+  } else {
+    None
+  };
   let began = Instant::now();
-  let mut last_tick = began;
   let mut last_line = began;
   let (mut peak, mut sums, mut reads) = (0.0_f32, [0.0_f32; 3], 0_u32);
-  let (mut opened, mut seen_audio) = (false, false);
+  let mut seen_audio = false;
   while began.elapsed() < Duration::from_secs(seconds) {
     std::thread::sleep(VIZ_FRAME);
     let now = Instant::now();
-    // The tick opens, polls and closes the capture; its rate is the engine's, 250 ms here.
-    if now.duration_since(last_tick) >= Duration::from_millis(250) || !opened {
-      driver.tick(
-        &mut app,
-        now - last_tick,
-        tick_env(now, available.then_some(VizNeed::Samples)),
-      );
-      last_tick = now;
-    }
-    opened |= app.audio_capture_active;
-    if let Some(spectrum) = driver.spectrum(BARS) {
+    if let Some(spectrum) = capture.as_ref().and_then(|c| c.get_spectrum(BARS)) {
       let bands = viz::fold_bands(&spectrum.bands);
       peak = peak.max(spectrum.bands.iter().copied().fold(0.0, f32::max));
       for (sum, band) in sums.iter_mut().zip(bands) {
@@ -457,7 +449,7 @@ fn probe_viz(seconds: u64) -> Result<()> {
       println!(
         "[probe-viz] t={:>2}s capture={} peak={:.3} bass={:.3} mids={:.3} highs={:.3} reads={}",
         began.elapsed().as_secs(),
-        if app.audio_capture_active {
+        if capture.as_ref().is_some_and(|c| c.is_active()) {
           "open"
         } else {
           "closed"
@@ -471,15 +463,8 @@ fn probe_viz(seconds: u64) -> Result<()> {
       (peak, sums, reads) = (0.0, [0.0; 3], 0);
     }
   }
-  // Closing it: a tick with nothing wanted drops the capture.
-  driver.tick(
-    &mut app,
-    last_tick.elapsed(),
-    tick_env(Instant::now(), None),
-  );
-  println!(
-    "[probe-viz] closed: capture active after close = {}; heard audio = {seen_audio}; opened = {opened}",
-    app.audio_capture_active
-  );
+  let opened = capture.is_some();
+  drop(capture);
+  println!("[probe-viz] closed; heard audio = {seen_audio}; opened = {opened}");
   Ok(())
 }
