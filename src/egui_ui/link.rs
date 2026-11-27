@@ -97,6 +97,8 @@ pub struct EngineLink {
   pub pages: Arc<Pages>,
   pub inbox: UnboundedReceiver<Inbound>,
   pub questions: Arc<Questions>,
+  /// spotagui's own settings: the startup question stores its answer there.
+  pub settings: Arc<super::settings::SettingsHandle>,
 }
 
 /// Both halves of a new link, for the window `ctx` belongs to.
@@ -104,6 +106,7 @@ pub fn pair(
   ctx: egui::Context,
   language: crate::core::i18n::Language,
   pages: Arc<Pages>,
+  settings: Arc<super::settings::SettingsHandle>,
 ) -> (UiLink, EngineLink) {
   let shared = Shared::new(ctx);
   let questions = Arc::new(Questions::new(Arc::clone(&shared), language));
@@ -119,6 +122,7 @@ pub fn pair(
       pages,
       inbox: rx,
       questions,
+      settings,
     },
   )
 }

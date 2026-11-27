@@ -47,6 +47,9 @@ settings! {
   texture_cache_mb: u64 = 96,
   /// Size cap of the page snapshot folder on disk.
   page_cache_mb: u64 = 64,
+  /// The user chose the built-in librespot player over Soloist: the startup question about it
+  /// is never asked again.
+  keep_librespot: bool = false,
 }
 
 /// Reads `<dir>/settings.yml`. A missing file gives the defaults; a broken one is renamed to
@@ -170,6 +173,20 @@ mod tests {
       (512, 96, 64)
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+  }
+
+  #[test]
+  fn keep_librespot_defaults_to_false_survives_a_reload_and_an_old_file_without_it_loads() {
+    assert!(!Settings::default().keep_librespot);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(FILE), "cover_cache_mb: 10\n").unwrap();
+    assert!(!load(dir.path()).keep_librespot);
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), load(dir.path()));
+    handle.update(|s| s.keep_librespot = true);
+    handle.wait_saved();
+    let reloaded = load(dir.path());
+    assert!(reloaded.keep_librespot);
+    assert_eq!(reloaded.cover_cache_mb, 10);
   }
 
   #[test]

@@ -8,6 +8,7 @@ pub mod cache;
 mod content;
 pub mod demo;
 mod dirs;
+pub mod engine_choice;
 pub mod link;
 pub mod model;
 mod now;
@@ -25,7 +26,10 @@ use cache::Covers;
 use eframe::egui;
 pub use link::{EngineLink, Inbound};
 pub use model::Phase;
+pub use onboarding::Questions;
+pub use settings::SettingsHandle;
 
+use crate::core::action::{Action, SettingInput};
 use anyhow::{anyhow, Result};
 use link::{pair, Command, UiLink};
 use model::PLAYHEAD_REPAINT;
@@ -96,7 +100,12 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
       }
       let settings =
         settings::SettingsHandle::new(dirs.map(|dirs| dirs.config).unwrap_or_default(), loaded);
-      let (ui_link, engine_link) = pair(cc.egui_ctx.clone(), language, Arc::clone(&services.pages));
+      let (ui_link, engine_link) = pair(
+        cc.egui_ctx.clone(),
+        language,
+        Arc::clone(&services.pages),
+        Arc::clone(&settings),
+      );
       let restored = Instant::now();
       engine_link
         .shared
@@ -111,6 +120,8 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
       let mut window = Window::new(ui_link, services.covers, settings, probe, began);
       window.offline = offline;
       window.shell.content.soloist_open = offline && offline::wants_panel();
+      // The offline scenarios keep their screens unless they ask to see the panel open itself.
+      window.shell.content.auto_opened = offline && !offline::wants_auto_panel();
       Ok(Box::new(window))
     }),
   )
@@ -194,8 +205,7 @@ mod quit_tests {
 struct Window {
   link: UiLink,
   covers: Covers,
-  /// The loaded settings and their setter; the regions that get settings UI read it.
-  #[allow(dead_code)]
+  /// The loaded settings and their setter.
   settings: Arc<settings::SettingsHandle>,
   shell: shell::State,
   /// The colours the regions draw with; the theming step replaces the neutral ones.
@@ -232,6 +242,13 @@ impl Window {
   fn dispatch(&self, commands: Vec<Command>) {
     for command in commands {
       match command {
+        Command::Answer { yes, .. } if self.offline => {
+          // No engine and no settings file: only the screen changes.
+          self
+            .link
+            .shared
+            .update(|snapshot| offline::answer_startup_question(snapshot, yes));
+        }
         Command::Act(action) if self.offline => {
           let now = Instant::now();
           self
@@ -240,6 +257,18 @@ impl Window {
             .update(|snapshot| offline::echo(snapshot, &action, now));
         }
         Command::Act(action) => {
+          // Back to librespot in the panel: the startup question must not fight that choice.
+          if let Action::SetSetting {
+            id,
+            value: SettingInput::Text(value),
+          } = &*action
+          {
+            if engine_choice::is_switch_to_librespot(id, value) {
+              self
+                .settings
+                .update(|settings| settings.keep_librespot = true);
+            }
+          }
           let _ = self.link.inbox.send(Inbound::Action(action));
         }
         Command::Answer { seq, yes } => self.link.questions.answer(seq, yes),

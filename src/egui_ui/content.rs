@@ -2,10 +2,12 @@
 //! is saying or asking (the Spotify pairing link, a yes/no question), and the engine's status
 //! line. Later steps replace its body with the pages; the entry point stays.
 
+use super::engine_choice;
 use super::link::Command;
 use super::model::{ConnectionView, OnboardingView, Phase, PlaybackEngine, Snapshot, StatusView};
 use super::soloist;
 use super::style::{self, Palette};
+use super::widgets::prefs::{self, Pill};
 use super::widgets::{Icon, IconButton, Tone};
 use crate::core::action::Action;
 use eframe::egui::{Id, Key, RichText, ScrollArea, Ui};
@@ -16,9 +18,17 @@ pub struct State {
   /// The Soloist setup panel replaces the page.
   pub soloist_open: bool,
   pub soloist: soloist::State,
+  /// The panel has opened by itself in this run (it does so once, and the user can close it).
+  pub auto_opened: bool,
 }
 
 pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) -> Vec<Command> {
+  if *view.phase == Phase::Running
+    && engine_choice::open_panel_now(&view.settings, state.auto_opened)
+  {
+    state.auto_opened = true;
+    state.soloist_open = true;
+  }
   if state.soloist_open {
     return soloist_page(ui, view, state, palette);
   }
@@ -54,7 +64,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
           ui.add_space(8.0);
           ui.label(RichText::new(text).color(style::TEXT_2));
         }
-        onboarding(ui, &view.onboarding, &mut commands);
+        onboarding(ui, &view.onboarding, palette, &mut commands);
         if *view.phase == Phase::Running {
           show_soloist_notices(ui, &view.status, state, &mut commands);
         }
@@ -187,7 +197,7 @@ fn quiet(ui: &mut Ui, text: &str) {
   );
 }
 
-fn onboarding(ui: &mut Ui, view: &OnboardingView, commands: &mut Vec<Command>) {
+fn onboarding(ui: &mut Ui, view: &OnboardingView, palette: &Palette, commands: &mut Vec<Command>) {
   if view.transcript.is_empty() && view.pending.is_none() {
     return;
   }
@@ -199,6 +209,24 @@ fn onboarding(ui: &mut Ui, view: &OnboardingView, commands: &mut Vec<Command>) {
     ui.add_space(12.0);
     ui.label(RichText::new(&question.title).font(style::semibold(16.0)));
     ui.label(RichText::new(&question.body).color(style::TEXT_2));
+    if let Some((yes, no)) = &question.labels {
+      ui.add_space(8.0);
+      ui.horizontal(|ui| {
+        if prefs::pill_button(ui, palette, yes, true, Pill::Primary).clicked() {
+          commands.push(Command::Answer {
+            seq: question.seq,
+            yes: true,
+          });
+        }
+        if prefs::pill_button(ui, palette, no, true, Pill::Quiet).clicked() {
+          commands.push(Command::Answer {
+            seq: question.seq,
+            yes: false,
+          });
+        }
+      });
+      return;
+    }
     ui.add_space(4.0);
     ui.label(RichText::new(&question.question).font(style::medium(14.0)));
     ui.horizontal(|ui| {
@@ -427,6 +455,7 @@ mod tests {
     let mut state = State {
       soloist_open: true,
       soloist: soloist::State::typed("half-typed"),
+      auto_opened: true,
     };
     run_page(&mut state, vec![escape()]);
     assert!(!state.soloist_open);
@@ -438,6 +467,7 @@ mod tests {
     let mut state = State {
       soloist_open: true,
       soloist: soloist::State::editing_with("x"),
+      auto_opened: true,
     };
     run_page(&mut state, vec![escape()]);
     assert!(state.soloist_open);

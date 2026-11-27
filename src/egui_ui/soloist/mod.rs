@@ -250,12 +250,16 @@ fn engine_section(
   };
   prefs::heading(ui, palette, "Playback engine");
   let width = prefs::control_width(ui.available_width());
+  let mut notes = hint_note(row);
+  if let Some(warning) = super::engine_choice::librespot_warning(settings) {
+    notes.push(Note::new(warning, Tone::Bad));
+  }
   prefs::row(
     ui,
     palette,
     &row.name,
     &row.description,
-    &hint_note(row),
+    &notes,
     width,
     |ui| choice_control(ui, palette, row, true, commands),
   );

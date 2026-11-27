@@ -103,6 +103,7 @@ async fn engine(link: EngineLink) -> Result<()> {
     pages,
     inbox,
     questions,
+    settings,
   } = link;
   bootstrap::init_audio_backend();
   bootstrap::install_panic_hook();
@@ -129,7 +130,12 @@ async fn engine(link: EngineLink) -> Result<()> {
     no_update: true,
   };
   // The window answers the first-launch questions, so it is already up before boot asks them.
-  let boot = bootstrap::boot(options, questions, &mut instance_lock).await?;
+  let mut boot = bootstrap::boot(options, questions.clone(), &mut instance_lock).await?;
+  // Nothing has started a player yet: this is the one place to ask before librespot could.
+  if !hold_for_engine_choice(&mut boot, &questions, &settings).await? {
+    // The window closed while the question was open: quit without starting native streaming.
+    return Ok(());
+  }
   let FrontendHandles {
     app,
     user_config,
@@ -151,6 +157,90 @@ async fn engine(link: EngineLink) -> Result<()> {
     shared.close_window();
   }
   Ok(())
+}
+
+/// Soloist is compiled in and Spotify ships a build for this system.
+fn soloist_available() -> bool {
+  cfg!(feature = "soloist") && !cfg!(all(target_os = "macos", target_arch = "x86_64"))
+}
+
+/// Between `boot` (the config is loaded, no player started) and `prepare_frontend` (which starts
+/// librespot or Soloist from `boot.user_config`): when the engine is librespot and the user has
+/// not told spotagui to keep it, asks in the window and holds the startup until answered.
+///
+/// "Use Soloist" sets the engine on the `App` through its own settings write (`config.yml`, so
+/// spotatui sees it too), mirrors it into `boot.user_config` (the copy `prepare_frontend`
+/// reads, which equals what was just persisted) and drops the `ApplyPlaybackEngine` that write
+/// queued, because the startup itself starts Soloist. "Keep" stores `keep_librespot`.
+/// Returns false when the window closed before an answer.
+async fn hold_for_engine_choice(
+  boot: &mut bootstrap::Boot,
+  questions: &Arc<egui_ui::Questions>,
+  settings: &Arc<egui_ui::SettingsHandle>,
+) -> Result<bool> {
+  use egui_ui::engine_choice::{self, Answer};
+  let facts = engine_choice::StartupFacts {
+    engine_is_librespot: boot.user_config.behavior.playback_engine
+      == crate::core::user_config::PlaybackEngine::Librespot,
+    soloist_available: soloist_available(),
+    streaming_on: boot.user_config.behavior.enable_streaming && boot.spotify.is_some(),
+    keep_librespot: settings.get().keep_librespot,
+  };
+  if !engine_choice::should_ask(facts) {
+    return Ok(true);
+  }
+  let asker = Arc::clone(questions);
+  let reply = tokio::task::spawn_blocking(move || {
+    asker.ask_choice(
+      engine_choice::QUESTION_TITLE,
+      engine_choice::QUESTION_BODY,
+      engine_choice::USE_SOLOIST,
+      engine_choice::KEEP_BUILT_IN,
+    )
+  })
+  .await?;
+  let use_soloist = match reply {
+    Ok(use_soloist) => use_soloist,
+    Err(_) if questions.is_window_closed() => return Ok(false),
+    Err(e) => return Err(e),
+  };
+  let effect = engine_choice::effect(if use_soloist {
+    Answer::UseSoloist
+  } else {
+    Answer::KeepBuiltIn
+  });
+  if effect.store_keep_librespot {
+    settings.update(|settings| settings.keep_librespot = true);
+    settings.wait_saved();
+  }
+  if effect.engine_becomes_soloist {
+    use crate::core::user_config::PlaybackEngine;
+    {
+      let mut app = boot.app.lock().await;
+      app.apply(crate::core::action::Action::SetSetting {
+        id: engine_choice::ENGINE_ROW.to_owned(),
+        value: crate::core::action::SettingInput::Text(engine_choice::SOLOIST.to_owned()),
+      });
+      if app.user_config.behavior.playback_engine != PlaybackEngine::Soloist {
+        return Err(anyhow::anyhow!(
+          "could not switch the playback engine to Soloist; the built-in player was not started"
+        ));
+      }
+    }
+    boot.user_config.behavior.playback_engine = PlaybackEngine::Soloist;
+    // The startup starts Soloist; the switch the write queued would start it a second time.
+    let mut others = Vec::new();
+    while let Ok(event) = boot.sync_io_rx.try_recv() {
+      if !matches!(event, IoEvent::ApplyPlaybackEngine) {
+        others.push(event);
+      }
+    }
+    let mut app = boot.app.lock().await;
+    for event in others {
+      app.dispatch(event);
+    }
+  }
+  Ok(true)
 }
 
 /// Why the loop ended: the window closed, or a signal asked the process to stop.

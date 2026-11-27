@@ -4,9 +4,10 @@
 //! repeat, device, queue edits, playing a queue or history row). Nothing is saved or sent.
 
 use super::demo;
+use super::engine_choice;
 use super::model::{
-  ChoiceOption, NowPlaying, Pairing, Phase, PlaybackEngine, Position, RowButton, RowValue,
-  SettingRow, SettingsView, Snapshot, Stale,
+  ChoiceOption, NowPlaying, Pairing, Phase, PlaybackEngine, Position, Question, RowButton,
+  RowValue, SettingRow, SettingsView, Snapshot, Stale,
 };
 use super::publish::soloist_texts;
 use crate::core::action::{Action, SettingInput};
@@ -20,7 +21,9 @@ const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
 /// Soloist scenarios, a comma separated list (an empty value or `1` means `offer,soloist`):
 /// `offer` the refused-keys notice, `soloist` the Soloist engine plays, `installed` the player is
 /// downloaded, `downloading` a download runs, `key` an API key is saved, `waiting` / `paired` the
-/// pairing state, `codec` the bar shows `FLAC 44.1`, `panel` opens the setup page.
+/// pairing state, `codec` the bar shows `FLAC 44.1`, `panel` opens the setup page, `ask` the startup question (before the engine starts; answering
+/// it plays out its effect on the screen), `autopanel` lets the page open itself when Soloist is
+/// the engine and not set up.
 const SOLOIST_ENV: &str = "SPOTAGUI_OFFLINE_SOLOIST";
 
 fn scenario() -> Option<Vec<String>> {
@@ -39,6 +42,15 @@ fn parse_scenario(value: &str) -> Vec<String> {
     .split(',')
     .map(|word| word.trim().to_owned())
     .collect()
+}
+
+/// Whether the scenario lets the setup page open by itself (`ask`, `autopanel`).
+pub fn wants_auto_panel() -> bool {
+  scenario().is_some_and(|flags| {
+    flags
+      .iter()
+      .any(|flag| flag == "ask" || flag == "autopanel")
+  })
 }
 
 /// Whether the scenario asks for the setup page to be open at the start.
@@ -170,6 +182,10 @@ fn demo_settings(flags: &[String]) -> SettingsView {
 /// The state the offline window starts from: the engine looks connected, the restored pages
 /// look fresh, and there are demo devices to choose from.
 pub fn seed(snapshot: &mut Snapshot) {
+  seed_with(snapshot, &scenario().unwrap_or_default());
+}
+
+fn seed_with(snapshot: &mut Snapshot, flags: &[String]) {
   snapshot.phase = Arc::new(Phase::Running);
   if std::env::var_os(STALE_ENV).is_none() {
     snapshot.stale = Stale::default();
@@ -177,9 +193,8 @@ pub fn seed(snapshot: &mut Snapshot) {
   snapshot.devices = Arc::new(demo::devices());
   // To look at the Soloist surfaces: see `SOLOIST_ENV`. Without the variable the settings
   // are the demo's "nothing set up" ones, so the setup page can still be opened.
-  let flags = scenario().unwrap_or_default();
   let has = |flag: &str| flags.iter().any(|f| f == flag);
-  snapshot.settings = Arc::new(demo_settings(&flags));
+  snapshot.settings = Arc::new(demo_settings(flags));
   if has("soloist") {
     Arc::make_mut(&mut snapshot.playback).engine = Some(PlaybackEngine::Soloist);
   }
@@ -197,8 +212,40 @@ pub fn seed(snapshot: &mut Snapshot) {
       .soloist_downloading(42);
     Arc::make_mut(&mut snapshot.status).message = Some(message);
   }
+  if has("ask") {
+    // The engine holds its startup until the question is answered.
+    snapshot.phase = Arc::new(Phase::Connecting);
+    Arc::make_mut(&mut snapshot.onboarding).pending = Some(Question {
+      seq: 1,
+      title: engine_choice::QUESTION_TITLE.to_owned(),
+      body: engine_choice::QUESTION_BODY.to_owned(),
+      question: String::new(),
+      labels: Some((
+        engine_choice::USE_SOLOIST.to_owned(),
+        engine_choice::KEEP_BUILT_IN.to_owned(),
+      )),
+    });
+  }
   if has("codec") {
     Arc::make_mut(&mut snapshot.playback).quality = Some("FLAC 44.1".to_owned());
+  }
+}
+
+/// The startup question answered: the screen goes on as the engine's start would, in memory.
+pub fn answer_startup_question(snapshot: &mut Snapshot, use_soloist: bool) {
+  let answer = if use_soloist {
+    engine_choice::Answer::UseSoloist
+  } else {
+    engine_choice::Answer::KeepBuiltIn
+  };
+  Arc::make_mut(&mut snapshot.onboarding).pending = None;
+  snapshot.phase = Arc::new(Phase::Running);
+  if engine_choice::effect(answer).engine_becomes_soloist {
+    set_row(
+      snapshot,
+      super::soloist::ENGINE,
+      &SettingInput::Text(engine_choice::SOLOIST.to_owned()),
+    );
   }
 }
 
@@ -452,6 +499,23 @@ mod tests {
 #[cfg(test)]
 mod soloist_tests {
   use super::*;
+
+  #[test]
+  fn the_ask_scenario_shows_the_question_and_each_answer_clears_it_on_screen() {
+    let flags = parse_scenario("ask");
+    let mut snapshot = Snapshot::default();
+    seed_with(&mut snapshot, &flags);
+    assert_eq!(*snapshot.phase, Phase::Connecting);
+    assert!(snapshot.onboarding.pending.is_some());
+    let mut keep = snapshot.clone();
+    answer_startup_question(&mut keep, false);
+    assert_eq!(keep.onboarding.pending, None);
+    assert!(engine_choice::librespot_warning(&keep.settings).is_some());
+    answer_startup_question(&mut snapshot, true);
+    assert_eq!(snapshot.onboarding.pending, None);
+    assert!(engine_choice::librespot_warning(&snapshot.settings).is_none());
+    assert!(engine_choice::open_panel_now(&snapshot.settings, false));
+  }
 
   #[test]
   fn an_empty_scenario_value_is_the_old_offer_and_soloist_pair_and_flags_split_on_commas() {

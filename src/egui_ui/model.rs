@@ -314,6 +314,8 @@ pub struct Question {
   pub title: String,
   pub body: String,
   pub question: String,
+  /// Labels of the answering buttons (yes, no) when the plain Yes and No do not say it.
+  pub labels: Option<(String, String)>,
 }
 
 /// The playback position at the moment the engine read it. It is not part of the

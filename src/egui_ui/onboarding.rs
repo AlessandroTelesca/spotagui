@@ -42,6 +42,53 @@ impl Questions {
     }
   }
 
+  /// Shows a question with its own button labels (`yes`, `no`) and blocks until one answers:
+  /// true for the first. Errors when the window closes first. Never call it on a runtime worker.
+  pub fn ask_choice(&self, title: &str, body: &str, yes: &str, no: &str) -> Result<bool> {
+    self.ask_with(
+      title.to_owned(),
+      body.to_owned(),
+      String::new(),
+      Some((yes.to_owned(), no.to_owned())),
+    )
+  }
+
+  fn ask_with(
+    &self,
+    title: String,
+    body: String,
+    question: String,
+    labels: Option<(String, String)>,
+  ) -> Result<bool> {
+    let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+    self.change(|view| {
+      view.pending = Some(Question {
+        seq,
+        title,
+        body,
+        question,
+        labels,
+      });
+    });
+    let replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
+    let answer = loop {
+      match replies.recv_timeout(Duration::from_millis(250)) {
+        Ok((reply, yes)) if reply == seq => break Ok(yes),
+        Ok(_stale) => {}
+        Err(_) if self.shared.is_closed() => break Err(anyhow!("the window was closed")),
+        Err(_) => {}
+      }
+    };
+    drop(replies);
+    self.change(|view| view.pending = None);
+    answer
+  }
+
+  /// The window is closing.
+  pub fn is_window_closed(&self) -> bool {
+    self.shared.is_closed()
+  }
+
   fn view(&self) -> std::sync::MutexGuard<'_, OnboardingView> {
     self.view.lock().unwrap_or_else(PoisonError::into_inner)
   }
@@ -86,32 +133,11 @@ impl Onboarding for Questions {
       body,
       question,
     } = prompt.clone();
-    let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-    self.change(|view| {
-      view.pending = Some(Question {
-        seq,
-        title,
-        body,
-        question,
-      });
-    });
-    let replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
-    let answer = loop {
-      match replies.recv_timeout(Duration::from_millis(250)) {
-        Ok((reply, yes)) if reply == seq => break Ok(yes),
-        Ok(_stale) => {}
-        Err(_) if self.shared.is_closed() => break Err(anyhow!("the window was closed")),
-        Err(_) => {}
-      }
-    };
-    drop(replies);
-    self.change(|view| view.pending = None);
-    answer.map(|yes| {
-      if yes {
-        OnboardingAnswer::Yes
-      } else {
-        OnboardingAnswer::No
-      }
+    let yes = self.ask_with(title, body, question, None)?;
+    Ok(if yes {
+      OnboardingAnswer::Yes
+    } else {
+      OnboardingAnswer::No
     })
   }
 
@@ -171,6 +197,22 @@ mod tests {
 
     assert_eq!(asker.join().unwrap().unwrap(), OnboardingAnswer::Yes);
     assert_eq!(questions.shared.snapshot().onboarding.pending, None);
+  }
+
+  #[test]
+  fn a_choice_question_carries_its_button_labels_and_a_click_answers_it() {
+    let questions = questions();
+    let asker = {
+      let questions = Arc::clone(&questions);
+      std::thread::spawn(move || questions.ask_choice("T", "B", "Use it", "Keep"))
+    };
+    let question = open_question(&questions);
+    assert_eq!(
+      question.labels,
+      Some(("Use it".to_owned(), "Keep".to_owned()))
+    );
+    questions.answer(question.seq, false);
+    assert!(!asker.join().unwrap().unwrap());
   }
 
   #[test]
