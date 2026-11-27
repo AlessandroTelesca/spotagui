@@ -1,8 +1,35 @@
 //! The few small custom widgets the regions share: a horizontal slider and the transport icons.
 
+use super::cache::{Covers, Size};
 use super::style;
 use eframe::egui;
 use eframe::egui::{pos2, vec2, Color32, Rect, Response, Sense, Shape, Stroke, Ui};
+
+/// A square cover of `side` points: the texture once it is ready, a flat placeholder while it
+/// loads or when there is no cover.
+pub fn cover(
+  ui: &mut Ui,
+  covers: &Covers,
+  url: Option<&str>,
+  bucket: Size,
+  side: f32,
+  radius: f32,
+) {
+  let side = side.max(0.0);
+  match url.and_then(|url| covers.get(url, bucket)) {
+    Some(texture) => {
+      ui.add(
+        egui::Image::from_texture(&texture)
+          .fit_to_exact_size(vec2(side, side))
+          .corner_radius(radius),
+      );
+    }
+    None => {
+      let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+      ui.painter().rect_filled(rect, radius, style::FILL);
+    }
+  }
+}
 
 /// What a [`slider`] saw this frame, as a fraction of its width.
 #[derive(Debug, Clone, Copy, PartialEq)]

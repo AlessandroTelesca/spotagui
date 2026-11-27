@@ -16,6 +16,9 @@ pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
         ui.label(
           RichText::new(connection_text(&view.phase, &view.connection)).font(style::serif(32.0)),
         );
+        if view.stale.any() {
+          quiet(ui, "Last session");
+        }
         if let Some(device) = view
           .playback
           .device

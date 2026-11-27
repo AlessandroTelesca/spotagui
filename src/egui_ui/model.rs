@@ -44,6 +44,13 @@ pub struct PlaybackView {
   pub liked: bool,
 }
 
+/// What is saved for the playback page: the view and where the playhead was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedPlayback<V> {
+  pub view: V,
+  pub position_ms: u64,
+}
+
 /// The queue: what the Spotify queue holds, and what the native cross-source queue holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QueueView {
@@ -140,6 +147,20 @@ impl Position {
 /// A position further than this from the extrapolated one counts as a jump.
 const JUMP_MS: u64 = 1500;
 
+/// Which views still show what the last session saved, because the engine has not published a
+/// fresh one yet. A page's flag clears when its view is replaced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stale {
+  pub playback: bool,
+  pub queue: bool,
+}
+
+impl Stale {
+  pub fn any(&self) -> bool {
+    self.playback || self.queue
+  }
+}
+
 /// Everything the window draws, cloned cheaply at the start of a frame.
 #[derive(Clone)]
 pub struct Snapshot {
@@ -151,6 +172,7 @@ pub struct Snapshot {
   pub connection: Arc<ConnectionView>,
   pub onboarding: Arc<OnboardingView>,
   pub position: Position,
+  pub stale: Stale,
 }
 
 impl Default for Snapshot {
@@ -164,6 +186,7 @@ impl Default for Snapshot {
       connection: Arc::default(),
       onboarding: Arc::default(),
       position: Position::new(0, Instant::now()),
+      stale: Stale::default(),
     }
   }
 }

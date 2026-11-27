@@ -1,10 +1,11 @@
 //! The bottom bar: the playing item's title and artists, the transport, a scrubber and the
 //! volume. Three nested boxes side by side, each sized from the width the bar is given.
 
+use super::cache::{Covers, Size};
 use super::link::Command;
 use super::model::{PlaybackView, Snapshot};
 use super::style;
-use super::widgets::{glyph_button, slider, Glyph, Slide};
+use super::widgets::{self, glyph_button, slider, Glyph, Slide};
 use crate::core::action::Action;
 use eframe::egui;
 use eframe::egui::{Align, Layout, RichText, Ui};
@@ -47,7 +48,13 @@ fn shown(held: Option<Held>, actual: u64, now: Instant, near: u64) -> u64 {
   }
 }
 
-pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, now: Instant) -> Vec<Command> {
+pub fn show(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  now: Instant,
+) -> Vec<Command> {
   let mut commands = Vec::new();
   for held in [&mut state.seek, &mut state.volume] {
     if held.is_some_and(|held| now >= held.until) {
@@ -61,7 +68,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, now: Instant) -> Ve
   let height = total.y;
   ui.horizontal(|ui| {
     column(ui, side, height, Layout::top_down(Align::Min), |ui| {
-      item_text(ui, &view.playback)
+      item_text(ui, &view.playback, covers)
     });
     column(ui, middle, height, Layout::top_down(Align::Center), |ui| {
       transport(ui, view, state, now, &mut commands)
@@ -88,29 +95,39 @@ fn column(ui: &mut Ui, width: f32, height: f32, layout: Layout, add: impl FnOnce
   });
 }
 
-fn item_text(ui: &mut Ui, playback: &PlaybackView) {
-  ui.vertical(|ui| {
-    ui.add_space(8.0);
-    match &playback.item {
-      Some(item) => {
-        ui.add(egui::Label::new(RichText::new(&item.title).font(style::medium(14.0))).truncate());
-        ui.add(
-          egui::Label::new(
-            RichText::new(item.artists.join(", "))
-              .font(style::regular(12.0))
-              .color(style::TEXT_2),
-          )
-          .truncate(),
-        );
+fn item_text(ui: &mut Ui, playback: &PlaybackView, covers: &Covers) {
+  ui.horizontal(|ui| {
+    let url = playback
+      .item
+      .as_ref()
+      .and_then(|item| item.image_url.as_deref());
+    ui.vertical(|ui| {
+      ui.add_space(14.0);
+      widgets::cover(ui, covers, url, Size::Thumb, 56.0, 6.0);
+    });
+    ui.vertical(|ui| {
+      ui.add_space(8.0);
+      match &playback.item {
+        Some(item) => {
+          ui.add(egui::Label::new(RichText::new(&item.title).font(style::medium(14.0))).truncate());
+          ui.add(
+            egui::Label::new(
+              RichText::new(item.artists.join(", "))
+                .font(style::regular(12.0))
+                .color(style::TEXT_2),
+            )
+            .truncate(),
+          );
+        }
+        None => {
+          ui.label(
+            RichText::new("Nothing playing")
+              .font(style::regular(13.0))
+              .color(style::TEXT_3),
+          );
+        }
       }
-      None => {
-        ui.label(
-          RichText::new("Nothing playing")
-            .font(style::regular(13.0))
-            .color(style::TEXT_3),
-        );
-      }
-    }
+    });
   });
 }
 

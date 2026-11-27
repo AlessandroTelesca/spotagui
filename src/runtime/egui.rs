@@ -78,6 +78,7 @@ fn spawn_engine(link: EngineLink) -> Engine {
 async fn engine(link: EngineLink) -> Result<()> {
   let EngineLink {
     shared,
+    pages,
     inbox,
     questions,
   } = link;
@@ -117,14 +118,10 @@ async fn engine(link: EngineLink) -> Result<()> {
   shared.update(|snapshot| snapshot.phase = Arc::new(Phase::Running));
   let tick_rate = Duration::from_millis(user_config.behavior.tick_rate_milliseconds);
   let mut driver = Driver::new(mpris, discord);
-  let stop = serve_until_quit(
-    &app,
-    &mut driver,
-    inbox,
-    tick_rate,
-    Publisher::new(Arc::clone(&shared)),
-  )
-  .await;
+  let mut publisher = Publisher::new(Arc::clone(&shared), pages);
+  let stop = serve_until_quit(&app, &mut driver, inbox, tick_rate, &mut publisher).await;
+  // Save where the playhead ended and let the page writer finish before the process goes.
+  publisher.finish(&*app.lock().await);
   app.lock().await.close_io_channel();
   shutdown_frontend(&app, &mut driver, history_collector, |_| {}).await;
   drop(driver);
@@ -147,7 +144,7 @@ async fn serve_until_quit(
   driver: &mut Driver,
   mut inbox: UnboundedReceiver<Inbound>,
   tick_rate: Duration,
-  mut publisher: Publisher,
+  publisher: &mut Publisher,
 ) -> Stop {
   driver.dispatch_startup(&mut *app.lock().await);
   let mut ticks = tokio::time::interval(tick_rate);

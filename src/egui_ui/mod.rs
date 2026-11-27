@@ -4,17 +4,21 @@
 //! engine. Regions of the window live in `bar`, `now` and `content`, laid out by `shell`.
 
 mod bar;
+pub mod cache;
 mod content;
+mod dirs;
 pub mod link;
 pub mod model;
 mod now;
 mod onboarding;
 pub mod publish;
+mod settings;
 mod shell;
 mod style;
 mod trace;
 mod widgets;
 
+use cache::Covers;
 use eframe::egui;
 pub use link::{EngineLink, Inbound};
 pub use model::Phase;
@@ -67,12 +71,33 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     Box::new(move |cc| {
       style::install(&cc.egui_ctx);
       let language = crate::core::i18n::system_language();
-      let (ui_link, engine_link) = pair(cc.egui_ctx.clone(), language);
+      // Our own folders, our own settings, then the caches: all before the engine exists, so
+      // the last session's pages and covers are on screen while it boots.
+      let dirs = dirs::Dirs::resolve();
+      let loaded = dirs
+        .as_ref()
+        .map_or_else(settings::Settings::default, |dirs| {
+          settings::load(&dirs.config)
+        });
+      let services = cache::Services::open(dirs.as_ref(), &loaded, &cc.egui_ctx, !probe);
+      let settings =
+        settings::SettingsHandle::new(dirs.map(|dirs| dirs.config).unwrap_or_default(), loaded);
+      let (ui_link, engine_link) = pair(cc.egui_ctx.clone(), language, Arc::clone(&services.pages));
+      let restored = Instant::now();
+      engine_link
+        .shared
+        .update_quietly(|snapshot| publish::restore(snapshot, &services.pages, restored));
       if let Some(Mode::Engine(start)) = mode.take() {
         let shared = Arc::clone(&engine_link.shared);
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((start(engine_link), shared));
       }
-      Ok(Box::new(Window::new(ui_link, probe, began)))
+      Ok(Box::new(Window::new(
+        ui_link,
+        services.covers,
+        settings,
+        probe,
+        began,
+      )))
     }),
   )
   .map_err(|e| anyhow!("the window failed: {e}"))?;
@@ -97,14 +122,26 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
 /// The eframe app: draws the snapshot and passes commands on.
 struct Window {
   link: UiLink,
+  covers: Covers,
+  /// The loaded settings and their setter; the regions that get settings UI read it.
+  #[allow(dead_code)]
+  settings: Arc<settings::SettingsHandle>,
   shell: shell::State,
   first_frame: FirstFrame,
 }
 
 impl Window {
-  fn new(link: UiLink, probe: bool, began: Instant) -> Self {
+  fn new(
+    link: UiLink,
+    covers: Covers,
+    settings: Arc<settings::SettingsHandle>,
+    probe: bool,
+    began: Instant,
+  ) -> Self {
     Window {
       link,
+      covers,
+      settings,
       shell: shell::State::default(),
       first_frame: FirstFrame {
         probe,
@@ -135,7 +172,7 @@ impl eframe::App for Window {
   fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
     let now = Instant::now();
     let view = self.link.shared.snapshot();
-    let commands = shell::show(ui, &view, &mut self.shell, now);
+    let commands = shell::show(ui, &view, &mut self.shell, &self.covers, now);
     self.dispatch(commands);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {

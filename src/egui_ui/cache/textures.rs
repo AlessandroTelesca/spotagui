@@ -1,0 +1,333 @@
+//! Decoded cover textures. [`TextureStore`] is the GPU-free accounting: a byte cap with
+//! least-recently-used eviction that never drops what the current frame asked for. [`Covers`]
+//! is the service the window uses: `get` returns a texture when it is ready and otherwise
+//! starts the load (disk or network, decode, downscale) on a small pool of worker threads and
+//! repaints the window when it is done. The pool exists as soon as the window does, so a
+//! cover from the last session needs no engine.
+
+use super::covers::Fetcher;
+use super::fnv1a;
+use eframe::egui;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// At most this many covers load (fetch, decode) at a time.
+const WORKERS: usize = 4;
+/// A cover that failed to load is not requested again for this long.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// The sizes a cover is kept at: the edge in pixels is the largest display size of the bucket
+/// at 2x, so one cover is never held at ten sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Size {
+  /// Bottom bar and list rows (40 to 56 points).
+  Thumb,
+  /// Cards (about 160 points).
+  #[allow(dead_code)] // no card yet
+  Card,
+  /// The left column (about 248 points) and later the backdrop.
+  Large,
+}
+
+impl Size {
+  pub fn edge(self) -> u32 {
+    match self {
+      Size::Thumb => 112,
+      Size::Card => 320,
+      Size::Large => 512,
+    }
+  }
+}
+
+struct Entry<H> {
+  handle: H,
+  bytes: usize,
+  /// Ever-growing use counter: the smallest is the least recently used.
+  used: u64,
+  frame: u64,
+}
+
+/// Textures under a byte cap. `H` is the handle (an egui `TextureHandle`; anything in a test).
+pub struct TextureStore<K, H> {
+  entries: HashMap<K, Entry<H>>,
+  bytes: usize,
+  cap: usize,
+  clock: u64,
+}
+
+impl<K: Hash + Eq + Copy, H: Clone> TextureStore<K, H> {
+  pub fn new(cap: usize) -> Self {
+    TextureStore {
+      entries: HashMap::new(),
+      bytes: 0,
+      cap,
+      clock: 0,
+    }
+  }
+
+  /// The handle, marked as used in `frame`.
+  pub fn get(&mut self, key: &K, frame: u64) -> Option<H> {
+    self.clock += 1;
+    let entry = self.entries.get_mut(key)?;
+    entry.used = self.clock;
+    entry.frame = frame;
+    Some(entry.handle.clone())
+  }
+
+  /// Adds a texture (counted as used in `frame`) and evicts the least recently used ones until
+  /// the total fits the cap. Textures used in `frame` stay, so the total can exceed the cap
+  /// only by what a single frame is showing.
+  pub fn insert(&mut self, key: K, handle: H, bytes: usize, frame: u64) {
+    self.clock += 1;
+    let entry = Entry {
+      handle,
+      bytes,
+      used: self.clock,
+      frame,
+    };
+    if let Some(old) = self.entries.insert(key, entry) {
+      self.bytes -= old.bytes;
+    }
+    self.bytes += bytes;
+    while self.bytes > self.cap {
+      let victim = self
+        .entries
+        .iter()
+        .filter(|(_, entry)| entry.frame != frame)
+        .min_by_key(|(_, entry)| entry.used)
+        .map(|(key, _)| *key);
+      let Some(victim) = victim else { break };
+      if let Some(old) = self.entries.remove(&victim) {
+        self.bytes -= old.bytes;
+      }
+    }
+  }
+
+  #[cfg(test)]
+  pub fn bytes(&self) -> usize {
+    self.bytes
+  }
+
+  #[cfg(test)]
+  pub fn len(&self) -> usize {
+    self.entries.len()
+  }
+}
+
+type Key = u64;
+
+fn key(url: &str, size: Size) -> Key {
+  fnv1a(url.as_bytes()) ^ (size.edge() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+struct Job {
+  url: String,
+  size: Size,
+  key: Key,
+}
+
+struct State {
+  store: TextureStore<Key, egui::TextureHandle>,
+  inflight: HashSet<Key>,
+  failed: HashMap<Key, Instant>,
+}
+
+struct Inner {
+  ctx: egui::Context,
+  state: Mutex<State>,
+  fetcher: Fetcher,
+}
+
+/// The window's cover service. Cheap to clone.
+#[derive(Clone)]
+pub struct Covers(Option<(Arc<Inner>, Sender<Job>)>);
+
+impl Covers {
+  /// A service that never loads anything (the first-frame probe, no cache folder).
+  pub fn off() -> Covers {
+    Covers(None)
+  }
+
+  /// Starts the worker pool. `texture_cap` is in bytes.
+  pub fn start(ctx: egui::Context, fetcher: Fetcher, texture_cap: usize) -> Covers {
+    let inner = Arc::new(Inner {
+      ctx,
+      state: Mutex::new(State {
+        store: TextureStore::new(texture_cap),
+        inflight: HashSet::new(),
+        failed: HashMap::new(),
+      }),
+      fetcher,
+    });
+    let (tx, rx) = channel();
+    let rx = Arc::new(Mutex::new(rx));
+    for n in 0..WORKERS {
+      let (inner, rx) = (Arc::clone(&inner), Arc::clone(&rx));
+      let spawned = std::thread::Builder::new()
+        .name(format!("spotagui-cover-{n}"))
+        .spawn(move || work(&inner, &rx));
+      if let Err(e) = spawned {
+        log::warn!("[cache] no cover worker: {e}");
+      }
+    }
+    Covers(Some((inner, tx)))
+  }
+
+  /// The texture for `url` at `size` when it is ready. Otherwise `None`, and the load starts;
+  /// the window is repainted when it finishes. Call it every frame the cover is shown: that
+  /// is what keeps the texture from being evicted.
+  pub fn get(&self, url: &str, size: Size) -> Option<egui::TextureHandle> {
+    let (inner, tx) = self.0.as_ref()?;
+    let key = key(url, size);
+    let frame = inner.ctx.cumulative_frame_nr();
+    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(handle) = state.store.get(&key, frame) {
+      return Some(handle);
+    }
+    let backing_off = state
+      .failed
+      .get(&key)
+      .is_some_and(|at| at.elapsed() < RETRY_AFTER);
+    if !backing_off && state.inflight.insert(key) {
+      let _ = tx.send(Job {
+        url: url.to_owned(),
+        size,
+        key,
+      });
+    }
+    None
+  }
+}
+
+fn work(inner: &Inner, jobs: &Mutex<Receiver<Job>>) {
+  loop {
+    // The pool ends when the last `Covers` (the sender) is gone.
+    let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
+    let Ok(job) = job else { return };
+    let loaded = load(inner, &job);
+    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.inflight.remove(&job.key);
+    match loaded {
+      Ok(handle) => {
+        let bytes = handle.byte_size();
+        let frame = inner.ctx.cumulative_frame_nr();
+        state.store.insert(job.key, handle, bytes, frame);
+        drop(state);
+        inner.ctx.request_repaint();
+      }
+      Err(e) => {
+        log::debug!("[cache] cover {} not loaded: {e}", job.url);
+        state.failed.insert(job.key, Instant::now());
+      }
+    }
+  }
+}
+
+fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {
+  let bytes = inner
+    .fetcher
+    .bytes(&job.url)
+    .map_err(|e| format!("{e:?}"))?;
+  let image = match decode(&bytes, job.size) {
+    Ok(image) => image,
+    Err(e) => {
+      inner.fetcher.reject(&job.url);
+      return Err(e);
+    }
+  };
+  Ok(inner.ctx.load_texture(
+    format!("cover:{}", job.url),
+    image,
+    egui::TextureOptions::LINEAR,
+  ))
+}
+
+/// Decodes and shrinks to fit the bucket's edge (never enlarges).
+pub fn decode(bytes: &[u8], size: Size) -> Result<egui::ColorImage, String> {
+  let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+  let edge = size.edge();
+  let image = if image.width() > edge || image.height() > edge {
+    image.thumbnail(edge, edge)
+  } else {
+    image
+  };
+  let rgba = image.to_rgba8();
+  let dims = [rgba.width() as usize, rgba.height() as usize];
+  Ok(egui::ColorImage::from_rgba_unmultiplied(
+    dims,
+    rgba.as_raw(),
+  ))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn store(cap: usize) -> TextureStore<u32, u32> {
+    TextureStore::new(cap)
+  }
+
+  #[test]
+  fn the_store_never_exceeds_its_cap_and_evicts_the_least_recently_used_first() {
+    let mut store = store(300);
+    for k in 0..3 {
+      store.insert(k, k, 100, 1);
+    }
+    // Frame 2: key 0 is shown again, so key 1 is now the oldest.
+    assert_eq!(store.get(&0, 2), Some(0));
+    store.insert(3, 3, 100, 2);
+    assert!(store.bytes() <= 300);
+    assert_eq!(store.get(&1, 3), None, "the least recently used went");
+    assert!(store.get(&0, 3).is_some());
+    for k in 10..40 {
+      store.insert(k, k, 100, 4);
+      store.get(&k, 5);
+      assert!(store.bytes() <= 300, "after {k}: {}", store.bytes());
+    }
+  }
+
+  #[test]
+  fn a_texture_used_in_the_current_frame_is_never_evicted() {
+    let mut store = store(250);
+    store.insert(1, 1, 100, 7);
+    store.insert(2, 2, 100, 7);
+    // Over the cap, but both belong to frame 7: only an older one may go.
+    store.insert(3, 3, 100, 7);
+    assert_eq!(store.len(), 3);
+    // The next frame, with nothing asked for again, makes room for the new one.
+    store.insert(4, 4, 100, 8);
+    assert!(store.bytes() <= 250);
+    assert!(store.get(&4, 8).is_some());
+  }
+
+  #[test]
+  fn replacing_a_texture_does_not_double_count_it() {
+    let mut store = store(1000);
+    store.insert(1, 1, 400, 1);
+    store.insert(1, 2, 300, 1);
+    assert_eq!(store.bytes(), 300);
+    assert_eq!(store.get(&1, 1), Some(2));
+  }
+
+  #[test]
+  fn a_cover_is_shrunk_to_its_bucket_and_never_enlarged() {
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(640, 640)
+      .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+      .unwrap();
+    assert_eq!(decode(&png, Size::Thumb).unwrap().size, [112, 112]);
+    assert_eq!(decode(&png, Size::Large).unwrap().size, [512, 512]);
+    let mut small = Vec::new();
+    image::DynamicImage::new_rgba8(50, 50)
+      .write_to(
+        &mut std::io::Cursor::new(&mut small),
+        image::ImageFormat::Png,
+      )
+      .unwrap();
+    assert_eq!(decode(&small, Size::Large).unwrap().size, [50, 50]);
+    assert!(decode(b"not an image", Size::Card).is_err());
+  }
+}

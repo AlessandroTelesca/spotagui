@@ -1,0 +1,336 @@
+//! Cover bytes: a disk hit, or a plain HTTPS GET from a Spotify image CDN stored on disk as the
+//! bytes that came back. The request carries no credentials of any kind. Blocking: it runs on
+//! the cover service's worker threads, never on the UI thread.
+
+use super::disk::DiskLru;
+use super::fnv1a;
+use reqwest::Url;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+/// A response larger than this is refused.
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// A URL that failed is not tried again for this long.
+pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The Spotify image CDNs. The engine has no list of its own: it fetches whatever URL the
+/// metadata carries, which is why this frontend checks before it sends anything.
+const CDN_HOSTS: [&str; 7] = [
+  "i.scdn.co",
+  "mosaic.scdn.co",
+  "image-cdn-ak.spotifycdn.com",
+  "image-cdn-fa.spotifycdn.com",
+  "seed-mix-image.spotifycdn.com",
+  "daily-mix.scdn.co",
+  "thisis-images.spotifycdn.com",
+];
+
+/// Which URLs may be fetched.
+#[derive(Clone)]
+pub struct Policy {
+  hosts: Vec<String>,
+  strict: bool,
+}
+
+impl Policy {
+  /// HTTPS, the default port, no login in the URL, and a Spotify image host.
+  pub fn spotify() -> Policy {
+    Policy {
+      hosts: CDN_HOSTS.iter().map(|h| (*h).to_owned()).collect(),
+      strict: true,
+    }
+  }
+
+  /// Plain HTTP to one host on any port, for tests with a local server. Production never builds it.
+  #[cfg(test)]
+  pub fn loopback_http(host: &str) -> Policy {
+    Policy {
+      hosts: vec![host.to_owned()],
+      strict: false,
+    }
+  }
+
+  fn check(&self, url: &str) -> Option<Url> {
+    let url = Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    if !self.hosts.iter().any(|h| h == host) {
+      return None;
+    }
+    let strict_ok = url.scheme() == "https"
+      && url.port().is_none()
+      && url.username().is_empty()
+      && url.password().is_none();
+    (strict_ok || (!self.strict && url.scheme() == "http")).then_some(url)
+  }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FetchError {
+  /// The URL is not on the allow-list; nothing was sent.
+  Refused,
+  /// It failed recently; nothing was sent.
+  BackedOff,
+  Failed(String),
+}
+
+#[derive(Default)]
+struct Pending {
+  inflight: HashSet<String>,
+  failed: HashMap<String, Instant>,
+}
+
+pub struct Fetcher {
+  disk: Arc<DiskLru>,
+  policy: Policy,
+  max_bytes: u64,
+  retry_after: Duration,
+  client: OnceLock<Result<reqwest::blocking::Client, String>>,
+  pending: Mutex<Pending>,
+  done: Condvar,
+}
+
+/// The file a cover is stored under: a stable hash of its URL.
+fn file_name(url: &str) -> String {
+  format!("{:016x}.img", fnv1a(url.as_bytes()))
+}
+
+impl Fetcher {
+  pub fn new(disk: Arc<DiskLru>) -> Fetcher {
+    Fetcher::with(disk, Policy::spotify(), MAX_BYTES, RETRY_AFTER)
+  }
+
+  pub fn with(
+    disk: Arc<DiskLru>,
+    policy: Policy,
+    max_bytes: u64,
+    retry_after: Duration,
+  ) -> Fetcher {
+    Fetcher {
+      disk,
+      policy,
+      max_bytes,
+      retry_after,
+      client: OnceLock::new(),
+      pending: Mutex::default(),
+      done: Condvar::new(),
+    }
+  }
+
+  fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+    self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// The cover's bytes from disk, or fetched once (however many threads ask) and stored.
+  pub fn bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+    let parsed = self.policy.check(url).ok_or(FetchError::Refused)?;
+    let name = file_name(url);
+    loop {
+      if let Some(bytes) = self.disk.get(&name) {
+        return Ok(bytes);
+      }
+      let mut pending = self.pending();
+      if pending
+        .failed
+        .get(url)
+        .is_some_and(|at| at.elapsed() < self.retry_after)
+      {
+        return Err(FetchError::BackedOff);
+      }
+      if pending.inflight.insert(url.to_owned()) {
+        break;
+      }
+      // Another thread is fetching this URL: wait for it, then look at the disk again.
+      while pending.inflight.contains(url) {
+        pending = self
+          .done
+          .wait(pending)
+          .unwrap_or_else(PoisonError::into_inner);
+      }
+    }
+    let result = self.download(parsed);
+    if let Ok(bytes) = &result {
+      if let Err(e) = self.disk.put(&name, bytes) {
+        log::warn!("[cache] could not store a cover: {e}");
+      }
+    }
+    let mut pending = self.pending();
+    pending.inflight.remove(url);
+    if result.is_err() {
+      pending.failed.insert(url.to_owned(), Instant::now());
+    }
+    self.done.notify_all();
+    result.map_err(FetchError::Failed)
+  }
+
+  /// The stored bytes of this URL cannot be decoded: drop them and do not fetch it again soon.
+  pub fn reject(&self, url: &str) {
+    self.disk.remove(&file_name(url));
+    self.pending().failed.insert(url.to_owned(), Instant::now());
+  }
+
+  fn download(&self, url: Url) -> Result<Vec<u8>, String> {
+    let client = self
+      .client
+      .get_or_init(|| {
+        reqwest::blocking::Client::builder()
+          .timeout(TIMEOUT)
+          // A redirect could leave the allow-list.
+          .redirect(reqwest::redirect::Policy::none())
+          .user_agent("spotagui")
+          .build()
+          .map_err(|e| e.to_string())
+      })
+      .as_ref()
+      .map_err(Clone::clone)?;
+    let response = client.get(url).send().map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+      return Err(format!("status {}", response.status()));
+    }
+    if response
+      .content_length()
+      .is_some_and(|len| len > self.max_bytes)
+    {
+      return Err("the cover is too large".into());
+    }
+    let mut bytes = Vec::new();
+    response
+      .take(self.max_bytes + 1)
+      .read_to_end(&mut bytes)
+      .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > self.max_bytes {
+      return Err("the cover is too large".into());
+    }
+    Ok(bytes)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::io::Write;
+  use std::net::TcpListener;
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  /// Answers `connections` requests, one at a time, with `status` and `body` after `delay`.
+  fn serve(
+    status: &'static str,
+    body: Vec<u8>,
+    connections: usize,
+    delay: Duration,
+  ) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    std::thread::spawn(move || {
+      for _ in 0..connections {
+        let Ok((mut stream, _)) = listener.accept() else {
+          return;
+        };
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 512];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+          match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => seen.extend_from_slice(&chunk[..n]),
+          }
+        }
+        counted.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(delay);
+        let head = format!(
+          "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+          body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&body);
+      }
+    });
+    (base, hits)
+  }
+
+  fn fetcher(dir: &std::path::Path, max: u64) -> Fetcher {
+    let disk = Arc::new(DiskLru::new(dir.to_path_buf(), 1 << 20));
+    Fetcher::with(disk, Policy::loopback_http("127.0.0.1"), max, RETRY_AFTER)
+  }
+
+  #[test]
+  fn a_cover_is_fetched_once_then_served_from_disk_with_the_server_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, hits) = serve("200 OK", b"cover bytes".to_vec(), 1, Duration::ZERO);
+    let url = format!("{base}/image/abc");
+    assert_eq!(
+      fetcher(dir.path(), MAX_BYTES).bytes(&url).unwrap(),
+      b"cover bytes"
+    );
+    // A new fetcher on the same folder: a restart, with nothing listening any more.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+      fetcher(dir.path(), MAX_BYTES).bytes(&url).unwrap(),
+      b"cover bytes"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+  }
+
+  #[test]
+  fn a_url_outside_the_allow_list_or_not_https_is_refused_without_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let strict = Fetcher::new(Arc::new(DiskLru::new(dir.path().to_path_buf(), 1 << 20)));
+    for url in [
+      "https://example.com/a.jpg",
+      "http://i.scdn.co/image/abc",
+      "https://i.scdn.co:8443/image/abc",
+      "https://user:pw@i.scdn.co/image/abc",
+      "https://i.scdn.co.evil.example/image/abc",
+      "file:///etc/passwd",
+      "not a url",
+    ] {
+      assert_eq!(strict.bytes(url), Err(FetchError::Refused), "{url}");
+    }
+    assert!(strict.policy.check("https://i.scdn.co/image/abc").is_some());
+    assert!(strict
+      .policy
+      .check("https://image-cdn-ak.spotifycdn.com/image/x")
+      .is_some());
+  }
+
+  #[test]
+  fn an_oversized_body_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, _) = serve("200 OK", vec![7; 5000], 2, Duration::ZERO);
+    let result = fetcher(dir.path(), 1000).bytes(&format!("{base}/big"));
+    assert!(matches!(result, Err(FetchError::Failed(_))), "{result:?}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+  }
+
+  #[test]
+  fn concurrent_requests_for_one_url_make_one_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, hits) = serve("200 OK", b"once".to_vec(), 8, Duration::from_millis(300));
+    let fetcher = Arc::new(fetcher(dir.path(), MAX_BYTES));
+    let url = format!("{base}/same");
+    let threads: Vec<_> = (0..4)
+      .map(|_| {
+        let (fetcher, url) = (Arc::clone(&fetcher), url.clone());
+        std::thread::spawn(move || fetcher.bytes(&url))
+      })
+      .collect();
+    for thread in threads {
+      assert_eq!(thread.join().unwrap().unwrap(), b"once");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+  }
+
+  #[test]
+  fn a_failed_url_is_not_retried_within_the_back_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, hits) = serve("500 Internal Server Error", Vec::new(), 4, Duration::ZERO);
+    let fetcher = fetcher(dir.path(), MAX_BYTES);
+    let url = format!("{base}/broken");
+    assert!(matches!(fetcher.bytes(&url), Err(FetchError::Failed(_))));
+    assert_eq!(fetcher.bytes(&url), Err(FetchError::BackedOff));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+  }
+}

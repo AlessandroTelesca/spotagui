@@ -3,9 +3,11 @@
 //! it published, rebuilds only the views whose domain moved, and wakes the window. When
 //! nothing moved it does no snapshot work at all. The window never locks `App`.
 
+use super::cache::{PageKey, Pages};
 use super::link::Shared;
 use super::model::{
-  ConnectionView, NowPlaying, PlaybackView, Position, QueueView, Snapshot, StatusView,
+  ConnectionView, NowPlaying, PlaybackView, Position, QueueView, SavedPlayback, Snapshot,
+  StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions};
 use crate::core::plugin_api::{device_list, queue_snapshot};
@@ -74,19 +76,56 @@ impl Changes {
   }
 }
 
+/// Fills the snapshot from the last session's page files, marking those views stale. Playback
+/// is shown paused with the saved playhead, whatever it was doing when it was saved.
+pub fn restore(snapshot: &mut Snapshot, pages: &Pages, now: Instant) {
+  if let Some(saved) = pages.load::<SavedPlayback<PlaybackView>>(&PageKey::Playback) {
+    let mut view = saved.view;
+    if let Some(item) = view.item.as_mut() {
+      item.is_playing = false;
+    }
+    snapshot.playback = Arc::new(view);
+    snapshot.position = Position::new(saved.position_ms, now);
+    snapshot.stale.playback = true;
+  }
+  if let Some(view) = pages.load::<QueueView>(&PageKey::Queue) {
+    snapshot.queue = Arc::new(view);
+    snapshot.stale.queue = true;
+  }
+}
+
 pub struct Publisher {
   shared: Arc<Shared>,
+  pages: Arc<Pages>,
   seen: Option<Seen>,
   position: Option<Position>,
+  playback: Option<Arc<PlaybackView>>,
 }
 
 impl Publisher {
-  pub fn new(shared: Arc<Shared>) -> Self {
+  pub fn new(shared: Arc<Shared>, pages: Arc<Pages>) -> Self {
     Publisher {
       shared,
+      pages,
       seen: None,
       position: None,
+      playback: None,
     }
+  }
+
+  /// The engine is stopping: save the playhead where it ended.
+  pub fn finish(&self, app: &App) {
+    if let Some(view) = &self.playback {
+      self.store_playback(view, app);
+    }
+    self.pages.flush();
+  }
+
+  fn store_playback(&self, view: &PlaybackView, app: &App) {
+    let position_ms = app.playback_position_ms().map_or(0, |ms| ms as u64);
+    self
+      .pages
+      .store(&PageKey::Playback, &SavedPlayback { view, position_ms });
   }
 
   /// Publishes what changed since the last call, and the playhead.
@@ -104,15 +143,25 @@ impl Publisher {
     }
     let playback = changes.playback.then(|| Arc::new(playback_view(app)));
     let queue = changes.queue.then(|| Arc::new(queue_view(app)));
+    // Off the shared lock: the writer thread does the disk work.
+    if let Some(view) = &playback {
+      self.store_playback(view, app);
+      self.playback = Some(Arc::clone(view));
+    }
+    if let Some(view) = &queue {
+      self.pages.store(&PageKey::Queue, &**view);
+    }
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
     let status = changes.status.then(|| Arc::new(status_view(app)));
     let connection = changes.connection.then(|| Arc::new(connection_view(app)));
     self.shared.update(move |snapshot: &mut Snapshot| {
       if let Some(view) = playback {
         snapshot.playback = view;
+        snapshot.stale.playback = false;
       }
       if let Some(view) = queue {
         snapshot.queue = view;
+        snapshot.stale.queue = false;
       }
       if let Some(view) = devices {
         snapshot.devices = view;
@@ -248,6 +297,68 @@ mod tests {
       ..seen()
     };
     assert!(Changes::between(Some(&before), &after).status);
+  }
+
+  fn saved_pages(dir: &std::path::Path) -> Pages {
+    Pages::open(
+      dir.to_path_buf(),
+      1 << 20,
+      std::time::Duration::from_millis(1),
+    )
+  }
+
+  fn playing_view() -> PlaybackView {
+    PlaybackView {
+      item: Some(NowPlaying {
+        title: "Last song".into(),
+        is_playing: true,
+        duration_ms: 200_000,
+        ..NowPlaying::default()
+      }),
+      ..PlaybackView::default()
+    }
+  }
+
+  #[test]
+  fn a_restored_playback_is_paused_at_the_saved_position_and_marked_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = saved_pages(dir.path());
+    let view = playing_view();
+    pages.store(
+      &PageKey::Playback,
+      &SavedPlayback {
+        view: &view,
+        position_ms: 42_000,
+      },
+    );
+    pages.flush();
+    let mut snapshot = Snapshot::default();
+    let now = Instant::now();
+    restore(&mut snapshot, &saved_pages(dir.path()), now);
+    assert!(snapshot.stale.playback && !snapshot.stale.queue);
+    assert_eq!(snapshot.playback.item.as_ref().unwrap().title, "Last song");
+    assert!(!snapshot.is_playing());
+    let later = now + std::time::Duration::from_secs(30);
+    assert_eq!(snapshot.position_now(later), 42_000);
+  }
+
+  #[test]
+  fn a_fresh_view_replaces_the_stale_one_and_clears_the_stale_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    let shared = Shared::new(eframe::egui::Context::default());
+    shared.update(|snapshot| {
+      snapshot.playback = Arc::new(playing_view());
+      snapshot.stale = crate::egui_ui::model::Stale {
+        playback: true,
+        queue: true,
+      };
+    });
+    let mut publisher = Publisher::new(Arc::clone(&shared), pages);
+    publisher.publish(&App::default(), Instant::now());
+    let snapshot = shared.snapshot();
+    assert!(!snapshot.stale.any());
+    assert!(snapshot.playback.item.is_none());
   }
 
   #[test]

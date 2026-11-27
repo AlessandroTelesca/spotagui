@@ -2,6 +2,7 @@
 //! a [`Snapshot`] out of it at the start of each frame. Commands go the other way, as
 //! [`Inbound`] values over an unbounded channel. Neither side ever waits for the other.
 
+use super::cache::Pages;
 use super::model::Snapshot;
 use super::onboarding::Questions;
 use crate::core::action::Action;
@@ -93,12 +94,17 @@ pub struct UiLink {
 /// The engine thread's half of the link.
 pub struct EngineLink {
   pub shared: Arc<Shared>,
+  pub pages: Arc<Pages>,
   pub inbox: UnboundedReceiver<Inbound>,
   pub questions: Arc<Questions>,
 }
 
 /// Both halves of a new link, for the window `ctx` belongs to.
-pub fn pair(ctx: egui::Context, language: crate::core::i18n::Language) -> (UiLink, EngineLink) {
+pub fn pair(
+  ctx: egui::Context,
+  language: crate::core::i18n::Language,
+  pages: Arc<Pages>,
+) -> (UiLink, EngineLink) {
   let shared = Shared::new(ctx);
   let questions = Arc::new(Questions::new(Arc::clone(&shared), language));
   let (tx, rx) = unbounded_channel();
@@ -110,6 +116,7 @@ pub fn pair(ctx: egui::Context, language: crate::core::i18n::Language) -> (UiLin
     },
     EngineLink {
       shared,
+      pages,
       inbox: rx,
       questions,
     },

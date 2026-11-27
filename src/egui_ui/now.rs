@@ -1,15 +1,16 @@
 //! The left column: a square where the cover will go, the playing title and artists under it,
 //! and the queue as a plain list of titles.
 
+use super::cache::{Covers, Size};
 use super::link::Command;
 use super::model::Snapshot;
-use super::style;
+use super::{style, widgets};
 use eframe::egui;
-use eframe::egui::{vec2, RichText, ScrollArea, Sense, Ui};
+use eframe::egui::{RichText, ScrollArea, Ui};
 
-pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
+pub fn show(ui: &mut Ui, view: &Snapshot, covers: &Covers) -> Vec<Command> {
   ui.vertical(|ui| {
-    cover(ui, view);
+    cover(ui, view, covers);
     ui.add_space(10.0);
     heading(ui, view);
     ui.add_space(14.0);
@@ -19,13 +20,17 @@ pub fn show(ui: &mut Ui, view: &Snapshot) -> Vec<Command> {
 }
 
 /// The cover's place: a square as wide as the column (never taller than half of it).
-fn cover(ui: &mut Ui, _view: &Snapshot) {
+fn cover(ui: &mut Ui, view: &Snapshot, covers: &Covers) {
   let side = ui
     .available_width()
     .min(ui.available_height() * 0.5)
     .max(0.0);
-  let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-  ui.painter().rect_filled(rect, 14.0, style::FILL);
+  let url = view
+    .playback
+    .item
+    .as_ref()
+    .and_then(|item| item.image_url.as_deref());
+  widgets::cover(ui, covers, url, Size::Large, side, 14.0);
 }
 
 fn heading(ui: &mut Ui, view: &Snapshot) {

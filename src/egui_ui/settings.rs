@@ -1,0 +1,214 @@
+//! spotagui's own settings file, `<config>/settings.yml`. Every field has a default, so a
+//! missing key, an unknown key or an older file loads. A file that cannot be parsed is set
+//! aside as `settings.yml.bad`. Saving is atomic and happens only when a value changed.
+//! Adding a field is one line in the `settings!` list below.
+
+// The next steps read most of these fields.
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+const FILE: &str = "settings.yml";
+
+/// Where colours are taken from when the theme is computed from covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Colouring {
+  PlaylistAndTrack,
+  PlaylistFirst,
+  Track,
+  Off,
+}
+
+macro_rules! settings {
+  ($($(#[$meta:meta])* $name:ident : $ty:ty = $default:expr),* $(,)?) => {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct Settings {
+      $($(#[$meta])* pub $name: $ty,)*
+    }
+
+    impl Default for Settings {
+      fn default() -> Self {
+        Settings { $($name: $default,)* }
+      }
+    }
+  };
+}
+
+settings! {
+  colouring: Colouring = Colouring::PlaylistFirst,
+  /// Size cap of the cover folder on disk.
+  cover_cache_mb: u64 = 512,
+  /// Size cap of decoded cover textures in memory.
+  texture_cache_mb: u64 = 96,
+  /// Size cap of the page snapshot folder on disk.
+  page_cache_mb: u64 = 64,
+}
+
+/// Reads `<dir>/settings.yml`. A missing file gives the defaults; a broken one is renamed to
+/// `settings.yml.bad` and gives the defaults too.
+pub fn load(dir: &Path) -> Settings {
+  let path = dir.join(FILE);
+  let text = match std::fs::read_to_string(&path) {
+    Ok(text) => text,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+    Err(e) => {
+      log::warn!(
+        "[settings] cannot read {}: {e}; using defaults",
+        path.display()
+      );
+      return Settings::default();
+    }
+  };
+  match serde_yaml::from_str::<Option<Settings>>(&text) {
+    // An empty file parses as nothing.
+    Ok(settings) => settings.unwrap_or_default(),
+    Err(e) => {
+      let bad = dir.join(format!("{FILE}.bad"));
+      let moved = std::fs::rename(&path, &bad).is_ok();
+      log::warn!(
+        "[settings] {} is not valid ({e}); {} and using defaults",
+        path.display(),
+        if moved {
+          "set aside as settings.yml.bad"
+        } else {
+          "could not set it aside"
+        }
+      );
+      Settings::default()
+    }
+  }
+}
+
+/// Writes the file atomically: a temp file next to it, then a rename.
+pub fn save(dir: &Path, settings: &Settings) -> anyhow::Result<()> {
+  let text = serde_yaml::to_string(settings)?;
+  let tmp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+  std::fs::write(&tmp, text)?;
+  std::fs::rename(&tmp, dir.join(FILE))?;
+  Ok(())
+}
+
+/// The loaded settings plus a setter that saves in the background when something changed.
+pub struct SettingsHandle {
+  dir: PathBuf,
+  current: Mutex<Settings>,
+  /// Saves run one at a time, each writing the latest value.
+  saving: Mutex<()>,
+  pending: AtomicUsize,
+}
+
+impl SettingsHandle {
+  pub fn new(dir: PathBuf, loaded: Settings) -> Arc<Self> {
+    Arc::new(SettingsHandle {
+      dir,
+      current: Mutex::new(loaded),
+      saving: Mutex::new(()),
+      pending: AtomicUsize::new(0),
+    })
+  }
+
+  pub fn get(&self) -> Settings {
+    self
+      .current
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone()
+  }
+
+  /// Applies `change`; when it altered anything the file is saved on a background thread.
+  pub fn update(self: &Arc<Self>, change: impl FnOnce(&mut Settings)) {
+    {
+      let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+      let before = current.clone();
+      change(&mut current);
+      if *current == before {
+        return;
+      }
+    }
+    self.pending.fetch_add(1, Ordering::SeqCst);
+    let this = Arc::clone(self);
+    std::thread::spawn(move || {
+      {
+        let _one_at_a_time = this.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = save(&this.dir, &this.get()) {
+          log::warn!("[settings] could not save: {e:#}");
+        }
+      }
+      this.pending.fetch_sub(1, Ordering::SeqCst);
+    });
+  }
+
+  /// Waits for saves in flight (tests, shutdown).
+  pub fn wait_saved(&self) {
+    while self.pending.load(Ordering::SeqCst) > 0 {
+      std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_missing_file_gives_the_defaults_and_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = load(dir.path());
+    assert_eq!(settings, Settings::default());
+    assert_eq!(settings.colouring, Colouring::PlaylistFirst);
+    assert_eq!(
+      (
+        settings.cover_cache_mb,
+        settings.texture_cache_mb,
+        settings.page_cache_mb
+      ),
+      (512, 96, 64)
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+  }
+
+  #[test]
+  fn unknown_and_missing_keys_are_tolerated() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join(FILE),
+      "from_the_future: 3\ncover_cache_mb: 10\n",
+    )
+    .unwrap();
+    let settings = load(dir.path());
+    assert_eq!(settings.cover_cache_mb, 10);
+    assert_eq!(settings.page_cache_mb, 64);
+  }
+
+  #[test]
+  fn a_broken_file_is_set_aside_and_defaults_are_used() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(FILE), "colouring: [not, a, mode\n").unwrap();
+    assert_eq!(load(dir.path()), Settings::default());
+    assert!(!dir.path().join(FILE).exists());
+    assert!(dir.path().join("settings.yml.bad").exists());
+  }
+
+  #[test]
+  fn a_changed_value_survives_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), load(dir.path()));
+    handle.update(|s| s.colouring = Colouring::Off);
+    handle.wait_saved();
+    assert_eq!(load(dir.path()).colouring, Colouring::Off);
+  }
+
+  #[test]
+  fn an_unchanged_value_writes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
+    handle.update(|s| s.cover_cache_mb = 512);
+    handle.wait_saved();
+    assert!(!dir.path().join(FILE).exists());
+  }
+}

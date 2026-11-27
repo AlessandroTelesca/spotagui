@@ -3,6 +3,7 @@
 //! behind one entry function that takes the `Ui` and the snapshot and returns commands, so a
 //! later step replaces one region's body without touching the others.
 
+use super::cache::Covers;
 use super::link::Command;
 use super::model::Snapshot;
 use super::{bar, content, now, style};
@@ -19,7 +20,13 @@ pub struct State {
   pub bar: bar::State,
 }
 
-pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, now: Instant) -> Vec<Command> {
+pub fn show(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  now: Instant,
+) -> Vec<Command> {
   let mut commands = Vec::new();
   // Panels take their space from the parent in the order they are shown: the bar first, so it
   // spans the window; then the column above it; the content area gets what is left.
@@ -29,7 +36,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, now: Instant) -> Ve
     .show_separator_line(false)
     .frame(style::bar_frame())
     .show(ui, |ui| {
-      commands.extend(bar::show(ui, view, &mut state.bar, now));
+      commands.extend(bar::show(ui, view, &mut state.bar, covers, now));
     });
   Panel::left("now")
     .exact_size(LEFT_WIDTH)
@@ -37,7 +44,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, now: Instant) -> Ve
     .show_separator_line(false)
     .frame(style::side_frame())
     .show(ui, |ui| {
-      commands.extend(now::show(ui, view));
+      commands.extend(now::show(ui, view, covers));
     });
   CentralPanel::default()
     .frame(style::content_frame())
