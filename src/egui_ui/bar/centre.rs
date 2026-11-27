@@ -2,7 +2,7 @@
 //! scrubber, and the scrubber with the elapsed and total time, its track 5 points tall and 14
 //! points above the bar's bottom edge.
 
-use super::logic::clock;
+use super::logic::{clock, remaining_clock};
 use super::{cell, State, SCRUB_INSET};
 use crate::core::action::Action;
 use crate::egui_ui::link::Command;
@@ -16,34 +16,34 @@ const SIDE_PAD: f32 = 14.0;
 const SMALL: f32 = 36.0;
 const PLAY: f32 = 42.0;
 const GAP: f32 = 14.0;
+const GAP_NARROW: f32 = 6.0;
 const TIME_WIDTH: f32 = 40.0;
 const TIME_GAP: f32 = 10.0;
 /// The transport row: four small buttons, the play button and four gaps.
-const TRANSPORT_WIDTH: f32 = 4.0 * SMALL + PLAY + 4.0 * GAP;
-/// A stale (restored) playback is shown dimmed until the engine answers.
-const STALE_OPACITY: f32 = 0.7;
+fn transport_width(gap: f32) -> f32 {
+  4.0 * SMALL + PLAY + 4.0 * gap
+}
 
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,
   state: &mut State,
   palette: &Palette,
+  fit: super::Fit,
   now: Instant,
   commands: &mut Vec<Command>,
 ) {
-  if view.stale.playback {
-    ui.set_opacity(STALE_OPACITY);
-  }
+  let gap = if fit.narrow { GAP_NARROW } else { GAP };
   let height = ui.max_rect().height();
   let above = (height - SCRUB_INSET - TRACK_HEIGHT).max(0.0);
   // The transport fills what is above the scrubber and centres its row in it.
-  let (row, _) = ui.allocate_exact_size(vec2(TRANSPORT_WIDTH, above), egui::Sense::hover());
+  let (row, _) = ui.allocate_exact_size(vec2(transport_width(gap), above), egui::Sense::hover());
   let mut transport = ui.new_child(
     egui::UiBuilder::new()
       .max_rect(row)
       .layout(Layout::left_to_right(egui::Align::Center)),
   );
-  transport.spacing_mut().item_spacing.x = GAP;
+  transport.spacing_mut().item_spacing.x = gap;
   transport_row(&mut transport, view, palette, commands);
   let width = (ui.max_rect().width() - 2.0 * SIDE_PAD).max(0.0);
   cell(
@@ -167,7 +167,11 @@ fn scrubber(
   painter.text(
     total.left_center(),
     Align2::LEFT_CENTER,
-    clock(duration),
+    if enabled {
+      remaining_clock(duration, shown.min(duration))
+    } else {
+      clock(duration)
+    },
     font,
     palette.text_2,
   );

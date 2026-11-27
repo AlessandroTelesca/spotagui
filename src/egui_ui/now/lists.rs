@@ -7,7 +7,16 @@ use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{middle_click_command, track_row, Trailing, ROW_HEIGHT};
-use eframe::egui::{self, Id, RichText, ScrollArea, Ui};
+use eframe::egui::style::ScrollStyle;
+use eframe::egui::{self, vec2, Id, Margin, RichText, ScrollArea, Sense, Ui, UiBuilder};
+
+/// The mock's `.qlist{margin:0 -8px;padding:0 8px 10px}`: the list's box is 8 wider than the rows
+/// on each side, the scrollbar lives in that gutter, and 10 points of padding end the list.
+const GUTTER: f32 = 8.0;
+const END_PADDING: i8 = 10;
+/// The thumb's width and its distance from the column's edge.
+const THUMB: f32 = 6.0;
+const THUMB_EDGE: f32 = 1.0;
 
 const HISTORY_TIP: &str = "Play it · middle click adds it to the queue";
 
@@ -139,15 +148,56 @@ fn list(
     );
     return;
   }
+  // The list's box reaches the gutter on each side of the column's content, but the parent is
+  // told it used only the content's width: its own size (and the panel's) stays what it was.
+  let own = ui.available_rect_before_wrap();
+  let mut list = ui.new_child(UiBuilder::new().max_rect(own.expand2(vec2(GUTTER, 0.0))));
+  thumb_style(&mut list);
   ScrollArea::vertical()
     .id_salt(salt)
     .auto_shrink([false, false])
-    .show_rows(ui, ROW_HEIGHT, len, |ui, range| {
+    .content_margin(Margin {
+      left: GUTTER as i8,
+      right: GUTTER as i8,
+      top: 0,
+      bottom: END_PADDING,
+    })
+    .show_rows(&mut list, ROW_HEIGHT, len, |ui, range| {
       ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
       for i in range {
         row(ui, i);
       }
     });
+  ui.allocate_rect(own, Sense::hover());
+}
+
+/// The mock's `scrollbar-color:#ffffff33 transparent`, for this list only: a floating bar in the
+/// gutter right of the rows, no track, a white thumb at 20% that brightens a little under the
+/// pointer.
+fn thumb_style(ui: &mut Ui) {
+  ui.spacing_mut().scroll = ScrollStyle {
+    floating: true,
+    bar_width: THUMB,
+    floating_width: THUMB,
+    bar_outer_margin: THUMB_EDGE,
+    dormant_background_opacity: 0.0,
+    active_background_opacity: 0.0,
+    interact_background_opacity: 0.0,
+    dormant_handle_opacity: 0.2,
+    active_handle_opacity: 0.2,
+    interact_handle_opacity: 0.35,
+    foreground_color: false,
+    ..ScrollStyle::floating()
+  };
+  let widgets = &mut ui.visuals_mut().widgets;
+  for state in [
+    &mut widgets.inactive,
+    &mut widgets.hovered,
+    &mut widgets.active,
+  ] {
+    state.bg_fill = egui::Color32::WHITE;
+    state.corner_radius = egui::CornerRadius::same((THUMB / 2.0) as u8);
+  }
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ const TAB_PAD: f32 = 13.0;
 const COUNT_GAP: f32 = 6.0;
 const FONT: f32 = 12.88;
 const FADE: f32 = 0.15;
+/// The labels sit this much above the pill's middle, where the mock's text lands.
+const LABEL_LIFT: f32 = 1.0;
 
 /// Draws the switch and returns the command a click on "Clear" asks for.
 pub fn show(ui: &mut Ui, palette: &Palette, tab: &mut Tab, queued: usize) -> Option<Command> {
@@ -73,11 +75,11 @@ pub fn show(ui: &mut Ui, palette: &Palette, tab: &mut Tab, queued: usize) -> Opt
       mix(Color32::TRANSPARENT, palette.raised_hover, on),
     );
     let colour = mix(palette.text_2, palette.text, on.max(hover));
-    let baseline = pos2(rect.left() + TAB_PAD, rect.center().y);
+    let baseline = pos2(rect.left() + TAB_PAD, rect.center().y - LABEL_LIFT);
     ui.painter()
       .text(baseline, Align2::LEFT_CENTER, label, font.clone(), colour);
     if *count > 0 {
-      let at = pos2(baseline.x + widths.0 + COUNT_GAP, rect.center().y);
+      let at = pos2(baseline.x + widths.0 + COUNT_GAP, baseline.y);
       ui.painter()
         .text(at, Align2::LEFT_CENTER, count, font.clone(), colour);
     }

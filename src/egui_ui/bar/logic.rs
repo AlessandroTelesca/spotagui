@@ -65,6 +65,13 @@ pub fn clock(ms: u64) -> String {
   }
 }
 
+/// The time left, the way the mock's `#tRem` shows it: a leading `-`, the seconds rounded to the
+/// nearest one, then the same shape as [`clock`] (`-1:21`, `-1:00:05` from an hour on).
+pub fn remaining_clock(duration_ms: u64, position_ms: u64) -> String {
+  let left = duration_ms.saturating_sub(position_ms);
+  format!("-{}", clock((left + 500) / 1000 * 1000))
+}
+
 /// The position a click at `fraction` of the scrubber seeks to; none while the length is unknown.
 pub fn seek_target(fraction: f32, duration_ms: u64) -> Option<u32> {
   (duration_ms > 0).then(|| {
@@ -202,6 +209,16 @@ mod tests {
     assert_eq!(clock(61_999), "1:01");
     assert_eq!(clock(599_000), "9:59");
     assert_eq!(clock(3_600_000 + 5_000), "1:00:05");
+  }
+
+  #[test]
+  fn the_time_left_has_a_leading_minus_rounds_to_a_second_and_never_goes_below_zero() {
+    assert_eq!(remaining_clock(200_000, 0), "-3:20");
+    assert_eq!(remaining_clock(200_000, 118_600), "-1:21");
+    assert_eq!(remaining_clock(200_000, 200_000), "-0:00");
+    assert_eq!(remaining_clock(200_000, 250_000), "-0:00");
+    assert_eq!(remaining_clock(3_600_000 + 5_000, 0), "-1:00:05");
+    assert_eq!(remaining_clock(3_600_000 + 5_000, 5_000), "-1:00:00");
   }
 
   #[test]

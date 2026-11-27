@@ -14,6 +14,17 @@ use std::time::Instant;
 /// The bottom bar's height and the left column's width, in points.
 pub const BAR_HEIGHT: f32 = 88.0;
 pub const LEFT_WIDTH: f32 = 280.0;
+/// The column's width in a window at or under the mock's 1000 px breakpoint (`--lc:250px`).
+pub const LEFT_WIDTH_NARROW: f32 = 250.0;
+
+/// The left column's width in a window `window_width` wide.
+pub fn left_width(window_width: f32) -> f32 {
+  if bar::is_narrow(window_width) {
+    LEFT_WIDTH_NARROW
+  } else {
+    LEFT_WIDTH
+  }
+}
 
 /// What the regions remember between frames.
 #[derive(Default)]
@@ -45,7 +56,7 @@ pub fn show(
   let top = bar.response.rect;
   ui.painter().hline(top.x_range(), top.top() + 0.5, hairline);
   let column = Panel::left("now")
-    .exact_size(LEFT_WIDTH)
+    .exact_size(left_width(ui.ctx().content_rect().width()))
     .resizable(false)
     .show_separator_line(false)
     .frame(style::side_frame(palette))
@@ -61,4 +72,18 @@ pub fn show(
       commands.extend(content::show(ui, view));
     });
   commands
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_left_column_is_250_wide_up_to_1000_and_280_above() {
+    assert_eq!(left_width(999.0), 250.0);
+    assert_eq!(left_width(1000.0), 250.0);
+    assert_eq!(left_width(1001.0), 280.0);
+    assert_eq!(left_width(1200.0), 280.0);
+    assert_eq!(left_width(600.0), 250.0);
+  }
 }

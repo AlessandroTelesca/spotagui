@@ -18,7 +18,7 @@ const BAR_AND_CHROME: f32 = 88.0 + 222.0;
 const COVER_MIN: f32 = 160.0;
 const SIDE_PADDING: f32 = 32.0;
 const TITLE_GAP: f32 = 14.0;
-const TABS_GAP: f32 = 16.0;
+const TABS_GAP: f32 = 15.0;
 /// A restored list is shown dimmed until the engine answers.
 const STALE_OPACITY: f32 = 0.7;
 
@@ -54,16 +54,22 @@ pub fn show(
   ui.spacing_mut().item_spacing = Vec2::ZERO;
   let column = ui.available_width() + SIDE_PADDING;
   let edge = cover_edge(ui.ctx().content_rect().height(), column);
-  head::cover(ui, view, covers, palette, edge);
-  ui.add_space(TITLE_GAP);
-  head::title(ui, view, palette);
+  // The cover and the title are the playback's; a restored one is dimmed like the bar.
+  ui.scope(|ui| {
+    if view.stale.playback {
+      ui.multiply_opacity(STALE_OPACITY);
+    }
+    head::cover(ui, view, covers, palette, edge);
+    ui.add_space(TITLE_GAP);
+    head::title(ui, view, palette);
+  });
   ui.add_space(TABS_GAP);
   let stale = match state.tab {
     Tab::Queue => view.stale.queue,
     Tab::History => view.stale.history,
   };
   if stale {
-    ui.set_opacity(STALE_OPACITY);
+    ui.multiply_opacity(STALE_OPACITY);
   }
   if let Some(command) = tabs::show(ui, palette, &mut state.tab, view.queue.len()) {
     commands.push(command);

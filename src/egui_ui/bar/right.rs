@@ -7,12 +7,13 @@ use crate::core::action::Action;
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::Snapshot;
 use crate::egui_ui::style::Palette;
-use crate::egui_ui::widgets::{Icon, IconButton, Slide, Slider, Tone};
+use crate::egui_ui::widgets::{Icon, IconButton, Tone};
 use eframe::egui::{Id, Ui};
 use std::time::Instant;
 
 const PAD_RIGHT: f32 = 14.0;
 const GAP: f32 = 12.0;
+const GAP_NARROW: f32 = 4.0;
 const INNER_GAP: f32 = 4.0;
 const VOLUME_WIDTH: f32 = 96.0;
 const LATER: &str = "Coming in a later build";
@@ -33,30 +34,20 @@ pub fn show(
   IconButton::new(Icon::Lyrics, 34.0, 20.0, Tone::Disabled)
     .show(ui, palette, Id::unique("bar-lyrics"))
     .on_hover_text(LATER);
-  ui.add_space(GAP);
+  ui.add_space(if fit.narrow { GAP_NARROW } else { GAP });
   let actual = view.playback.volume_percent;
   let level = state.volume.shown(actual, now);
   if fit.volume_slider {
-    let out = Slider {
-      width: VOLUME_WIDTH,
-      fraction: f32::from(level) / 100.0,
-      enabled: true,
-      knob_always: true,
-    }
-    .show(ui, palette, Id::unique("bar-volume"));
-    let (target, released) = match out.slide {
-      Slide::Idle => (None, false),
-      Slide::Dragging(value) => (Some((value * 100.0).round() as u8), false),
-      Slide::Released(value) => (Some((value * 100.0).round() as u8), true),
-    };
-    let mut send = target.and_then(|target| state.volume.choose(target, now, released));
-    if out.response.hovered() {
-      let delta = ui.input(|input| input.smooth_scroll_delta.y);
-      send = send.or_else(|| state.volume.scrolled(level, delta, now));
-    }
-    if let Some(level) = send {
-      commands.push(Command::act(Action::SetVolume(level)));
-    }
+    super::volume_slider(
+      ui,
+      &mut state.volume,
+      level,
+      VOLUME_WIDTH,
+      palette,
+      Id::unique("bar-volume"),
+      now,
+      commands,
+    );
     ui.add_space(INNER_GAP);
   }
   let icon = if level == 0 {
@@ -73,5 +64,13 @@ pub fn show(
     }
   }
   ui.add_space(INNER_GAP);
-  devices::button(ui, view, &mut state.devices, palette, commands);
+  devices::button(
+    ui,
+    view,
+    &mut state.devices,
+    &mut state.volume,
+    palette,
+    now,
+    commands,
+  );
 }

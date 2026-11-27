@@ -13,16 +13,21 @@ use super::cache::Covers;
 use super::link::Command;
 use super::model::Snapshot;
 use super::style::Palette;
+use super::widgets::{Slide, Slider};
 use crate::core::action::Action;
-use eframe::egui::{self, vec2, Key, Layout, Modifiers, Sense, Ui, UiBuilder, Vec2};
+use eframe::egui::{self, vec2, Id, Key, Layout, Modifiers, Sense, Ui, UiBuilder, Vec2};
 use logic::{Held, Seek, Volume};
 use std::time::{Duration, Instant};
 
 /// The bar's height; the scrubber's track ends this far above the bottom.
 pub const SCRUB_INSET: f32 = 14.0;
-/// The window width up to which the volume slider is hidden, and the heart.
-const NO_VOLUME_SLIDER_UP_TO: f32 = 1000.0;
+/// The window width up to which the mock's `@container (max-width:1000px)` rules apply: the volume
+/// slider is hidden, the left column is 250 wide and the transport and right column close up.
+const NARROW_UP_TO: f32 = 1000.0;
 const NO_HEART_UP_TO: f32 = 860.0;
+
+/// A restored (stale) playback dims the whole bar until the engine answers.
+const STALE_OPACITY: f32 = 0.7;
 
 /// What the bar remembers between frames: values the user set that the engine has not echoed.
 #[derive(Default)]
@@ -53,15 +58,23 @@ pub fn columns(width: f32) -> Columns {
 pub struct Fit {
   pub heart: bool,
   pub volume_slider: bool,
+  /// The mock's 1000 px container rules are on.
+  pub narrow: bool,
 }
 
 impl Fit {
   fn of(width: f32) -> Fit {
     Fit {
       heart: width > NO_HEART_UP_TO,
-      volume_slider: width > NO_VOLUME_SLIDER_UP_TO,
+      volume_slider: !is_narrow(width),
+      narrow: is_narrow(width),
     }
   }
+}
+
+/// Whether a window `width` wide is at or under the mock's 1000 px breakpoint.
+pub fn is_narrow(width: f32) -> bool {
+  width <= NARROW_UP_TO
 }
 
 pub fn show(
@@ -80,6 +93,9 @@ pub fn show(
     && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space))
   {
     commands.push(Command::act(Action::TogglePlayback));
+  }
+  if view.stale.playback {
+    ui.multiply_opacity(STALE_OPACITY);
   }
   let size = ui.available_size();
   let cols = columns(size.x);
@@ -101,7 +117,7 @@ pub fn show(
       Layout::top_down(egui::Align::Center),
       false,
       |ui| {
-        centre::show(ui, view, state, palette, now, &mut commands);
+        centre::show(ui, view, state, palette, fit, now, &mut commands);
       },
     );
     cell(
@@ -126,6 +142,42 @@ pub fn show(
     ctx.request_repaint_after(wake + Duration::from_millis(5));
   }
   commands
+}
+
+/// A volume slider `width` wide at `level` (what is shown), for the bar and for the device popup:
+/// both are driven by the same [`Volume`], so they always agree, and both go through its
+/// throttled `choose` and its wheel steps. Pushes the `SetVolume` that is due, if any.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn volume_slider(
+  ui: &mut Ui,
+  volume: &mut Volume,
+  level: u8,
+  width: f32,
+  palette: &Palette,
+  id: Id,
+  now: Instant,
+  commands: &mut Vec<Command>,
+) {
+  let out = Slider {
+    width,
+    fraction: f32::from(level) / 100.0,
+    enabled: true,
+    knob_always: true,
+  }
+  .show(ui, palette, id);
+  let (target, released) = match out.slide {
+    Slide::Idle => (None, false),
+    Slide::Dragging(value) => (Some((value * 100.0).round() as u8), false),
+    Slide::Released(value) => (Some((value * 100.0).round() as u8), true),
+  };
+  let mut send = target.and_then(|target| volume.choose(target, now, released));
+  if out.response.hovered() {
+    let delta = ui.input(|input| input.smooth_scroll_delta.y);
+    send = send.or_else(|| volume.scrolled(level, delta, now));
+  }
+  if let Some(level) = send {
+    commands.push(Command::act(Action::SetVolume(level)));
+  }
 }
 
 /// A box of exactly `size` in the parent, with its own layout; the parent moves on by `size`
@@ -207,6 +259,64 @@ mod tests {
     }
     let rect = |name: &str| ctx.read_response(Id::unique(name)).expect(name).rect;
     (rect("bar-play"), rect("bar-seek"), bar)
+  }
+
+  /// Two volume sliders (the bar's and the device popup's) in one window, driven by one
+  /// `Volume`: a click on the second one sends one `SetVolume`, and the first one then draws the
+  /// level that was chosen, not the engine's.
+  #[test]
+  fn the_two_volume_sliders_share_one_state_and_send_one_throttled_command() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let mut volume = Volume::default();
+    let mut commands = Vec::new();
+    let now = Instant::now();
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 100.0));
+    let frame = |events: Vec<egui::Event>, volume: &mut Volume, commands: &mut Vec<Command>| {
+      let input = egui::RawInput {
+        screen_rect: Some(screen),
+        events,
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let level = volume.shown(10, now);
+        for name in ["bar-volume", "device-volume"] {
+          volume_slider(
+            ui,
+            volume,
+            level,
+            200.0,
+            &Palette::NEUTRAL,
+            Id::unique(name),
+            now,
+            commands,
+          );
+          ui.add_space(20.0);
+        }
+      });
+      output.textures_delta.clear();
+    };
+    // The second slider's track is at y 25 to 30; x 100 of its 200 is the middle.
+    let at = Pos2::new(100.0, 27.0);
+    let button = |pressed| egui::Event::PointerButton {
+      pos: at,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: Modifiers::NONE,
+    };
+    frame(
+      vec![egui::Event::PointerMoved(at)],
+      &mut volume,
+      &mut commands,
+    );
+    frame(vec![button(true)], &mut volume, &mut commands);
+    frame(vec![button(false)], &mut volume, &mut commands);
+    frame(vec![], &mut volume, &mut commands);
+    assert_eq!(commands, vec![Command::act(Action::SetVolume(50))]);
+    // Whichever slider asks, the shown level is the chosen one until the engine echoes it.
+    assert_eq!(volume.shown(10, now), 50);
+    assert_eq!(volume.shown(50, now), 50);
   }
 
   #[test]
