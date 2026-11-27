@@ -1,0 +1,175 @@
+//! spotagui's window: an eframe/egui frontend on the engine, which runs on its own thread
+//! (see `runtime/egui.rs`). The window never locks `App`. State arrives as plain view structs
+//! through [`link::Shared`]; clicks leave as [`link::Command`]s that this module hands to the
+//! engine. Regions of the window live in `bar`, `now` and `content`, laid out by `shell`.
+
+mod bar;
+mod content;
+pub mod link;
+pub mod model;
+mod now;
+mod onboarding;
+pub mod publish;
+mod shell;
+mod style;
+mod trace;
+mod widgets;
+
+use eframe::egui;
+pub use link::{EngineLink, Inbound};
+pub use model::Phase;
+
+use anyhow::{anyhow, Result};
+use link::{pair, Command, UiLink};
+use model::PLAYHEAD_REPAINT;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How long closing the window waits for the engine to save its state and stop.
+const ENGINE_STOP_GRACE: Duration = Duration::from_secs(12);
+
+/// The engine thread, as the window sees it: a signal that it has stopped.
+pub struct Engine {
+  pub stopped: mpsc::Receiver<()>,
+}
+
+/// What the window is for.
+pub enum Mode {
+  /// Paint the first frame, report the time, and close. No engine, no lock, no network.
+  Probe,
+  /// The real window: `start` runs once the window exists and gets the engine's half of the link.
+  Engine(Box<dyn FnOnce(EngineLink) -> Engine>),
+}
+
+/// Opens the window and runs it until it is closed, then waits (bounded) for the engine to stop.
+pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
+  let probe = matches!(mode, Mode::Probe);
+  let engine_slot: Arc<Mutex<Option<Engine>>> = Arc::default();
+  let slot = Arc::clone(&engine_slot);
+  let mut mode = Some(mode);
+  let viewport = egui::ViewportBuilder::default()
+    .with_title("spotagui")
+    .with_app_id("spotagui")
+    .with_inner_size([1200.0, 750.0])
+    .with_min_inner_size([360.0, 480.0])
+    // The compositor takes the icon from the app id's desktop entry, not egui's default one.
+    .with_icon(egui::IconData::default());
+  let options = eframe::NativeOptions {
+    viewport,
+    ..Default::default()
+  };
+  eframe::run_native(
+    "spotagui",
+    options,
+    Box::new(move |cc| {
+      style::install(&cc.egui_ctx);
+      let language = crate::core::i18n::system_language();
+      let (ui_link, engine_link) = pair(cc.egui_ctx.clone(), language);
+      if let Some(Mode::Engine(start)) = mode.take() {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(start(engine_link));
+      }
+      Ok(Box::new(Window::new(ui_link, probe, began)))
+    }),
+  )
+  .map_err(|e| anyhow!("the window failed: {e}"))?;
+  let engine = engine_slot
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .take();
+  if let Some(engine) = engine {
+    if engine.stopped.recv_timeout(ENGINE_STOP_GRACE).is_err() {
+      log::warn!("the engine did not stop within {ENGINE_STOP_GRACE:?}; exiting anyway");
+    }
+  }
+  Ok(())
+}
+
+/// The eframe app: draws the snapshot and passes commands on.
+struct Window {
+  link: UiLink,
+  shell: shell::State,
+  first_frame: FirstFrame,
+}
+
+impl Window {
+  fn new(link: UiLink, probe: bool, began: Instant) -> Self {
+    Window {
+      link,
+      shell: shell::State::default(),
+      first_frame: FirstFrame {
+        probe,
+        began,
+        drawn: false,
+        reported: false,
+      },
+    }
+  }
+
+  fn dispatch(&self, commands: Vec<Command>) {
+    for command in commands {
+      match command {
+        Command::Act(action) => {
+          let _ = self.link.inbox.send(Inbound::Action(action));
+        }
+        Command::Answer { seq, yes } => self.link.questions.answer(seq, yes),
+      }
+    }
+  }
+}
+
+impl eframe::App for Window {
+  fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    self.first_frame.after_paint(ctx);
+  }
+
+  fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    let now = Instant::now();
+    let view = self.link.shared.snapshot();
+    let commands = shell::show(ui, &view, &mut self.shell, now);
+    self.dispatch(commands);
+    // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
+    if view.is_playing() {
+      ui.ctx().request_repaint_after(PLAYHEAD_REPAINT);
+    }
+    self.first_frame.ui_ran(ui.ctx());
+  }
+
+  fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    self.link.shared.close();
+    let _ = self.link.inbox.send(Inbound::Quit);
+  }
+}
+
+/// Measures the time to the end of the first painted frame: the frame after the first `ui` call
+/// begins once the first one has been presented.
+struct FirstFrame {
+  probe: bool,
+  began: Instant,
+  drawn: bool,
+  reported: bool,
+}
+
+impl FirstFrame {
+  /// The first frame's `ui` ran: make sure another frame follows to see it presented.
+  fn ui_ran(&mut self, ctx: &egui::Context) {
+    if !self.drawn {
+      self.drawn = true;
+      ctx.request_repaint();
+    }
+  }
+
+  fn after_paint(&mut self, ctx: &egui::Context) {
+    if !self.drawn || self.reported {
+      return;
+    }
+    self.reported = true;
+    let line = trace::first_frame_line(trace::process_age(self.began));
+    log::info!("{line}");
+    if self.probe || std::env::var_os("SPOTAGUI_TRACE_STARTUP").is_some() {
+      eprintln!("{line}");
+    }
+    if self.probe {
+      ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+  }
+}

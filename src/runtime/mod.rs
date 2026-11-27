@@ -8,6 +8,8 @@
 
 mod bootstrap;
 mod cli;
+#[cfg(feature = "spotagui")]
+mod egui;
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(any(feature = "tui", feature = "gui"))]
@@ -19,6 +21,8 @@ mod startup;
 #[cfg(any(feature = "streaming", test))]
 mod streaming;
 
+#[cfg(feature = "spotagui")]
+pub use egui::run_spotagui;
 #[cfg(feature = "gui")]
 pub use gui::{
   run_gui, run_gui_hosted, GuiHost, MediaCommand, MediaLink, MediaState, SetWindow, UpdateLink,

@@ -1,0 +1,140 @@
+//! The two threads' meeting point. The engine publishes into [`Shared`]; the window clones
+//! a [`Snapshot`] out of it at the start of each frame. Commands go the other way, as
+//! [`Inbound`] values over an unbounded channel. Neither side ever waits for the other.
+
+use super::model::Snapshot;
+use super::onboarding::Questions;
+use crate::core::action::Action;
+use eframe::egui;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+/// What a region of the window asks for. Regions return these; they never touch the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+  /// Run this action on the engine, the way the other frontends do.
+  Act(Box<Action>),
+  /// Answer the open first-run question with this `seq`.
+  Answer { seq: u64, yes: bool },
+}
+
+impl Command {
+  pub fn act(action: Action) -> Command {
+    Command::Act(Box::new(action))
+  }
+}
+
+/// What the engine's loop receives.
+#[derive(Debug)]
+pub enum Inbound {
+  Action(Box<Action>),
+  Quit,
+}
+
+/// The latest published state, plus the handle that wakes the window when it changes.
+pub struct Shared {
+  snapshot: Mutex<Snapshot>,
+  ctx: egui::Context,
+  closed: AtomicBool,
+}
+
+impl Shared {
+  pub fn new(ctx: egui::Context) -> Arc<Self> {
+    Arc::new(Shared {
+      snapshot: Mutex::new(Snapshot::default()),
+      ctx,
+      closed: AtomicBool::new(false),
+    })
+  }
+
+  /// A cheap copy (a handful of `Arc` clones) for one frame.
+  pub fn snapshot(&self) -> Snapshot {
+    self.lock().clone()
+  }
+
+  /// Change the snapshot and wake the window.
+  pub fn update(&self, change: impl FnOnce(&mut Snapshot)) {
+    change(&mut self.lock());
+    self.ctx.request_repaint();
+  }
+
+  /// Change the snapshot without waking the window (the playhead, which it interpolates).
+  pub fn update_quietly(&self, change: impl FnOnce(&mut Snapshot)) {
+    change(&mut self.lock());
+  }
+
+  /// Ask the window to close (a signal stopped the engine).
+  pub fn close_window(&self) {
+    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+  }
+
+  /// The window is closing: a blocked first-run question gives up.
+  pub fn close(&self) {
+    self.closed.store(true, Ordering::Relaxed);
+  }
+
+  pub fn is_closed(&self) -> bool {
+    self.closed.load(Ordering::Relaxed)
+  }
+
+  fn lock(&self) -> std::sync::MutexGuard<'_, Snapshot> {
+    self.snapshot.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+}
+
+/// The window's half of the link.
+pub struct UiLink {
+  pub shared: Arc<Shared>,
+  pub inbox: UnboundedSender<Inbound>,
+  pub questions: Arc<Questions>,
+}
+
+/// The engine thread's half of the link.
+pub struct EngineLink {
+  pub shared: Arc<Shared>,
+  pub inbox: UnboundedReceiver<Inbound>,
+  pub questions: Arc<Questions>,
+}
+
+/// Both halves of a new link, for the window `ctx` belongs to.
+pub fn pair(ctx: egui::Context, language: crate::core::i18n::Language) -> (UiLink, EngineLink) {
+  let shared = Shared::new(ctx);
+  let questions = Arc::new(Questions::new(Arc::clone(&shared), language));
+  let (tx, rx) = unbounded_channel();
+  (
+    UiLink {
+      shared: Arc::clone(&shared),
+      inbox: tx,
+      questions: Arc::clone(&questions),
+    },
+    EngineLink {
+      shared,
+      inbox: rx,
+      questions,
+    },
+  )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::egui_ui::model::Phase;
+
+  #[test]
+  fn a_published_change_is_visible_to_the_next_snapshot_and_old_ones_keep_theirs() {
+    let shared = Shared::new(egui::Context::default());
+    let before = shared.snapshot();
+    shared.update(|snapshot| snapshot.phase = Arc::new(Phase::Running));
+    assert_eq!(*before.phase, Phase::Connecting);
+    assert_eq!(*shared.snapshot().phase, Phase::Running);
+  }
+
+  #[test]
+  fn closing_is_seen_by_the_other_thread() {
+    let shared = Shared::new(egui::Context::default());
+    assert!(!shared.is_closed());
+    shared.close();
+    assert!(shared.is_closed());
+  }
+}

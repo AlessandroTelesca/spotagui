@@ -125,6 +125,7 @@ feature_list![
   "telemetry",
   "tui",
   "gui",
+  "spotagui",
   "spotify-session",
   "streaming",
   "soloist",

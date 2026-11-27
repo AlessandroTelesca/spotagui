@@ -8,6 +8,8 @@
 
 mod cli;
 mod core;
+#[cfg(feature = "spotagui")]
+mod egui_ui;
 #[cfg(test)]
 mod gates;
 #[cfg(feature = "gui")]
@@ -20,6 +22,8 @@ mod tui;
 #[cfg(feature = "gui")]
 pub use crate::core::update::{UpdateRequest, UpdateStatus};
 pub use runtime::run_cli;
+#[cfg(feature = "spotagui")]
+pub use runtime::run_spotagui;
 #[cfg(feature = "gui")]
 pub use runtime::{
   run_gui, run_gui_hosted, GuiHost, MediaCommand, MediaLink, MediaState, SetWindow, UpdateLink,

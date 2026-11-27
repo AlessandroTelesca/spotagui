@@ -1,0 +1,48 @@
+//! The window's three regions as nested panes: a bottom bar across the whole window, a left
+//! column above it, and the content area filling the rest. Each region lives in its own file
+//! behind one entry function that takes the `Ui` and the snapshot and returns commands, so a
+//! later step replaces one region's body without touching the others.
+
+use super::link::Command;
+use super::model::Snapshot;
+use super::{bar, content, now, style};
+use eframe::egui::{CentralPanel, Panel, Ui};
+use std::time::Instant;
+
+/// The bottom bar's height and the left column's width, in points.
+pub const BAR_HEIGHT: f32 = 88.0;
+pub const LEFT_WIDTH: f32 = 280.0;
+
+/// What the regions remember between frames.
+#[derive(Default)]
+pub struct State {
+  pub bar: bar::State,
+}
+
+pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, now: Instant) -> Vec<Command> {
+  let mut commands = Vec::new();
+  // Panels take their space from the parent in the order they are shown: the bar first, so it
+  // spans the window; then the column above it; the content area gets what is left.
+  Panel::bottom("bar")
+    .exact_size(BAR_HEIGHT)
+    .resizable(false)
+    .show_separator_line(false)
+    .frame(style::bar_frame())
+    .show(ui, |ui| {
+      commands.extend(bar::show(ui, view, &mut state.bar, now));
+    });
+  Panel::left("now")
+    .exact_size(LEFT_WIDTH)
+    .resizable(false)
+    .show_separator_line(false)
+    .frame(style::side_frame())
+    .show(ui, |ui| {
+      commands.extend(now::show(ui, view));
+    });
+  CentralPanel::default()
+    .frame(style::content_frame())
+    .show(ui, |ui| {
+      commands.extend(content::show(ui, view));
+    });
+  commands
+}
