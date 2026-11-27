@@ -91,6 +91,9 @@ impl State {
         _ => {}
       }
     }
+    if cmd == Cmd::LeaveParty {
+      self.content.pages.note_party_leave(view);
+    }
     if let Some(action) = cmd.action() {
       // Before the engine runs there is nobody to answer; the action would only wait in line.
       if *view.phase == Phase::Running {
@@ -116,7 +119,8 @@ impl State {
       Cmd::Party => go(self, Page::Party, out),
       Cmd::HostParty => {
         go(self, Page::Party, out);
-        if *view.phase == Phase::Running && !view.party.in_party() {
+        if *view.phase == Phase::Running && view.party.is_idle() {
+          out.push(Command::DismissError);
           out.push(Command::act(Action::StartParty));
         }
       }

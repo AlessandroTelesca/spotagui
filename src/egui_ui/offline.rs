@@ -364,6 +364,13 @@ pub fn answer_startup_question(snapshot: &mut Snapshot, use_soloist: bool) {
   }
 }
 
+/// The party's failure dismissed, as the engine's `clear_api_error` would.
+pub fn dismiss_party_error(snapshot: &mut Snapshot) {
+  if snapshot.party.error.is_some() {
+    Arc::make_mut(&mut snapshot.party).error = None;
+  }
+}
+
 /// Applies what `action` would have done to the snapshot, as far as the echo knows.
 pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
   match action {

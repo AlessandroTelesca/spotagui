@@ -531,12 +531,13 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
 /// party and leaving only inside one.
 pub fn commands(view: &Snapshot, filter: &str) -> Vec<Item> {
   let words = words(filter);
-  let in_party = view.party.in_party();
+  let idle = view.party.is_idle();
   COMMANDS
     .iter()
     .filter(|(.., cmd)| match cmd {
-      Cmd::HostParty | Cmd::JoinParty => !in_party,
-      Cmd::LeaveParty => in_party,
+      Cmd::HostParty | Cmd::JoinParty => idle,
+      // While it connects, leaving is the way to cancel.
+      Cmd::LeaveParty => !idle,
       _ => true,
     })
     .filter(|(title, ..)| matches(&[title], &words))
@@ -1659,6 +1660,17 @@ mod tests {
     assert_eq!(activate(&leave, How::Enter), vec![Go::Run(Cmd::LeaveParty)]);
     assert!(build(&inside, "> host a party").items.is_empty());
     assert!(build(&inside, "> join a party").items.is_empty());
+    // While connecting, hosting or joining again is not on offer, and leaving cancels.
+    let connecting = Snapshot {
+      party: Arc::new(PartyView {
+        phase: PartyPhase::Connecting,
+        ..PartyView::default()
+      }),
+      ..Snapshot::default()
+    };
+    assert!(build(&connecting, "> host a party").items.is_empty());
+    assert!(build(&connecting, "> join a party").items.is_empty());
+    assert_eq!(build(&connecting, "> leave the party").items.len(), 1);
   }
 
   #[test]

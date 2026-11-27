@@ -451,6 +451,11 @@ async fn serve_until_quit(
           load(&mut app, what);
           publisher.publish(&app, Instant::now());
         }
+        Some(Inbound::DismissError) => {
+          let mut app = app.lock().await;
+          app.clear_api_error();
+          publisher.publish(&app, Instant::now());
+        }
         Some(Inbound::Quit) | None => return Stop::Window,
       },
       () = &mut ctrl_c => return Stop::Signal,

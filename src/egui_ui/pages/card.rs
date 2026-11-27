@@ -7,7 +7,7 @@ use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{paint_cover, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, pos2, vec2, Color32, Id, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder,
+  self, pos2, vec2, Color32, Id, Label, Layout, Rect, RichText, Sense, Shape, Ui, UiBuilder,
 };
 
 /// What a card was asked to do this frame.
@@ -285,6 +285,51 @@ fn gradient(ui: &Ui, rect: Rect, radius: f32, left: Color32, right: Color32) {
     mesh.indices.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
   }
   ui.painter().add(eframe::egui::Shape::mesh(mesh));
+}
+
+/// A rounded rectangle filled top to bottom from `top` to `bottom`, as a shape to place (the
+/// mock's `160deg` drawn straight down): a mesh of horizontal strips whose ends follow the
+/// corner arcs.
+pub(super) fn gradient_down(rect: Rect, radius: f32, top: Color32, bottom: Color32) -> Shape {
+  use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
+  const STEPS: usize = 24;
+  let mut mesh = Mesh::default();
+  let inset = |y: f32| {
+    let d = y.min(rect.height() - y);
+    if d >= radius {
+      0.0
+    } else {
+      radius
+        - (radius * radius - (radius - d) * (radius - d))
+          .max(0.0)
+          .sqrt()
+    }
+  };
+  let mut ys: Vec<f32> = (0..=6).map(|k| radius * (k as f32 / 6.0).powi(2)).collect();
+  ys.extend((1..STEPS).map(|i| radius + (rect.height() - 2.0 * radius) * i as f32 / STEPS as f32));
+  ys.extend(
+    (0..=6)
+      .rev()
+      .map(|k| rect.height() - radius * (k as f32 / 6.0).powi(2)),
+  );
+  ys.sort_by(|a, b| a.total_cmp(b));
+  ys.dedup();
+  for &y in &ys {
+    let colour = mix(top, bottom, y / rect.height());
+    let side = inset(y);
+    for x in [rect.left() + side, rect.right() - side] {
+      mesh.vertices.push(Vertex {
+        pos: pos2(x, rect.top() + y),
+        uv: WHITE_UV,
+        color: colour,
+      });
+    }
+  }
+  for i in 0..ys.len() as u32 - 1 {
+    let a = i * 2;
+    mesh.indices.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+  }
+  Shape::mesh(mesh)
 }
 
 /// The wide card of the made-for-you shelves (`.mcard`): a 72 point cover, name and line, and a

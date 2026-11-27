@@ -134,6 +134,11 @@ impl State {
     self.party.name()
   }
 
+  /// The party is being left from outside the page.
+  pub fn note_party_leave(&mut self, view: &Snapshot) {
+    self.party.note_leave(&view.party);
+  }
+
   /// The party page's code field takes the focus the next time it is drawn.
   pub fn focus_party_code(&mut self) {
     self.party.focus_code();

@@ -34,6 +34,8 @@ pub enum Command {
   ToggleVizStyle,
   /// The name the guest joined a party with, remembered as spotagui's own setting.
   PartyName(String),
+  /// Dismiss the engine's live error (a failed party start or join), through its own call.
+  DismissError,
 }
 
 /// The pages whose data the engine refreshes when the window opens them.
@@ -56,6 +58,8 @@ impl Command {
 pub enum Inbound {
   Action(Box<Action>),
   Load(Load),
+  /// `App::clear_api_error`, the one way to dismiss the engine's error.
+  DismissError,
   Quit,
 }
 

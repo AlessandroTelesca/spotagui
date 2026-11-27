@@ -318,6 +318,12 @@ impl Window {
         Command::PartyName(name) => {
           self.settings.update(|settings| settings.party_name = name);
         }
+        Command::DismissError if self.offline => {
+          self.link.shared.update(offline::dismiss_party_error);
+        }
+        Command::DismissError => {
+          let _ = self.link.inbox.send(Inbound::DismissError);
+        }
         Command::Answer { yes, .. } if self.offline => {
           // No engine and no settings file: only the screen changes.
           self
@@ -456,6 +462,26 @@ mod window_tests {
     );
   }
 
+  /// Sends `DismissError` through the window and returns what reached the engine's inbox.
+  fn dismiss_roundtrip(window: &Window, ctx: &egui::Context) -> Option<Inbound> {
+    let (ui_link, mut engine) = pair(
+      ctx.clone(),
+      crate::core::i18n::Language::En,
+      Arc::clone(&window.pages),
+      Arc::clone(&window.settings),
+    );
+    let probe = Window::new(
+      ui_link,
+      Covers::off(),
+      Arc::clone(&window.settings),
+      false,
+      Instant::now(),
+      Arc::clone(&window.pages),
+    );
+    probe.dispatch(ctx, vec![Command::DismissError]);
+    engine.inbox.try_recv().ok()
+  }
+
   #[test]
   fn the_guest_name_is_saved_by_a_command_and_a_new_window_starts_with_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -485,6 +511,10 @@ mod window_tests {
     };
     let window = make(&settings);
     assert_eq!(window.shell.content.pages.party_name(), "");
+    assert!(matches!(
+      dismiss_roundtrip(&window, &ctx),
+      Some(Inbound::DismissError)
+    ));
     window.dispatch(&ctx, vec![Command::PartyName("Mo".into())]);
     settings.wait_saved();
     let reloaded =

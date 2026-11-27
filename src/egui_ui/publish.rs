@@ -764,7 +764,7 @@ fn party_view(app: &App) -> PartyView {
   let failed = phase == PartyPhase::Disconnected
     && failures
       .iter()
-      .any(|prefix| error.starts_with(prefix.trim_end()));
+      .any(|prefix| !prefix.trim().is_empty() && error.starts_with(prefix.trim_end()));
   let mut view = PartyView {
     phase,
     available: app.spotify_connected,
@@ -901,7 +901,10 @@ mod tests {
     app.set_party_status(PartyStatus::Connecting);
     assert!(party_view(&app).error.is_none());
     app.set_party_status(PartyStatus::Disconnected);
+    assert!(party_view(&app).error.is_some());
+    // The window's DismissError is `clear_api_error`: the failure is gone from the view.
     app.clear_api_error();
+    assert!(party_view(&app).error.is_none());
     app.handle_error_with_message(anyhow::anyhow!("x"), "Spotify said no".into());
     assert!(party_view(&app).error.is_none());
   }

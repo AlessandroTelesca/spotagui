@@ -5,7 +5,6 @@ use crate::egui_ui::model::Snapshot;
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::cover as paint_cover;
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Ui};
-use std::time::Duration;
 
 const TITLE_HEIGHT: f32 = 44.0;
 const TITLE_LINE: f32 = 22.0;
@@ -23,7 +22,13 @@ pub fn cover(ui: &mut Ui, view: &Snapshot, covers: &Covers, palette: &Palette, e
 
 /// `.partybadge`: "Party · N" on the cover's top left corner while in a party, with a dot that
 /// pulses every 3 s. Returns whether it was clicked.
-pub fn party_badge(ui: &mut Ui, palette: &Palette, cover: Rect, members: usize) -> bool {
+pub fn party_badge(
+  ui: &mut Ui,
+  palette: &Palette,
+  cover: Rect,
+  members: usize,
+  playing: bool,
+) -> bool {
   let galley = ui.painter().layout_no_wrap(
     format!("Party · {members}"),
     style::semibold(12.0),
@@ -41,10 +46,16 @@ pub fn party_badge(ui: &mut Ui, palette: &Palette, cover: Rect, members: usize) 
     CornerRadius::same(99),
     Color32::from_black_alpha(0xa6),
   );
-  let time = ui.input(|input| input.time) as f32;
-  // `pulse`: the dot dips to .35 at the middle of its 3 s.
-  let phase = (time % 3.0) / 3.0;
-  let opacity = 1.0 - 0.65 * (1.0 - (phase * 2.0 - 1.0).abs());
+  // `pulse`: the dot dips to .35 at the middle of its 3 s. It pulses only while the music
+  // plays, in the steps of the playhead's own repaints (twice a second); a paused window keeps
+  // the dot still and the badge asks for no repaint at all.
+  let opacity = if playing {
+    let time = ui.input(|input| input.time) as f32;
+    let phase = (time % 3.0) / 3.0;
+    1.0 - 0.65 * (1.0 - (phase * 2.0 - 1.0).abs())
+  } else {
+    1.0
+  };
   ui.painter().circle_filled(
     pos2(rect.left() + 8.0 + 3.5, rect.center().y),
     3.5,
@@ -58,7 +69,6 @@ pub fn party_badge(ui: &mut Ui, palette: &Palette, cover: Rect, members: usize) 
     galley,
     Color32::WHITE,
   );
-  ui.ctx().request_repaint_after(Duration::from_millis(66));
   response.on_hover_text("Open the party").clicked()
 }
 

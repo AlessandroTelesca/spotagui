@@ -15,7 +15,7 @@ use crate::egui_ui::widgets::prefs::{self, Pill};
 use crate::egui_ui::widgets::Icon;
 use eframe::egui::{
   pos2, vec2, Align, Align2, Color32, CornerRadius, Frame, Id, Key, Label, Layout, Margin, Rect,
-  Response, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
+  Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,8 @@ pub const CODE_LENGTH: usize = 6;
 const NAME_LIMIT: usize = 32;
 /// The mock's `Copied` confirmation lasts this long.
 const COPIED_FOR: Duration = Duration::from_millis(1400);
+/// A host or join that the engine has not answered by now may have been refused: unlock.
+const PENDING_FOR: Duration = Duration::from_secs(5);
 /// `.pcards` gap and `.pcard` padding, radius.
 const GAP: f32 = 16.0;
 const PAD: i8 = 24;
@@ -57,8 +59,11 @@ pub struct State {
   /// The code field takes the focus the next time it is drawn.
   focus: bool,
   copied: Option<Instant>,
-  /// The failure the user went back from, so it does not come up again.
-  left: Option<String>,
+  /// Cancel was pressed while connecting: the connect still runs ahead of the leave in the
+  /// engine's queue, so the page says so until the party is gone.
+  cancelling: bool,
+  /// A host or join went out and the phase has not moved yet: the buttons wait, for a while.
+  pending: Option<Instant>,
   /// The tallest start card of the last frame, so both are as tall as the other.
   card_height: f32,
 }
@@ -75,6 +80,47 @@ impl State {
 
   pub fn focus_code(&mut self) {
     self.focus = true;
+  }
+
+  /// The party is being left from outside the page (the omnibox) while it connects.
+  pub fn note_leave(&mut self, view: &PartyView) {
+    if view.phase == PartyPhase::Connecting {
+      self.cancelling = true;
+    }
+  }
+
+  /// Once a frame, after the screen is chosen: a cancel the engine has carried out ends and its
+  /// late failure is dismissed unread; a click's wait ends when the phase moved, a failure showed
+  /// or [`PENDING_FOR`] passed.
+  fn settle(&mut self, view: &PartyView, at: Instant) -> Vec<Command> {
+    let mut commands = Vec::new();
+    if self.cancelling && view.phase == PartyPhase::Disconnected {
+      self.cancelling = false;
+      commands.push(Command::DismissError);
+    }
+    let expired = self
+      .pending
+      .is_some_and(|since| at.saturating_duration_since(since) >= PENDING_FOR);
+    if expired || view.phase != PartyPhase::Disconnected || view.error.is_some() {
+      self.pending = None;
+    }
+    commands
+  }
+
+  /// What a click does: the state it changes and the commands it sends. A host or join waits for
+  /// the engine; a second one before it answered sends nothing.
+  fn press(&mut self, intent: Intent, view: &PartyView, at: Instant) -> Vec<Command> {
+    let starts = matches!(intent, Intent::Host | Intent::Join);
+    if starts && self.pending.is_some() {
+      return Vec::new();
+    }
+    let commands = commands_for(intent, view, self);
+    match intent {
+      Intent::Host | Intent::Join if !commands.is_empty() => self.pending = Some(at),
+      Intent::Leave => self.note_leave(view),
+      _ => {}
+    }
+    commands
   }
 }
 
@@ -116,17 +162,19 @@ enum Intent {
 enum Screen<'a> {
   Start,
   Connecting,
+  /// Cancel was pressed and the engine has not got to it.
+  Cancelling,
   Room,
   Failed(&'a str),
 }
 
-fn screen<'a>(view: &'a PartyView, left: &Option<String>) -> Screen<'a> {
+fn screen<'a>(view: &'a PartyView, cancelling: bool) -> Screen<'a> {
   match (view.phase, &view.error) {
+    (PartyPhase::Disconnected, _) if cancelling => Screen::Start,
+    (_, _) if cancelling => Screen::Cancelling,
     (PartyPhase::Connecting, _) => Screen::Connecting,
     (PartyPhase::Hosting | PartyPhase::Joined, _) => Screen::Room,
-    (PartyPhase::Disconnected, Some(error)) if left.as_ref() != Some(error) => {
-      Screen::Failed(error)
-    }
+    (PartyPhase::Disconnected, Some(error)) => Screen::Failed(error),
     (PartyPhase::Disconnected, _) => Screen::Start,
   }
 }
@@ -143,17 +191,20 @@ fn copy_label(copied: Option<Instant>, at: Instant) -> &'static str {
 fn commands_for(intent: Intent, view: &PartyView, state: &State) -> Vec<Command> {
   let act = |action| vec![Command::act(action)];
   match intent {
-    Intent::Host => act(Action::StartParty),
+    // The engine's old failure goes first, so it neither shows again nor hides a new one.
+    Intent::Host => vec![Command::DismissError, Command::act(Action::StartParty)],
     Intent::Join => match join_request(&state.code, &state.name) {
       Some((code, name)) => vec![
         Command::PartyName(name.clone()),
+        Command::DismissError,
         Command::act(Action::JoinParty { code, name }),
       ],
       None => Vec::new(),
     },
     Intent::Leave => act(Action::LeaveParty),
+    Intent::Back => vec![Command::DismissError],
     Intent::ToggleControl if view.is_host() => act(Action::TogglePartyControlMode),
-    Intent::ToggleControl | Intent::Copy | Intent::Back => Vec::new(),
+    Intent::ToggleControl | Intent::Copy => Vec::new(),
   }
 }
 
@@ -184,11 +235,19 @@ fn members(view: &PartyView) -> Vec<Member<'_>> {
   list
 }
 
+/// The mock's avatar letters: the first letter of each word, two at most ("Y" for You).
 fn initial(name: &str) -> String {
-  name
-    .chars()
-    .next()
-    .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().collect())
+  let letters: String = name
+    .split_whitespace()
+    .filter_map(|word| word.chars().next())
+    .flat_map(char::to_uppercase)
+    .take(2)
+    .collect();
+  if letters.is_empty() {
+    "?".to_owned()
+  } else {
+    letters
+  }
 }
 
 pub fn show(
@@ -200,19 +259,19 @@ pub fn show(
   commands: &mut Vec<Command>,
 ) {
   let party = &*view.party;
-  if party.phase != PartyPhase::Disconnected {
-    state.left = None;
-  }
   let mut intents = Vec::new();
+  let chosen = screen(party, state.cancelling);
+  commands.extend(state.settle(party, at));
   scroll(ui, "party", |ui| {
-    let screen = screen(party, &state.left);
+    let screen = chosen;
     super::greet(ui, palette, &headline(party, &screen));
     super::quiet(ui, palette, &subline(party, &screen));
     // `.pcards` sits 10 px under the sub line; the room's card 18.
     ui.add_space(if screen == Screen::Start { 10.0 } else { 18.0 });
     match screen {
       Screen::Start => start(ui, party, state, palette, &mut intents),
-      Screen::Connecting => connecting(ui, palette, &mut intents),
+      Screen::Connecting => connecting(ui, palette, false, &mut intents),
+      Screen::Cancelling => connecting(ui, palette, true, &mut intents),
       Screen::Room => room(ui, party, state, palette, at, &mut intents),
       Screen::Failed(error) => failed(ui, error, palette, &mut intents),
     }
@@ -223,10 +282,9 @@ pub fn show(
         ui.ctx().copy_text(party.code.clone());
         state.copied = Some(at);
       }
-      Intent::Back => state.left = party.error.clone(),
-      Intent::Join | Intent::Host | Intent::Leave | Intent::ToggleControl => {}
+      Intent::Join | Intent::Host | Intent::Leave | Intent::ToggleControl | Intent::Back => {}
     }
-    commands.extend(commands_for(intent, party, state));
+    commands.extend(state.press(intent, party, at));
   }
 }
 
@@ -242,6 +300,7 @@ fn subline(party: &PartyView, screen: &Screen) -> String {
   match (screen, party.phase) {
     (Screen::Start, _) => "Listen in sync with friends, each on their own device.".to_owned(),
     (Screen::Connecting, _) => "Connecting to the party.".to_owned(),
+    (Screen::Cancelling, _) => "Cancelling.".to_owned(),
     (Screen::Failed(_), _) => "The party could not be reached.".to_owned(),
     (Screen::Room, PartyPhase::Hosting) => {
       "Share the code. Everyone who joins hears what you play.".to_owned()
@@ -260,13 +319,21 @@ fn card<R>(
   palette: &Palette,
   width: f32,
   min_height: f32,
+  host: bool,
   add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, f32) {
+  // The host card and the room's: `.pcard.host`, a gradient from `#ffffff14` to `#ffffff06`
+  // (160 degrees, drawn straight down), painted under the frame through a reserved slot.
+  let slot = ui.painter().add(Shape::Noop);
   // A column of its own, so a card in a row stacks its content.
   let response = ui
     .vertical(|ui| {
       Frame::new()
-        .fill(palette.raised)
+        .fill(if host {
+          Color32::TRANSPARENT
+        } else {
+          palette.raised
+        })
         .stroke(Stroke::new(1.0, palette.hairline))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(PAD))
@@ -278,6 +345,17 @@ fn card<R>(
         })
     })
     .inner;
+  if host {
+    ui.painter().set(
+      slot,
+      super::card::gradient_down(
+        response.response.rect,
+        f32::from(RADIUS),
+        Color32::from_white_alpha(0x14),
+        Color32::from_white_alpha(0x06),
+      ),
+    );
+  }
   // The height of what is inside, which is what a minimum is set in.
   let frame = f32::from(PAD) * 2.0 + 2.0;
   (response.inner, response.response.rect.height() - frame)
@@ -322,8 +400,9 @@ fn start(
   };
   let min = state.card_height;
   let mut heights = [0.0_f32; 2];
+  let pending = state.pending.is_some();
   let mut cards = |ui: &mut Ui| {
-    let ((), host) = card(ui, palette, width, min, |ui| {
+    let ((), host) = card(ui, palette, width, min, true, |ui| {
       card_head(
         ui,
         palette,
@@ -335,7 +414,7 @@ fn start(
         palette,
         Some(Icon::Users),
         "Start a party",
-        party.available,
+        party.available && !pending,
         Pill::Primary,
       )
       .clicked()
@@ -347,14 +426,14 @@ fn start(
     if stacked {
       ui.add_space(GAP);
     }
-    let ((), join) = card(ui, palette, width, min, |ui| {
+    let ((), join) = card(ui, palette, width, min, false, |ui| {
       card_head(
         ui,
         palette,
         "Join a party",
         "Enter the six-character code from the host.",
       );
-      join_form(ui, party, state, palette, intents);
+      join_form(ui, party, state, pending, palette, intents);
     });
     heights[1] = join;
   };
@@ -382,6 +461,7 @@ fn join_form(
   ui: &mut Ui,
   party: &PartyView,
   state: &mut State,
+  pending: bool,
   palette: &Palette,
   intents: &mut Vec<Intent>,
 ) {
@@ -394,43 +474,39 @@ fn join_form(
   let focused = ui.memory(|memory| memory.has_focus(id));
   let width = ui.available_width().min(CODE_FIELD_WIDTH);
   let mut entered = false;
-  // `.codein input`: 60 high, radius 12, the highlight border while it has the keyboard.
-  ui.allocate_ui_with_layout(
+  // `.codein`: six boxes under one invisible field, which keeps the keyboard, the paste and
+  // Enter. The boxes are painted under it through a slot reserved first.
+  let slot = ui.painter().add(Shape::Noop);
+  let field = ui.allocate_ui_with_layout(
     vec2(width, 60.0),
     Layout::left_to_right(Align::Center),
     |ui| {
-      Frame::new()
-        .fill(if focused {
-          palette.raised_hover
-        } else {
-          palette.raised
-        })
-        .stroke(Stroke::new(
-          1.0,
-          if focused {
-            palette.highlight
-          } else {
-            palette.hairline
-          },
-        ))
-        .corner_radius(CornerRadius::same(12))
-        .show(ui, |ui| {
-          ui.spacing_mut().interact_size.y = 58.0;
-          let response = ui.add_enabled(
-            enabled,
-            TextEdit::singleline(&mut state.code)
-              .id(id)
-              .hint_text(RichText::new("ABC123").color(palette.text_3))
-              .font(style::bold(25.6))
-              .text_color(palette.text)
-              .align(Align2::CENTER_CENTER)
-              .frame(Frame::NONE)
-              .margin(Margin::ZERO)
-              .desired_width(width - 2.0),
-          );
-          entered |= pressed_enter(ui, &response);
-        });
+      ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
+      ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+      ui.spacing_mut().interact_size.y = 60.0;
+      let response = ui.add_enabled(
+        enabled,
+        TextEdit::singleline(&mut state.code)
+          .id(id)
+          .font(style::bold(25.6))
+          .text_color(Color32::TRANSPARENT)
+          .frame(Frame::NONE)
+          .margin(Margin::ZERO)
+          .min_size(vec2(width, 60.0))
+          .desired_width(width),
+      );
+      entered |= pressed_enter(ui, &response);
     },
+  );
+  let typed = normalize_code(&state.code);
+  paint_boxes(
+    ui,
+    palette,
+    slot,
+    field.response.rect,
+    &typed,
+    focused,
+    enabled,
   );
   state.code = normalize_code(&state.code);
   ui.add_space(10.0);
@@ -439,7 +515,7 @@ fn join_form(
   entered |= pressed_enter(ui, &response);
   state.name = limit_name(&name);
   ui.add_space(18.0);
-  let ready = join_request(&state.code, &state.name).is_some();
+  let ready = join_request(&state.code, &state.name).is_some() && !pending;
   let join = button(
     ui,
     palette,
@@ -453,28 +529,93 @@ fn join_form(
   }
 }
 
+/// `.codein input` ×6: 52 by 60 boxes, 8 apart, radius 12; the box the next character goes into
+/// has the highlight border while the field has the keyboard. The typed characters are 25.6 bold.
+fn paint_boxes(
+  ui: &Ui,
+  palette: &Palette,
+  slot: eframe::egui::layers::ShapeIdx,
+  rect: Rect,
+  code: &str,
+  focused: bool,
+  enabled: bool,
+) {
+  let gap = 8.0;
+  let side = ((rect.width() - gap * 5.0) / CODE_LENGTH as f32).min(52.0);
+  let active = code.chars().count().min(CODE_LENGTH - 1);
+  let dim = if enabled { 1.0 } else { 0.5 };
+  let mut shapes = Vec::new();
+  let mut chars = code.chars();
+  for index in 0..CODE_LENGTH {
+    let cell = Rect::from_min_size(
+      pos2(rect.left() + index as f32 * (side + gap), rect.top()),
+      vec2(side, rect.height()),
+    );
+    let on = focused && index == active;
+    shapes.push(Shape::rect_filled(
+      cell,
+      CornerRadius::same(12),
+      if on {
+        palette.raised_hover
+      } else {
+        palette.raised
+      }
+      .gamma_multiply(dim),
+    ));
+    shapes.push(Shape::rect_stroke(
+      cell,
+      CornerRadius::same(12),
+      Stroke::new(
+        1.0,
+        if on {
+          palette.highlight
+        } else {
+          palette.hairline
+        },
+      ),
+      StrokeKind::Inside,
+    ));
+    if let Some(c) = chars.next() {
+      ui.painter().text(
+        cell.center(),
+        Align2::CENTER_CENTER,
+        c,
+        style::bold(25.6),
+        palette.text,
+      );
+    }
+  }
+  ui.painter().set(slot, Shape::Vec(shapes));
+}
+
 /// Enter in a field that gives up the keyboard for it.
 fn pressed_enter(ui: &Ui, response: &Response) -> bool {
   response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
 }
 
-fn connecting(ui: &mut Ui, palette: &Palette, intents: &mut Vec<Intent>) {
+fn connecting(ui: &mut Ui, palette: &Palette, cancelling: bool, intents: &mut Vec<Intent>) {
   let width = ui
     .available_width()
     .min(CODE_FIELD_WIDTH + 2.0 * f32::from(PAD) + 2.0);
-  card(ui, palette, width, 0.0, |ui| {
+  card(ui, palette, width, 0.0, false, |ui| {
     ui.horizontal(|ui| {
       ui.spacing_mut().item_spacing.x = 12.0;
       prefs::busy(ui, palette, 18.0);
       ui.label(
-        RichText::new("Connecting…")
-          .font(style::regular(14.0))
-          .color(palette.text_2),
+        RichText::new(if cancelling {
+          "Cancelling…"
+        } else {
+          "Connecting…"
+        })
+        .font(style::regular(14.0))
+        .color(palette.text_2),
       );
     });
-    ui.add_space(18.0);
-    if button(ui, palette, None, "Cancel", true, Pill::Quiet).clicked() {
-      intents.push(Intent::Leave);
+    if !cancelling {
+      ui.add_space(18.0);
+      if button(ui, palette, None, "Cancel", true, Pill::Quiet).clicked() {
+        intents.push(Intent::Leave);
+      }
     }
   });
 }
@@ -483,7 +624,7 @@ fn failed(ui: &mut Ui, error: &str, palette: &Palette, intents: &mut Vec<Intent>
   let width = ui
     .available_width()
     .min(CODE_FIELD_WIDTH + 2.0 * f32::from(PAD) + 2.0);
-  card(ui, palette, width, 0.0, |ui| {
+  card(ui, palette, width, 0.0, false, |ui| {
     ui.label(
       RichText::new(error)
         .font(style::regular(14.0))
@@ -505,7 +646,7 @@ fn room(
   intents: &mut Vec<Intent>,
 ) {
   let width = ui.available_width();
-  card(ui, palette, width, 0.0, |ui| {
+  card(ui, palette, width, 0.0, true, |ui| {
     // `.code`: the code, big, and the copy button beside it.
     ui.horizontal_wrapped(|ui| {
       ui.spacing_mut().item_spacing = vec2(14.0, 8.0);
@@ -519,11 +660,13 @@ fn room(
         code(ui, palette, &party.code);
       }
       let label = copy_label(state.copied, at);
-      if button(
+      // As wide as "Copied", so the button does not grow when it says so.
+      if button_sized(
         ui,
         palette,
         Some(Icon::Copy),
         label,
+        "Copied",
         !party.code.is_empty(),
         Pill::Quiet,
       )
@@ -542,13 +685,8 @@ fn room(
         .request_repaint_after(left + Duration::from_millis(20));
     }
     ui.add_space(20.0);
+    // `.members` has no heading in the mock: the cover's badge says how many are in.
     let list = members(party);
-    ui.label(
-      RichText::new(format!("Members · {}", list.len()))
-        .font(style::medium(12.9))
-        .color(palette.text_2),
-    );
-    ui.add_space(6.0);
     for (index, member) in list.iter().enumerate() {
       member_row(ui, palette, member, index, ui.available_width());
     }
@@ -582,13 +720,14 @@ fn code(ui: &mut Ui, palette: &Palette, code: &str) {
     })
     .collect();
   let height = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max);
-  let width: f32 = galleys.iter().map(|g| g.size().x + spacing).sum();
+  // `padding-left: .3em` balances the space after the last letter.
+  let width: f32 = galleys.iter().map(|g| g.size().x + spacing).sum::<f32>() + spacing;
   let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
   response.on_hover_text(format!(
     "Room code {}",
     code.chars().map(String::from).collect::<Vec<_>>().join(" ")
   ));
-  let mut x = rect.left();
+  let mut x = rect.left() + spacing;
   for galley in galleys {
     let step = galley.size().x + spacing;
     ui.painter()
@@ -706,6 +845,19 @@ fn button(
   enabled: bool,
   look: Pill,
 ) -> Response {
+  button_sized(ui, palette, icon, label, label, enabled, look)
+}
+
+/// A button as wide as `widest` would make it, so a label that changes does not move it.
+fn button_sized(
+  ui: &mut Ui,
+  palette: &Palette,
+  icon: Option<Icon>,
+  label: &str,
+  widest: &str,
+  enabled: bool,
+  look: Pill,
+) -> Response {
   let colour = match (look, enabled) {
     (Pill::Primary, true) => palette.on_accent,
     (_, true) => palette.text,
@@ -715,7 +867,13 @@ fn button(
     .painter()
     .layout_no_wrap(label.to_owned(), style::semibold(14.0), colour);
   let glyph = if icon.is_some() { 20.0 + 8.0 } else { 0.0 };
-  let size = vec2(galley.size().x + glyph + 40.0, BUTTON_HEIGHT);
+  let widest = ui
+    .painter()
+    .layout_no_wrap(widest.to_owned(), style::semibold(14.0), colour)
+    .size()
+    .x
+    .max(galley.size().x);
+  let size = vec2(widest + glyph + 40.0, BUTTON_HEIGHT);
   let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
   let response = ui.interact(
     rect,
@@ -813,7 +971,7 @@ mod tests {
     let view = PartyView::default();
     assert_eq!(
       commands_for(Intent::Host, &view, &State::default()),
-      vec![Command::act(Action::StartParty)]
+      vec![Command::DismissError, Command::act(Action::StartParty)]
     );
   }
 
@@ -824,6 +982,7 @@ mod tests {
       commands_for(Intent::Join, &view, &typed("ABC123", " Mo ")),
       vec![
         Command::PartyName("Mo".into()),
+        Command::DismissError,
         Command::act(Action::JoinParty {
           code: "ABC123".into(),
           name: "Mo".into()
@@ -851,23 +1010,107 @@ mod tests {
   }
 
   #[test]
-  fn the_screen_follows_the_phase_and_a_failure_shows_until_the_user_goes_back() {
+  fn the_screen_follows_the_phase_and_shows_a_failure() {
     let mut view = PartyView::default();
-    assert_eq!(screen(&view, &None), Screen::Start);
+    assert_eq!(screen(&view, false), Screen::Start);
     view.phase = PartyPhase::Connecting;
-    assert_eq!(screen(&view, &None), Screen::Connecting);
-    assert_eq!(screen(&hosting(), &None), Screen::Room);
-    assert_eq!(screen(&guest(), &None), Screen::Room);
+    assert_eq!(screen(&view, false), Screen::Connecting);
+    assert_eq!(screen(&hosting(), false), Screen::Room);
+    assert_eq!(screen(&guest(), false), Screen::Room);
     let failed = PartyView {
       error: Some("Failed to join party: no such code".into()),
       ..PartyView::default()
     };
     assert_eq!(
-      screen(&failed, &None),
+      screen(&failed, false),
       Screen::Failed("Failed to join party: no such code")
     );
-    let left = failed.error.clone();
-    assert_eq!(screen(&failed, &left), Screen::Start);
+  }
+
+  #[test]
+  fn back_dismisses_the_engines_error_and_a_start_or_join_dismisses_the_old_one_first() {
+    let view = PartyView::default();
+    let mut state = typed("ABC123", "Mo");
+    let at = Instant::now();
+    assert_eq!(
+      state.press(Intent::Back, &view, at),
+      vec![Command::DismissError]
+    );
+    let host = state.press(Intent::Host, &view, at);
+    assert_eq!(host[0], Command::DismissError);
+    assert_eq!(host[1], Command::act(Action::StartParty));
+    let mut state = typed("ABC123", "Mo");
+    let join = state.press(Intent::Join, &view, at);
+    assert_eq!(join[1], Command::DismissError);
+    assert!(
+      matches!(&join[2], Command::Act(action) if matches!(**action, Action::JoinParty { .. }))
+    );
+  }
+
+  #[test]
+  fn a_second_host_or_join_before_the_engine_answered_sends_nothing_until_the_wait_ends() {
+    let view = PartyView {
+      available: true,
+      ..PartyView::default()
+    };
+    let t0 = Instant::now();
+    let mut state = typed("ABC123", "Mo");
+    assert!(!state.press(Intent::Host, &view, t0).is_empty());
+    assert!(state.pending.is_some());
+    assert!(state.press(Intent::Host, &view, t0).is_empty());
+    assert!(state.press(Intent::Join, &view, t0).is_empty());
+    // The phase moving ends the wait; so does the time passing, in case it was refused.
+    state.settle(&hosting(), t0);
+    assert!(state.pending.is_none());
+    state.press(Intent::Join, &view, t0);
+    state.settle(&view, t0 + Duration::from_secs(1));
+    assert!(state.pending.is_some());
+    state.settle(&view, t0 + PENDING_FOR);
+    assert!(state.pending.is_none());
+  }
+
+  #[test]
+  fn cancelling_shows_cancelling_until_the_party_is_gone_and_dismisses_its_late_failure() {
+    let connecting = PartyView {
+      phase: PartyPhase::Connecting,
+      ..PartyView::default()
+    };
+    let t0 = Instant::now();
+    let mut state = State::default();
+    assert_eq!(
+      state.press(Intent::Leave, &connecting, t0),
+      vec![Command::act(Action::LeaveParty)]
+    );
+    assert!(state.cancelling);
+    assert_eq!(screen(&connecting, true), Screen::Cancelling);
+    // The connect landed first: the room is not shown, the cancel still is.
+    assert_eq!(screen(&hosting(), true), Screen::Cancelling);
+    assert!(state.settle(&hosting(), t0).is_empty());
+    assert!(state.cancelling);
+    // It failed instead: no failure card, and the error is dismissed unread.
+    let failed = PartyView {
+      error: Some("Failed to join party: timed out".into()),
+      ..PartyView::default()
+    };
+    assert_eq!(screen(&failed, true), Screen::Start);
+    assert_eq!(state.settle(&failed, t0), vec![Command::DismissError]);
+    assert!(!state.cancelling);
+    assert_eq!(
+      screen(&failed, false),
+      Screen::Failed("Failed to join party: timed out")
+    );
+  }
+
+  #[test]
+  fn leaving_from_outside_while_connecting_counts_as_a_cancel_and_leaving_a_room_does_not() {
+    let mut state = State::default();
+    state.note_leave(&hosting());
+    assert!(!state.cancelling);
+    state.note_leave(&PartyView {
+      phase: PartyPhase::Connecting,
+      ..PartyView::default()
+    });
+    assert!(state.cancelling);
   }
 
   #[test]
@@ -912,6 +1155,9 @@ mod tests {
   #[test]
   fn initials_are_upper_case_and_a_blank_name_has_a_mark() {
     assert_eq!(initial("nia"), "N");
+    assert_eq!(initial("Nia Okafor"), "NO");
+    assert_eq!(initial("Wren Halloran"), "WH");
+    assert_eq!(initial("Bartholomew Maximilian Featherstonehaugh"), "BM");
     assert_eq!(initial(""), "?");
   }
 }

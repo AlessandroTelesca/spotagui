@@ -523,6 +523,11 @@ impl PartyView {
     matches!(self.phase, PartyPhase::Hosting | PartyPhase::Joined)
   }
 
+  /// No party and none being made: hosting and joining are on offer.
+  pub fn is_idle(&self) -> bool {
+    self.phase == PartyPhase::Disconnected
+  }
+
   pub fn is_host(&self) -> bool {
     self.phase == PartyPhase::Hosting
   }

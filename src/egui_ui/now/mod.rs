@@ -68,7 +68,9 @@ pub fn show(
       ui.multiply_opacity(STALE_OPACITY);
     }
     let cover = head::cover(ui, view, covers, palette, edge);
-    if view.party.in_party() && head::party_badge(ui, palette, cover, view.party.members()) {
+    if view.party.in_party()
+      && head::party_badge(ui, palette, cover, view.party.members(), view.is_playing())
+    {
       state.asked.push(crate::egui_ui::keys::Cmd::Party);
     }
     ui.add_space(TITLE_GAP);
