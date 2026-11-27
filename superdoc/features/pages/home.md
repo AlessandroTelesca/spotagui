@@ -1,6 +1,6 @@
 # Home — greeting, "Jump back in", made-for-you shelves, recent albums
 
-The first page of a fresh window: a serif greeting and up to three shelves of cover cards. A shelf the engine cannot fill is not drawn. The card widgets (`card.rs`) are shared with the Library and with the artist sections of the collection page.
+The first page of a fresh window: a serif greeting and up to three shelves of cover cards. A shelf the engine cannot fill is not drawn. The card widgets (`card.rs`) are shared with the Library and with the shelves of the [artist page](artist.md).
 
 ## How it works
 
@@ -21,7 +21,7 @@ The first page of a fresh window: a serif greeting and up to three shelves of co
 
 - Empty (`HomeView::is_empty`): the greeting plus one quiet line: "Connect to Spotify and your playlists and recent listening show up here." while the engine runs without a Spotify session, else "Your playlists and recent listening show up here once Spotify has answered."
 - Cached: a snapshot read from disk at start is shown with `view.stale.home = true`; the strip's dot reads "Refreshing…" or "Offline" (see [strip](strip.md)). Nothing on Home itself is dimmed.
-- Offline development window (`--offline`): the views come from page files, see [shell features](../shell/README.md).
+- Offline development window (`--offline`): the views come from page files, see [offline-demo](../shell/offline-demo.md).
 
 ## Invariants pinned by tests
 
@@ -40,5 +40,5 @@ The first page of a fresh window: a serif greeting and up to three shelves of co
 
 - [Library](library.md), [Collection](collection.md), [Strip](strip.md)
 - [Architecture overview](../../architecture/overview.md) for how `publish.rs` builds the views and what the `link.rs` `Command`s are
-- [Shell features](../shell/README.md) for the cover cache and the page snapshot store
+- [Cover cache](../shell/cover-cache.md) and [Page cache](../shell/page-cache.md)
 - [Terminology](../../meta/TERMINOLOGY.md)

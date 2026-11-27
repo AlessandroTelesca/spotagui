@@ -4,17 +4,7 @@ Development modes of the `spotagui` binary: a window with no engine and no login
 
 ## Command line (`runtime/egui.rs:parse_args`)
 
-| Flag | What it does |
-| --- | --- |
-| *(none)* | starts the real player: engine thread, login, instance lock |
-| `--offline [DIR]` | `Mode::Offline(DIR)`: the window with the in-memory echo, no engine, no lock, no login |
-| `--write-demo-pages DIR` | `demo::write_pages(DIR)`: writes the demo page files and exits; needs a folder |
-| `--probe-first-frame` | `Mode::Probe`: paints the first frame, prints the time, closes |
-| `--probe-viz [SECONDS]` | opens the engine's audio capture alone for a while (default 5) and prints a line a second; no window |
-| `--debug` | the real player with debug logging |
-| `-h`, `-V` | help and version |
-
-Anything unknown exits 2 with the usage text before any lock, log, config or window. *Why:* "a mistyped flag must never start the real player" (comment in `run_spotagui`); help, version and a bad argument win over any mode wherever they stand. Never start the binary bare when testing: only the offline and probe flags are safe. See [../../architecture/building-and-testing.md](../../architecture/building-and-testing.md) for how it is run headless.
+The flags, what each starts and which ones are safe for an agent are in the table in [building-and-testing.md](../../architecture/building-and-testing.md); this page covers `--offline`, `--write-demo-pages` and `--probe-first-frame`. Anything unknown exits 2 with the usage text before any lock, log, config or window (the comment in `run_spotagui`: "a mistyped flag must never start the real player"). `--probe-viz` belongs to the [visualizer](../pages/visualizer.md).
 
 ## The offline window (`offline.rs`)
 
@@ -25,7 +15,7 @@ Anything unknown exits 2 with the usage text before any lock, log, config or win
 
 ## Demo data (`demo.rs`)
 
-Invented titles and artists (20 titles, 8 artists), a playing track, a 30-item queue, 50 history rows, four devices (computer, speaker, smartphone, TV), home and library shelves, one page of each collection kind (including a long playlist), lyrics, search hits. `write_pages` stores playback, queue, history, home, library and the five collection pages through the normal `Pages` writer (64 MB, 1 ms debounce, then `flush`). Demo track covers are the one `demo::COVER` URL on every third track, and `demo::cover_url(n)` for the coloured shelves.
+Invented titles and artists (20 titles, 8 artists), a playing track, a 30-item queue, 50 history rows, four devices (computer, speaker, smartphone, TV), home and library shelves, collection pages (a long playlist, an album, two artists, a show, the liked songs), lyrics, search hits. The two artist pages are `artist_page` (full: Popular with ten tracks, releases of every type, related artists, followed) and `artist_bare_page` (three tracks, nothing else, not followed); see [artist.md](../pages/artist.md). `write_pages` stores playback, queue, history, home, library and the six collection pages through the normal `Pages` writer (64 MB, 1 ms debounce, then `flush`). Demo track covers are the one `demo::COVER` URL on every third track, and `demo::cover_url(n)` for the coloured shelves.
 
 ## What it fakes and what it cannot show
 
@@ -39,7 +29,7 @@ Invented titles and artists (20 titles, 8 artists), a playing track, a 30-item q
 
 ## Tests that pin it
 
-`offline.rs`: search answered under its query, the echo plays and pauses with a running playhead only while playing, moves playhead/volume/heart, marks one active device, queues/removes/plays queue items, seeding looks connected and fresh, each party scenario, host/join/toggle/leave in memory, no party without a session, the `ask` scenario and each answer, empty scenario value, demo rows follow flags. `demo.rs`: demo pages load back as a playing track, queue and history; collections load under their keys; home and library have shelves. `runtime/egui.rs` `args_tests`: no args start the player, the development modes take values, help/version/unknown never start anything. `trace.rs`: the age arithmetic, a future start time gives none, the line shape.
+`offline.rs`: search answered under its query, the echo plays and pauses with a running playhead only while playing, moves playhead/volume/heart, marks one active device, queues/removes/plays queue items, seeding looks connected and fresh, each party scenario, host/join/toggle/leave in memory, no party without a session, the `ask` scenario and each answer, empty scenario value, demo rows follow flags. `demo.rs`: demo pages load back as a playing track, queue and history; collections load under their keys; home and library have shelves; the demo artist has every section and the bare one none. `runtime/egui.rs` `args_tests`: no args start the player, the development modes take values, help/version/unknown never start anything. `trace.rs`: the age arithmetic, a future start time gives none, the line shape.
 
 ## Related
 

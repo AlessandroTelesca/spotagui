@@ -13,7 +13,7 @@ Everything that turns a cover URL into pixels or a palette (`src/egui_ui/cache/c
 - **De-duplication.** `Fetcher::bytes` takes the disk first; otherwise one thread inserts the URL into `inflight` and downloads while others wait on a condvar and then re-read the disk, so any number of askers make one request. `Covers` also keeps its own `inflight` set per key.
 - **Back-off.** A URL whose fetch failed is not requested again for `RETRY_AFTER` = 60 s (both in `Fetcher` and in `Covers`). `Fetcher::reject(url)` (bytes that cannot be decoded) deletes the file and starts the same back-off.
 - **Host policy** (`Policy::spotify`): HTTPS, default port, no user or password in the URL, and the host exactly one of `i.scdn.co`, `mosaic.scdn.co`, `image-cdn-ak.spotifycdn.com`, `image-cdn-fa.spotifycdn.com`, `seed-mix-image.spotifycdn.com`, `daily-mix.scdn.co`, `thisis-images.spotifycdn.com`; anything else is `FetchError::Refused` with no request sent. *Why:* the engine has no list of its own and fetches whatever URL the metadata carries, so this frontend checks before it sends anything (comment on `CDN_HOSTS`). The client sends no credentials, follows no redirects (*why:* a redirect could leave the allow-list), identifies as `spotagui`, times out after 15 s and refuses a body over `MAX_BYTES` = 10 MiB.
-- **Mosaic keys** (`mosaic:...`) bypass the host check and are composed from four covers instead of downloaded: see [playlist-mosaics.md](playlist-mosaics.md).
+- **Mosaic keys** (`mosaic:...`) are composed from four covers instead of downloaded; each source still passes the host policy. The rule and the background fill are in [playlist-mosaics.md](playlist-mosaics.md).
 
 ## The disk LRU (`DiskLru`)
 

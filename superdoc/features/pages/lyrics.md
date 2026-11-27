@@ -34,4 +34,4 @@ The lyrics page: only the lyrics of the playing track over its blurred, drifting
 ## Related links
 
 - [Visualizer](visualizer.md), [Fullscreen](fullscreen.md), [Omnibox](omnibox.md)
-- [Shell features](../shell/README.md) for settings and keys; [Architecture overview](../../architecture/overview.md)
+- [Settings](../shell/settings-and-remembered-state.md) and [Keys](../shell/keys.md); [Architecture overview](../../architecture/overview.md)

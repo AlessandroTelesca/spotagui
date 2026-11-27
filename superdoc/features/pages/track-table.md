@@ -10,6 +10,7 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 - Columns (`Cols::cells`): number, title (2fr), album (1.2fr), time, actions, gap 10, side padding 10. The album column exists only when the table is at least `WIDE = 640` px wide and the page is not an album or an artist (their rows share one album). For a show the album cell is the episode description and the header says "Description".
 - Number column: `number_width(rows)` is `digits * 8 + 12` with at least two digits, from the whole list's count (`max(view.total, loaded rows)`), so loading more rows never moves the column and the play triangle always fits. Digits are painted one by one in 8 px cells (`paint_number`) so the column does not shift with the font's digit widths. An album row shows its own track number when it has one (`row_number`), every other row its place in the shown order.
 - Hover slot: under the pointer the number becomes a play triangle (a pause or play glyph on the playing row); the slot is its own click target. The playing row (URI equals `Props.playing`) shows three bars in the highlight colour instead of its number; they move only while playing and repaint every 50 ms (`BARS_FRAME`).
+- Artist pages draw only the first 5 rows (10 after "See more") of the table, under a "Popular" heading; `shown` is still the whole filtered and sorted list, and a click plays from it ([artist.md](artist.md)).
 - Row selection: a click selects (`selected` in `collection::State`, drawn in the hover fill).
 
 ## Using it
@@ -27,7 +28,7 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 | Secondary click, Menu key, Shift+F10 | the [context menu](context-menu.md) |
 | Click a header cell | sorts by that column: a new column ascending, the same column flips direction (`Sort::clicked`); `Sort::default()` (number, ascending) is the engine's order |
 
-- `play(view, shown, at, reordered)`: an untouched playlist or album plays the track inside its context (`Action::PlayTrackInContext { context, track }`, so the rest follows, even with shuffle on); a sorted or filtered list, an artist's top tracks, Liked and a show play the shown URIs from the row (`Action::PlayUris { uris, offset }`, the offset counts only rows that have a URI). *Why:* a reordered list has no context the engine could continue in (`play` doc comment).
+- `play(view, shown, at, reordered)`: an untouched playlist or album plays the track inside its context (`Action::PlayTrackInContext { context, track }`, so the rest follows, even with shuffle on); a sorted or filtered list, an artist's top tracks (the whole list, not only the 5 or 10 rows drawn), Liked and a show play the shown URIs from the row (`Action::PlayUris { uris, offset }`, the offset counts only rows that have a URI). *Why:* a reordered list has no context the engine could continue in (`play` doc comment).
 - Filter: every whitespace-separated word must occur in title, artists or album, case-insensitive; it composes with sort. Title and album sort case-insensitively; time sorts by duration.
 - Rows without a URI draw the title in the faint text colour and send nothing.
 
@@ -47,5 +48,5 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 
 ## Related links
 
-- [Collection page](collection.md), [Context menu](context-menu.md)
+- [Collection page](collection.md), [Artist page](artist.md), [Context menu](context-menu.md)
 - [Architecture overview](../../architecture/overview.md) for `Command` and the snapshot views

@@ -33,11 +33,11 @@ Check a test filter ran: a filter that matches nothing still exits 0, so read th
 
 1. **NEVER run the `spotagui` binary bare, and never with the real engine, from an agent
    session.** Not even `--help` or `--version` is a safe habit: a bare start opens a window on
-   the user's desktop with their real Spotify login and starts the real player. *Why:* this
-   happened once, when a reviewer ran the binary with `--help` before argument parsing was made
-   safe. `runtime/egui.rs:parse_args` now answers help, version and unknown arguments before the
-   lock, log, login or window, but the rule stays: any start that is not one of the safe modes
-   below reaches the real player, and `--debug` alone is a real start.
+   the user's desktop with their real Spotify login and starts the real player. *Why:* the comment
+   in `run_spotagui` says "a mistyped flag must never start the real player".
+   `runtime/egui.rs:parse_args` answers help, version and unknown arguments before the lock,
+   log, login or window, but any start that is not one of the safe modes below reaches the real
+   player, and `--debug` alone is a real start, not a safe mode (it only turns on debug logging).
 2. **Run it only in a safe mode**, and only inside a headless compositor (rule 3):
 
    | Flag | What it does | Engine, login, lock |
@@ -52,12 +52,15 @@ Check a test filter ran: a filter that matches nothing still exits 0, so read th
    An unknown argument exits with code 2 and a usage text; help, version and an unknown argument
    win over any mode wherever they stand (`args_tests` in `src/runtime/egui.rs`).
 3. **Headless compositor, private folders.** Start a headless sway
-   (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c <your own config>`), point the app's
-   `WAYLAND_DISPLAY` at that sway's socket, and set `WAYLAND_DISPLAY` and all four `XDG_*_HOME`
-   variables (config, cache, data, state) to private folders. *Why:* even `--offline` opens
-   spotagui's own settings and caches and writes into them (the remembered window size and page,
-   page and cover caches; folders are siblings of spotatui's, `egui_ui/dirs.rs`), and a test
-   window must never open on the user's desktop. Screenshots with `grim`, input with `swaymsg` and
+   (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c <your own config>`), set the app's
+   `WAYLAND_DISPLAY` to that sway's socket and all four `XDG_*_HOME` variables (config, cache,
+   data, state) to private folders. *Why:* the
+   offline window is not isolated by itself. It opens spotagui's own settings and cache folders
+   (`egui_ui/dirs.rs`, siblings of spotatui's) and writes `settings.yml` (remembered window size and
+   page) and the page and cover caches into them unless the `XDG_*_HOME` variables point
+   elsewhere, and it still fetches real cover URLs over the network
+   ([offline-demo.md](../features/shell/offline-demo.md)). A test window must also never open on the
+   user's desktop, which `WAYLAND_DISPLAY` decides. Screenshots with `grim`, input with `swaymsg` and
    `wtype`.
 4. **Stop only the processes you started**, by exact pid. No name-based kills (`pkill spotagui`
    and the like): the user may be running their own instance.
@@ -89,15 +92,14 @@ Check a test filter ran: a filter that matches nothing still exits 0, so read th
 
 ## Environment switches
 
-Read only by `--offline` (and the first-frame trace). All values are comma separated lists unless
-noted. `egui_ui/offline.rs` holds the full list of words.
+The `SPOTAGUI_OFFLINE_*` scenario variables (stale pages, lyrics, visualizer, party, Soloist,
+Preferences) and `SPOTAGUI_TRACE_STARTUP` are read only by the offline window and the first-frame
+trace. They are listed with their values in [offline-demo.md](../features/shell/offline-demo.md),
+which owns them.
 
-| Variable | Effect |
-| --- | --- |
-| `SPOTAGUI_OFFLINE_STALE` | When set, restored pages are shown dimmed (stale); offline they otherwise count as fresh |
-| `SPOTAGUI_OFFLINE_LYRICS` | Lyrics page state: `none`, `loading`, `unsynced`, `episode`, `nothing`, `playing`, `at=MS`; default is synced lyrics |
-| `SPOTAGUI_OFFLINE_VIZ` | What the visualizer hears with no capture: `beat` (default), `silence`, `loud` |
-| `SPOTAGUI_OFFLINE_PARTY` | Party state: `none` (default), `nosession`, `connecting`, `hosting`, `guest`, `guest-shared`, `error` |
-| `SPOTAGUI_OFFLINE_SOLOIST` | Soloist scenarios: `offer`, `soloist`, `installed`, `downloading`, `key`, `waiting`, `paired`, `codec`, `panel`, `ask`, `autopanel`; empty or `1` means `offer,soloist` |
-| `SPOTAGUI_OFFLINE_PREFS` | Preferences sheet: `librespot` or `soloist` picks the engine the quality and cache rows follow, `open` opens the sheet at the start |
-| `SPOTAGUI_TRACE_STARTUP` | When set, prints the first-frame timing line to stderr (the probe always does) |
+## Known limits
+
+- No workflow in `.github/workflows/` builds the `spotagui` feature: the local commands above are
+  the only gate for the window code.
+- The development flags are only as safe as the folders they run against (rule 3): `--offline`
+  is not isolated from the real settings and cache folders by itself.

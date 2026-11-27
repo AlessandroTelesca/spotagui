@@ -13,7 +13,7 @@ per-folder `AGENTS.md` files. Start with [architecture/overview.md](architecture
 
 ## features/ — what spotagui does
 
-- [Pages](features/pages/README.md) — home, library, collection and track table, omnibox, lyrics, visualizer, party, fullscreen, context menu.
+- [Pages](features/pages/README.md) — home, library, collection, artist and track table, omnibox, lyrics, visualizer, party, fullscreen, context menu.
 - [Shell](features/shell/README.md) — player bar and small layout, now column, preferences, theme and dynamic colour, caches and mosaics, keys, onboarding and engine choice, settings and remembered state.
 
 ## claude-instructions/ — mandatory rules for agents

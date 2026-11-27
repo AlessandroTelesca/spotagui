@@ -5,7 +5,7 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
 ## How it works
 
 - File: `src/egui_ui/pages/library.rs` (`show`, `visible`, `level`, `bar`, `new_playlist`, `filter_field`, `sort_select`, `liked`, `next_page`, `empty_text`). Cards come from `src/egui_ui/pages/card.rs` (see [Home](home.md)).
-- Data: `Snapshot.library`, a `LibraryView` (`src/egui_ui/model.rs`): `playlists: Vec<Node>` (a tree: folders hold `children`), `albums`, `artists`, `podcasts` with `*_more` flags, `liked_total`, `editable` (URIs the user may add tracks to). Built by `catalogue::library_view` (`src/egui_ui/catalogue.rs`): the rootlist's folders when the engine has them, else a flat list in the engine sidebar's order; pinned playlists first either way. `catalogue::dress` then gives image-less playlist cards their remembered mosaic (see [shell features](../shell/README.md), caches and mosaics). Saved as page snapshot `PageKey::Library`.
+- Data: `Snapshot.library`, a `LibraryView` (`src/egui_ui/model.rs`): `playlists: Vec<Node>` (a tree: folders hold `children`), `albums`, `artists`, `podcasts` with `*_more` flags, `liked_total`, `editable` (URIs the user may add tracks to). Built by `catalogue::library_view` (`src/egui_ui/catalogue.rs`): the rootlist's folders when the engine has them, else a flat list in the engine sidebar's order; pinned playlists first either way. `catalogue::dress` then gives image-less playlist cards their remembered mosaic (see [playlist mosaics](../shell/playlist-mosaics.md)). Saved as page snapshot `PageKey::Library`.
 - State (`library::State`, kept across frames): the section, filter text, sort, open-folder path (`folders`, URIs outermost first), `asked_at`, and the new-playlist name field.
 - Sections: `Section::{Playlists, Albums, Artists, Podcasts, Liked}`. Switching clears the filter, the folder path, `asked_at` and the naming field.
 - Folders: a folder card opens inside the page (path push); a "‹ Playlists · name" row pops one level. A path that no longer exists after a refresh falls back to the root (`level`). While a filter is typed, every playlist of every folder is searched and the folders themselves are skipped.
@@ -32,10 +32,10 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
 
 ## Known limits
 
-- The Liked card's hover play button is drawn (it is the shared wide card) but `liked` only reacts to `out.open`, so a click on it does nothing. Play Liked from its own page.
+- The Liked card draws a hover play button (it is the shared `card::wide`), but `liked` reads only `out.open`, and a press on the button clears `open` in `card::wide` (`out.open &= !out.play`), so a click on the button does nothing: it neither plays nor opens the page. Play Liked from its own page.
 - A filter only searches what is loaded; the paged lists load on scroll.
 
 ## Related links
 
 - [Home](home.md), [Collection](collection.md), [Strip](strip.md)
-- [Architecture overview](../../architecture/overview.md), [Shell features](../shell/README.md)
+- [Architecture overview](../../architecture/overview.md), [Page cache](../shell/page-cache.md)

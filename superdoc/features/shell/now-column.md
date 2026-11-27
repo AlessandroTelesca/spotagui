@@ -20,7 +20,7 @@ The left column of the normal layout (`src/egui_ui/now/`): the big cover of the 
 | Middle click | none | `Action::QueueTrack(track)` when the row has a track, else `Action::AddToQueue(uri)` |
 | Secondary click | the track context menu, `Place::Queue { position, removable: i < queue.native.len() }` | the same menu with `Place::History` |
 
-A row without a URI sends nothing. *Why* only native rows are `removable` in the menu: "only what the app queued can be taken out (the engine's own queue is Spotify's)" (comment in `lists::queue`). Note the hover X on a queue row is not gated by that check and sends `RemoveFromQueue` for any row; what the engine does with a Spotify-side entry is its concern. The menu itself, and "Go to artist / album" (which asks the shell to open a page via `State.opens`), is described in [../pages/README.md](../pages/README.md).
+A row without a URI sends nothing. *Why* only native rows are `removable` in the menu: "only what the app queued can be taken out (the engine's own queue is Spotify's)" (comment in `lists::queue`). Note the hover X on a queue row is not gated by that check and sends `RemoveFromQueue` for any row; what the engine does with a Spotify-side entry is its concern. The menu itself, and "Go to artist / album" (which asks the shell to open a page via `State.opens`), is described in [context-menu.md](../pages/context-menu.md).
 
 - **Lists.** `lists::list` uses `ScrollArea::show_rows` with `ROW_HEIGHT` = 44, so 500 rows cost what the visible ones cost. The list box is 8 wider than the rows each side (the scrollbar lives in that gutter: a floating 6-point thumb, white at 20%, 35% under the pointer) and ends with 10 points of padding. Empty states: "Queue is empty." and "Nothing played yet." The History list is fed by the engine's local listen log, asked again every 60 s (`runtime/egui.rs:HISTORY_EVERY`).
 
@@ -30,6 +30,7 @@ A row without a URI sends nothing. *Why* only native rows are `removable` in the
 
 ## Known limits
 
+- The hover remove button of a queue row sends `RemoveFromQueue` for every row, while the context menu offers "Remove from queue" only for rows the app queued itself (`removable: i < queue.native.len()`): the two disagree for Spotify-side rows ([context-menu.md](../pages/context-menu.md)).
 - The Queue count in the tab uses `QueueView::len()` (the native queue first, then Spotify's); History shows no count.
 - Queue rows built from an episode (`QueueView::row`) have no cover and no `track`.
 

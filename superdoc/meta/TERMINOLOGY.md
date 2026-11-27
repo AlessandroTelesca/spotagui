@@ -24,6 +24,7 @@ appending. This file stays in context for the whole session.
 - **Command** — `egui_ui/link.rs:Command`, what a window region asks for; routed by `Window::dispatch`, usually becoming an `Action` or `IoEvent` on the engine thread.
 - **page** — one entry of the navigation history (`nav.rs:Page`): Home, Library, a collection, Lyrics, Visualizer or Party.
 - **collection page** — a Playlist, Album, Artist, Podcast or Liked Songs page: a cover hero plus a track table, built from a `CollectionView`.
+- **artist page** — the collection page of an artist: Popular top tracks plus discography shelves. See `superdoc/features/pages/artist.md`.
 - **strip** — ambiguous: the content area's top strip (`pages/strip.rs`: back/forward, tabs) or the small layout's now-playing strip (`bar/small.rs`). Say which.
 - **now column** — the left column (`now/`): big cover, title block, Queue | History tabs and lists.
 - **player bar** — the bottom bar (`bar/`, 88 points high): now playing, transport and scrubber, volume and device.

@@ -52,4 +52,4 @@ A pill in the strip (`/` or Ctrl+K focuses it). Typing shows what the library al
 ## Related links
 
 - [Strip](strip.md), [Context menu](context-menu.md), [Party](party.md), [Lyrics](lyrics.md)
-- [Architecture overview](../../architecture/overview.md); [Shell features](../shell/README.md) for keys and colour modes
+- [Architecture overview](../../architecture/overview.md); [Keys](../shell/keys.md) and [Theme and colour](../shell/theme-and-colour.md)

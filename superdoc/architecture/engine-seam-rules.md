@@ -88,7 +88,7 @@ panes (bottom bar, left column, content); `bar/mod.rs` sizes each bar column as 
 the computed size and lets what is inside lay itself out. Do not position widgets with absolute
 rectangles to match the mock; compute a container size and nest.
 
-**Why:** a standing project constraint (the user's rule for this repo); the code follows it.
+**Why:** it is the project owner's explicit layout rule: hand-placed positions broke at other window sizes, while nested boxes follow the size they are given.
 
 ## 6. The mock is the visual reference
 
@@ -96,6 +96,8 @@ rectangles to match the mock; compute a container size and nest.
 class names (`.ctrlbar`, `.qrow`, `.tbl`, `.amb`, ...). Take numbers from its source, not from
 memory or from another screenshot, and keep the citation in the module comment when you port a
 piece.
+
+**Why:** the owner approved `design/mockup.html` as the visual reference, so sizes, colours and timings are taken from its source instead of being guessed.
 
 ## 7. Icons are copied, never drawn or resized
 
@@ -109,4 +111,4 @@ construction (a test, `the_gears_hole_and_teeth_share_the_viewboxs_centre`, pins
 and app icons elsewhere in the repo are copied from their masters, never redrawn.
 
 **Why:** the code comment on `gear_paths` gives the technical reason for generating the gear (the
-mock's own gear path is not symmetric, which put its hole off centre). The rule against editing icons is a standing project rule.
+mock's own gear path is not symmetric, which put its hole off centre). Icons are only copied because the owner supplies them, and agent-drawn or resized icons were judged broken; the gear is the one exception, generated geometry after a traced path turned out off centre.

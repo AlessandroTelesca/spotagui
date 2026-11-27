@@ -49,9 +49,10 @@ Not listed, because nothing in the engine backs them: Hide in this album, Exclud
 ## Known limits
 
 - Cards on Home and Library tiles have no context menu.
+- The queue row's hover remove button (now column, [now-column.md](../shell/now-column.md)) sends the removal for every row, while this menu offers it only when `removable` (rows the app queued itself); the two disagree for Spotify-side queue rows.
 
 ## Related links
 
 - [Track table](track-table.md), [Collection page](collection.md), [Omnibox](omnibox.md)
-- [Shell features](../shell/README.md) for the now column (Queue and History lists)
+- [Now column](../shell/now-column.md) (Queue and History lists)
 - [Architecture overview](../../architecture/overview.md); the shared `Action` vocabulary is described in the root `AGENTS.md`

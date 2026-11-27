@@ -3,6 +3,9 @@
 <!-- superdoc:start v4 -->
 ## Docs: read before you touch, update after you change
 
+spotagui's own docs (the egui window, `src/egui_ui/`) are in `superdoc/`; the engine's docs are the
+root `AGENTS.md` and the per-folder `AGENTS.md` files, not `superdoc/`.
+
 Full discipline — what to read, when to update, how to record the *why* — lives in the
 always-loaded `superdoc/claude-instructions/documentation.md` below; this is a pointer, not
 a restatement.
@@ -14,8 +17,8 @@ Reference docs — plain links, read the one relevant to your task on demand:
   the code.**
 - Engine seam rules — [superdoc/architecture/engine-seam-rules.md](superdoc/architecture/engine-seam-rules.md)
 - Building, testing and running safely — [superdoc/architecture/building-and-testing.md](superdoc/architecture/building-and-testing.md)
-- Per-feature behaviour — [pages](superdoc/features/pages/README.md) and
-  [shell](superdoc/features/shell/README.md)
+- Per-feature behaviour — [pages](superdoc/features/pages/README.md) (home, library, collection,
+  artist, track table, ...) and [shell](superdoc/features/shell/README.md)
 - [superdoc/README.md](superdoc/README.md) — the docs table of contents. Engine topics live in
   the `AGENTS.md` files, not in superdoc.
 

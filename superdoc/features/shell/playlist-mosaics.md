@@ -1,13 +1,13 @@
 # Playlist mosaics — a picture for playlists that have none
 
-A playlist without a picture of its own shows a 2 x 2 square of the covers of its first four distinct tracks, in playlist order, as Spotify does. Code: `src/egui_ui/cache/mosaic.rs` (key, pick, compose, remembered map), `cache/backfill.rs` (the background pacing), their callers `publish.rs`, `collections.rs`, `catalogue.rs`, and the lookup in `src/runtime/egui.rs:first_covers`.
+A playlist without a picture of its own shows a 2 x 2 square of the covers of its first four distinct tracks, in playlist order, as Spotify makes it (module comment of `mosaic.rs`). Code: `src/egui_ui/cache/mosaic.rs` (key, pick, compose, remembered map), `cache/backfill.rs` (the background pacing), their callers `publish.rs`, `collections.rs`, `catalogue.rs`, and the lookup in `src/runtime/egui.rs:first_covers`.
 
 ## The rule (`mosaic::pick`)
 
 - Take the track covers in order, skip empty URLs, keep the first four **distinct** ones: those make the square (top left, top right, bottom left, bottom right).
 - Fewer than four distinct covers: the first one alone over the whole square (the same URL four times), but only once the list is `complete` (no more tracks will come). While tracks are still paging in, fewer than four make nothing yet. No cover at all: nothing.
 - A playlist with a picture of its own never gets a mosaic, and a remembered one is dropped (`Mosaics::forget`) when it turns out to have its own.
-- *Why:* the user asked for Spotify's behaviour and accepted that a mosaic may be stale until the playlist is opened. The engine's playlist metadata carries no mosaic for image-less playlists, so the frontend builds it. An earlier idea, pictures of the four most featured artists, was dropped because the engine's only artist lookup loads a whole artist page and writes the single artist slot the visible page uses.
+- A background mosaic may be stale until the playlist is opened: opening it replaces the background one with the exact one (trigger 1 below).
 
 ## The cover key and composition
 
@@ -39,9 +39,9 @@ One small read per image-less playlist through the engine's request funnel, so t
 
 ## Known limits
 
-- A mosaic can be stale until the playlist is opened (accepted, see above).
+- A mosaic can be stale until the playlist is opened.
 - Budget and pacing are per session: a library with more than 200 image-less playlists fills in over several launches.
 
 ## Related
 
-[cover-cache.md](cover-cache.md), [page-cache.md](page-cache.md), [../pages/README.md](../pages/README.md), [../../../src/infra/network/AGENTS.md](../../../src/infra/network/AGENTS.md) (the request funnel)
+[cover-cache.md](cover-cache.md), [page-cache.md](page-cache.md), [../pages/library.md](../pages/library.md) and [../pages/collection.md](../pages/collection.md) (where the pictures show), [../../../src/infra/network/AGENTS.md](../../../src/infra/network/AGENTS.md) (the request funnel)

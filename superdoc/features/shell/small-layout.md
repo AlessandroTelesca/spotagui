@@ -1,6 +1,6 @@
 # Small layout — the "MP3 player" window
 
-Below a size threshold the window swaps its three-region layout for one column with two screens: the Player screen and the Content screen with a now-playing strip. Code: `src/egui_ui/layout.rs`, `bar/small.rs`, and the screen logic in `shell.rs`.
+Below a size threshold the window swaps its three-region layout for one column with two screens: the Player screen and the Content screen, which has a now-playing strip at the bottom (not the page area's top [strip](../pages/strip.md), which is drawn above the pages). Code: `src/egui_ui/layout.rs`, `bar/small.rs`, and the screen logic in `shell.rs`.
 
 ## How it works
 
@@ -19,7 +19,7 @@ Top to bottom, in a column at most 480 wide: the Search pill and Browse button (
 ## Moving between screens (`shell.rs`)
 
 - Search pill: `Cmd::FocusSearch` into `bar.asked`, which takes the Content screen and focuses the omnibox. Browse: `Pick::Browse` -> Content.
-- Strip: a click on it (not on its buttons) -> `Pick::Player`, back to the player (`go_to_player` also closes overlays). Its play/pause and next send `TogglePlayback` / `NextTrack`.
+- Now-playing strip: a click on it (not on its buttons) -> `Pick::Player`, back to the player (`go_to_player` also closes overlays). Its play/pause and next send `TogglePlayback` / `NextTrack`.
 - Keys on the Player screen (`player_rule`): Lyrics, Visualizer, Party, HostParty, JoinParty, Home, Library, LikedSongs take the Content screen and then run; Cheat, Preferences, FocusFilter, GoForward and Search-while-fullscreen are swallowed; Escape/GoBack are swallowed unless the fullscreen view is on. Playback keys work everywhere.
 - Back out of Content: Escape on a page other than Home goes back one page; Escape on Home (nothing left to go back to) returns to the Player. A menu's "Go to artist/album" from the queue list opens the page and switches to Content (`open_asked`).
 

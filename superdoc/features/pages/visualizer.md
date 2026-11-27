@@ -23,11 +23,11 @@ The visualizer page draws the engine's own audio capture in one of two styles: c
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `viz_style` (spotagui settings) | `bars` | `bars` or `glow` |
-| `SPOTAGUI_OFFLINE_VIZ` (env, `--offline` only) | `beat` | `beat`, `silence`, `loud`: a deterministic synthetic level source (`Synthetic`) since no capture runs |
+| `SPOTAGUI_OFFLINE_VIZ` (env, `--offline` only) | `beat` | `beat`, `silence`, `loud`: a deterministic synthetic level source (`Synthetic`) since no capture runs; the other offline variables are in [offline-demo.md](../shell/offline-demo.md) |
 
 ## Probe flag
 
-`spotagui --probe-viz [SECONDS]` (default 5; `Args::ProbeViz`, `probe_viz` in `src/runtime/egui.rs`) opens the visualizer's own audio capture directly, with no driver, config or scripts, prints one `[probe-viz]` line a second (capture open/closed, peak bar, mean bass/mids/highs, reads), closes and exits. It checks that capture works on a machine without opening the window; see [building and testing](../../architecture/building-and-testing.md) for how the binary is run. The unrelated `--probe-first-frame` times the first frame (`Mode::Probe` in `src/egui_ui/mod.rs`).
+`spotagui --probe-viz [SECONDS]` (default 5; `Args::ProbeViz`, `probe_viz` in `src/runtime/egui.rs`) opens the visualizer's own audio capture directly, with no driver, config or scripts, prints one `[probe-viz]` line a second (capture open/closed, peak bar, mean bass/mids/highs, reads), closes and exits. It checks that capture works on a machine without opening the window. It starts no engine and no login, but it does listen to the computer's audio output, so run it only as [building and testing](../../architecture/building-and-testing.md) describes. The unrelated `--probe-first-frame` times the first frame ([offline-demo.md](../shell/offline-demo.md)).
 
 ## Invariants pinned by tests
 
@@ -43,5 +43,5 @@ The visualizer page draws the engine's own audio capture in one of two styles: c
 ## Related links
 
 - [Lyrics](lyrics.md) (the stack and backdrop), [Fullscreen](fullscreen.md)
-- [Architecture overview](../../architecture/overview.md), [Shell features](../shell/README.md) (settings, theme and dynamic colour)
+- [Architecture overview](../../architecture/overview.md), [Settings](../shell/settings-and-remembered-state.md), [Theme and colour](../shell/theme-and-colour.md)
 - Engine capture: [root AGENTS.md](../../../AGENTS.md) and `src/infra/audio/AGENTS.md`

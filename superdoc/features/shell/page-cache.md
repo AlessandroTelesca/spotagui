@@ -25,6 +25,8 @@
 
 ## Known limits
 
+- The size cap applies per folder: `page_cache_mb` caps `pages` and `pages/collections` each, so the two together can hold twice the setting.
+- `PageKey::Search` has a file name (`search.json`) but nothing stores it (`allow(dead_code)`).
 - Offline, `--offline DIR` replaces the page cache with the given folder at 64 MB and a 1 s debounce ([offline-demo.md](offline-demo.md)).
 
 ## Related

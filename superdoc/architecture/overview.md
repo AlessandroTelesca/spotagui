@@ -11,10 +11,9 @@ spotagui is a native desktop window (eframe/egui, Linux) on top of the spotatui 
 a third frontend next to the terminal one (`src/tui/`) and the browser one (`src/gui/`, `gui/`,
 `desktop/`). The fork adds exactly: the `src/egui_ui/` module, the `src/runtime/egui.rs` entry
 point, the `src/bin/spotagui.rs` shim, the cargo feature `spotagui` (`Cargo.toml`) and the
-bundled fonts in `assets/fonts/`. Against the upstream merge-base the only other upstream files
-touched are `src/lib.rs`, `src/runtime/mod.rs`, `src/runtime/logging.rs` (one log target name)
-and `Cargo.lock`. Everything else is upstream and documented by the root `AGENTS.md` and the
-per-folder `AGENTS.md` files; read those before touching the engine side. The rules every
+bundled fonts in `assets/fonts/`; the few upstream files it touches are listed in
+[engine-seam-rules.md](engine-seam-rules.md). Everything else is upstream and documented by the
+root `AGENTS.md` and the per-folder `AGENTS.md` files; read those before touching the engine side. The rules every
 spotagui change must keep are in [engine-seam-rules.md](engine-seam-rules.md); commands and
 the safe way to run the app are in [building-and-testing.md](building-and-testing.md).
 
@@ -26,12 +25,10 @@ the safe way to run the app are in [building-and-testing.md](building-and-testin
 
 Two threads and one hand-off, all started from `src/runtime/egui.rs:run_spotagui`.
 
-1. **Argument parsing first** (`parse_args`). `--help`, `--version` and any unknown argument are
-   answered before the log file, the instance lock, the config, the login or any window exist;
-   an unknown argument exits with code 2. Only a bare start (optionally `--debug`) reaches the
-   real player. The flags and what each does are listed in
-   [building-and-testing.md](building-and-testing.md). `src/bin/spotagui.rs` also answers
-   `--version`/`-V` itself before calling `run_spotagui`.
+1. **Argument parsing first** (`parse_args`). Help, version and any unknown argument are answered
+   before the log file, the instance lock, the config, the login or any window exist; only a bare
+   start (optionally `--debug`) reaches the real player. The flags are in
+   [building-and-testing.md](building-and-testing.md).
 2. **The UI thread** is the main thread: `egui_ui::run_window` opens the eframe window. It paints
    before anything else happens, so the first frame does not wait for boot.
 3. **The engine thread** (`spawn_engine`, thread name `spotagui-engine`, 16 MiB stack) owns its own
@@ -80,21 +77,17 @@ mod.rs:Window::dispatch
   a snapshot, the engine sends on an unbounded channel. The one blocking wait is the engine
   side asking a first-launch question and waiting for the window's answer
   (`egui_ui/onboarding.rs`, `Questions`), and that wait gives up when the window closes.
-- The visualizer's levels do not go through the snapshot: `link.rs:Shared::viz` (`viz.rs:VizSlot`)
-  holds the latest frame at the frame clock, and the engine only runs the audio capture while the
-  visualizer is on screen and sound plays (`viz.rs:Feed`).
+- The visualizer's levels do not go through the snapshot (`link.rs:Shared::viz`,
+  [visualizer.md](../features/pages/visualizer.md)).
 - *Why a snapshot of `Arc` views:* `model.rs` says the UI only ever holds cheap `Arc` clones and
-  never `App`; `Publisher` rebuilds only the views whose revision moved, so a tick with no change
-  does no snapshot work (`publish.rs` module comment). Page views also derive serde so they can be
-  cached on disk (`cache/pages.rs`).
+  never `App`; `Publisher` rebuilds only the views whose revision moved (`publish.rs` module
+  comment). Page views derive serde so they can be cached on disk ([page-cache](../features/shell/page-cache.md)).
 
 ## Module map: `src/egui_ui/` and the entry point
 
-The two feature indices: [features/pages/README.md](../features/pages/README.md) (home, library,
-collection and track table, omnibox, lyrics, visualizer, party, fullscreen, context menu) and
-[features/shell/README.md](../features/shell/README.md) (player bar and small layout, now column,
-preferences, theme and dynamic colour, caches and mosaics, keys, onboarding and engine choice,
-settings and remembered state).
+Every file and folder under `src/egui_ui/` is named once below, with the page that covers it.
+The feature indices are [features/pages/README.md](../features/pages/README.md) and
+[features/shell/README.md](../features/shell/README.md).
 
 ### The seam and the frame (covered on this page)
 
@@ -109,43 +102,42 @@ settings and remembered state).
 | `src/egui_ui/model.rs` | The view types the UI reads (`Snapshot`, `Phase`, `PlaybackView`, `CollectionView`, `HomeView`, ...); a new screen adds its struct here, an `Arc` field on `Snapshot` and a builder in `publish.rs` |
 | `src/egui_ui/link.rs` | `Command` (UI to engine), `Inbound` (what the engine loop receives), `Load`, `Shared`, `UiLink`/`EngineLink`, `pair` |
 | `src/egui_ui/shell.rs` | The frame: bottom bar, left column, content area as nested panes; overlays (Preferences, key cheat sheet); fullscreen mode; small-layout screens (`Screen::{Player, Content}`) |
-| `src/egui_ui/content.rs` | The content area: pages under the top strip once the engine runs; before that the connection state, boot transcript, pairing link and first-run question |
 | `src/egui_ui/nav.rs` | `Page`, `Target`, `Tab` and the back/forward history; pure data with no egui |
-| `src/egui_ui/layout.rs` | `Form::{Normal, Small}` and the switch thresholds (see below) |
-| `src/egui_ui/offline.rs` | The in-memory echo that answers controls in `--offline`, plus the `SPOTAGUI_OFFLINE_*` scenarios |
-| `src/egui_ui/demo.rs` | Invented demo data for `--offline` and `--write-demo-pages` |
-| `src/egui_ui/trace.rs` | First-frame timing used by `--probe-first-frame` and `SPOTAGUI_TRACE_STARTUP` |
-| `src/egui_ui/widgets/` | Shared widgets (icon button, slider, cover, track row, kbd chip, svg icon painter, `icons.rs`); no feature page, read the module comments; `widgets/prefs.rs` belongs to preferences |
+| `src/egui_ui/layout.rs` | `Form::{Normal, Small}` and the switch thresholds ([small-layout.md](../features/shell/small-layout.md)) |
 
-### Regions and features
+### Files and folders with a feature page
 
-| Path | Role | Feature page |
+| Path | Role | Page |
 | --- | --- | --- |
-| `bar/` | Bottom player bar (`left`, `centre`, `right`, `devices`, `logic`) and the small-layout player (`small.rs`) | [shell](../features/shell/README.md) |
-| `now/` | Left column: big cover, title block, Queue / History tabs and lists | [shell](../features/shell/README.md) |
-| `prefs/`, `soloist/`, `widgets/prefs.rs` | Preferences sheet (audio caches, colouring, dropdown) and the Soloist setup panel | [shell](../features/shell/README.md) |
-| `theme.rs`, `style.rs` | Colours from covers and their fade; fonts, base palette and frames | [shell](../features/shell/README.md) |
-| `cache/` | Cover bytes and textures, page snapshots, disk LRU, playlist mosaics and their backfill | [shell](../features/shell/README.md) |
-| `keys.rs`, `cheat.rs` | The one key table and the cheat sheet generated from it | [shell](../features/shell/README.md) |
-| `onboarding.rs`, `engine_choice.rs` | First-launch questions in the window; the Soloist-or-built-in startup question | [shell](../features/shell/README.md) |
-| `settings.rs`, `remember.rs`, `dirs.rs` | spotagui's own `settings.yml`, remembered size and page, its config and cache folders | [shell](../features/shell/README.md) |
-| `pages/home.rs`, `pages/library.rs`, `pages/card.rs` | Home, Library, cover cards and grid | [pages](../features/pages/README.md) |
-| `pages/collection.rs`, `pages/table.rs` | Playlist, album, artist, show and liked-songs pages and their track table | [pages](../features/pages/README.md) |
-| `pages/strip.rs`, `pages/omni.rs` | Top strip (back/forward, tabs, sync indicator) and the search/command box | [pages](../features/pages/README.md) |
-| `pages/lyrics/` | Lyrics page (`backdrop`, `layout`, `stack`, `sync`, `timing`) | [pages](../features/pages/README.md) |
-| `pages/visualizer/`, `viz.rs` | Visualizer page (`glow`) and the capture/smoothing numbers | [pages](../features/pages/README.md) |
-| `pages/party.rs` | Listening-party page | [pages](../features/pages/README.md) |
-| `pages/fullscreen.rs` | Fullscreen ambient view | [pages](../features/pages/README.md) |
-| `menu/` | Track-row context menu (`mod.rs` decides entries, `draw.rs` paints) | [pages](../features/pages/README.md) |
+| `bar/` | Bottom player bar (`left`, `centre`, `right`, `devices`, `logic`); `small.rs` is the small-layout player and now-playing strip | [player-bar](../features/shell/player-bar.md), [small-layout](../features/shell/small-layout.md) |
+| `now/` | Left column: big cover, title block, Queue / History tabs and lists | [now-column](../features/shell/now-column.md) |
+| `prefs/`, `widgets/prefs.rs` | Preferences sheet (audio caches, colouring, dropdown) | [preferences](../features/shell/preferences.md) |
+| `soloist/`, `engine_choice.rs`, `onboarding.rs`, `content.rs` | Soloist setup panel; the Soloist-or-built-in startup question; first-launch questions in the window; `content.rs` is the UI content area (the boot and connection screen before the engine runs, the pages with their top strip after) | [onboarding-and-engine](../features/shell/onboarding-and-engine.md) |
+| `theme.rs`, `style.rs` | Colours from covers and their fade; fonts, base palette and frames | [theme-and-colour](../features/shell/theme-and-colour.md) |
+| `widgets/` (the rest) | Icon button, slider, cover, track row, kbd chip, svg icon painter, `icons.rs` | [widgets](../features/shell/widgets.md) |
+| `cache/covers.rs`, `disk.rs`, `textures.rs`, `mod.rs` | Cover bytes, disk LRU, textures, palettes | [cover-cache](../features/shell/cover-cache.md) |
+| `cache/mosaic.rs`, `backfill.rs` | Playlist mosaics and their paced background fill | [playlist-mosaics](../features/shell/playlist-mosaics.md) |
+| `cache/pages.rs` | Page snapshots shown stale at once | [page-cache](../features/shell/page-cache.md) |
+| `keys.rs`, `cheat.rs` | The one key table and the cheat sheet generated from it | [keys](../features/shell/keys.md) |
+| `settings.rs`, `remember.rs`, `dirs.rs` | spotagui's own `settings.yml`, remembered size and page, its config and cache folders | [settings-and-remembered-state](../features/shell/settings-and-remembered-state.md) |
+| `offline.rs`, `demo.rs`, `trace.rs` | The in-memory echo and `SPOTAGUI_OFFLINE_*` scenarios; invented demo data; first-frame timing | [offline-demo](../features/shell/offline-demo.md) |
+| `pages/mod.rs` | The page dispatcher: history, fade, `Pick`, refresh rules | [pages index](../features/pages/README.md) |
+| `pages/home.rs`, `pages/card.rs` | Home; cover cards and grid | [home](../features/pages/home.md) |
+| `pages/library.rs` | Library | [library](../features/pages/library.md) |
+| `pages/collection.rs` | Playlist, album, artist, show and liked-songs pages: hero, actions | [collection](../features/pages/collection.md) |
+| `pages/artist.rs` | The artist page's Popular length, discography shelves, Fans also like | [artist](../features/pages/artist.md) |
+| `pages/table.rs` | The track table | [track-table](../features/pages/track-table.md) |
+| `menu/` | Track-row context menu (`mod.rs` decides entries, `draw.rs` paints) | [context-menu](../features/pages/context-menu.md) |
+| `pages/omni.rs` | Search and command box | [omnibox](../features/pages/omnibox.md) |
+| `pages/strip.rs` | Top strip: back/forward, tabs, sync indicator | [strip](../features/pages/strip.md) |
+| `pages/lyrics/` | Lyrics page (`backdrop`, `layout`, `stack`, `sync`, `timing`) | [lyrics](../features/pages/lyrics.md) |
+| `pages/visualizer/`, `viz.rs` | Visualizer page (`glow`) and the capture and smoothing numbers | [visualizer](../features/pages/visualizer.md) |
+| `pages/party.rs` | Listening-party page | [party](../features/pages/party.md) |
+| `pages/fullscreen.rs` | Fullscreen ambient view | [fullscreen](../features/pages/fullscreen.md) |
 
-## Layouts
-
-`layout.rs:next` switches `Form::Normal` to `Form::Small` below 680 wide or below 440 high, and
-back only at 704 wide and 464 high (a 24-point gap so dragging an edge does not flicker);
-`MIN_WINDOW` is 320 by 400. In the normal layout `shell.rs` has the bottom bar
-(`BAR_HEIGHT` 88), the left column (`LEFT_WIDTH` 280, 250 in a window at or under the mock's
-1000 px breakpoint, `left_width`) and the content area. The small layout is one column with two
-screens, `Screen::Player` and `Screen::Content`.
+The two layouts (`Form::Normal`, `Form::Small`), their thresholds and the three-pane frame
+(`shell.rs`: `BAR_HEIGHT`, `LEFT_WIDTH`) are covered by [small-layout](../features/shell/small-layout.md)
+and [now-column](../features/shell/now-column.md).
 
 ## Where to look for X
 
