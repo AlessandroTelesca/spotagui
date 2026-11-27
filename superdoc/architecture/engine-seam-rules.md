@@ -1,0 +1,112 @@
+# Engine Seam Rules
+
+The rules a change to spotagui must keep so the fork stays mergeable with upstream spotatui and
+the window stays a thin layer over the engine. Process and data flow are in
+[overview.md](overview.md); how to build and run safely is in
+[building-and-testing.md](building-and-testing.md).
+
+## 1. No engine edits and no new `Action` or `IoEvent` variants for frontend features
+
+A spotagui feature uses the `Action` vocabulary (`src/core/action/`) and the `IoEvent`s
+(`src/infra/network/`) that already exist. Do not add a variant, and do not edit engine code to
+make a window feature work. `src/tui`, `src/gui`, `gui/` and `desktop/` stay untouched; any
+other upstream file may be edited only when there is no alternative, and then as little as
+possible. At the time of writing the fork's edits to upstream files are: `Cargo.toml`/`Cargo.lock`
+(feature, dependency, `[[bin]]`), `src/lib.rs` and `src/runtime/mod.rs` (the module and export
+behind `feature = "spotagui"`), `src/runtime/logging.rs` (one log target name). To check: `git diff
+<upstream merge-base> HEAD --stat` outside `src/egui_ui/` and `src/runtime/egui.rs`.
+
+**Why:** the repo must stay mergeable with upstream spotatui; every engine edit is a future merge
+conflict. A window feature that seems to need an engine change is first a question of which
+existing `Action` or `IoEvent` already does it. Read the folder's `AGENTS.md` before changing an
+engine area: `src/core/action/AGENTS.md` for `Action`, `src/infra/network/AGENTS.md` for `IoEvent`.
+
+## 2. The ratchets in `src/gates.rs` that spotagui files trip
+
+`src/gates.rs` is a test run by `cargo test`. It measures coupling counters by text-scanning the
+sources and compares them with `tools/gates.count`. Every coupling counter is pinned exactly, so
+a spotagui file that adds one fails the test. The ones that reach `src/egui_ui/` and
+`src/runtime/egui.rs`:
+
+- **`crate_tui_refs_outside_tui`**: the count of the text `crate::tui` in every `.rs` file outside
+  `src/tui/` (this file excepted). Comments and strings count. spotagui files must not contain it
+  at all, not even in a comment. The `headless` CI leg (no `tui` feature) turns a real import into
+  a compile error too (root `AGENTS.md`).
+- **`view_writes_outside_tui`**: the count of `<receiver>.view.<field>` followed on the same line
+  by `=` or a compound assignment, in every file outside `src/tui/` and `src/core/app/`, **tests
+  included**. Never write `app.view.<field> =` in spotagui, not even in a test. Presentation
+  state of the window lives in the window's own structs (`shell::State` and friends), not in
+  `App.view`.
+- **`direct_playback_context_reads`**: the count of `.current_playback_context` on non-comment
+  lines in every `.rs` file except `src/core/app/playback_routing.rs`, `src/infra/media_metadata.rs`
+  and `src/gates.rs`. Never mention it in spotagui code. Ask the ownership-aware accessors
+  instead (`App::playback_view()`, `App::playback_owner()`, as `runtime/egui.rs:sounding` does).
+- **`pub_fields_on_app`**: the count of `pub`/`pub(crate)` fields of `App` in
+  `src/core/app/mod.rs`; it may only fall. spotagui adds none, which rule 1 already implies.
+- **`test_attribute_total`** (an adoption floor, it may only rise): spotagui's colocated tests
+  count toward it. Do not edit this floor in a change; `.github/workflows/gates-floor.yml` raises
+  it on `main` after the merge. Deleting tests lowers it and fails the gate.
+
+**Why:** `src/gates.rs` states the purpose: each counter measures coupling that must reach zero
+before a second frontend can share the core. `direct_playback_context_reads` exists because the
+cached Spotify context names the suspended track while another source owns the sink, so a direct
+reader can show the wrong track (comment on `count_playback_context_reads`). The other counters'
+reasons are in the same file's module comment.
+
+## 3. The UI never blocks on the engine and never touches `App`
+
+The window reads a `Snapshot` (`link.rs:Shared::snapshot`) and returns `Command`s; it never locks
+`App`, never calls `app.dispatch`, never awaits. `Window::dispatch` (`src/egui_ui/mod.rs`) is the
+only place a `Command` leaves the window; the engine thread turns it into `app.apply(Action::...)`
+or an `IoEvent` through the pump in `runtime/egui.rs:serve_until_quit`. Slow work (disk reads of
+page snapshots, cover decode, cover download) runs on worker threads (`cache/`) and repaints the
+window when done.
+
+**Why:** `link.rs` module comment: neither side ever waits for the other. A frame that waited on
+the engine would freeze the window while the engine boots, logs in or reconnects, and the window
+is meant to paint in every `Phase`.
+
+## 4. Background engine-side work goes through the existing request funnel
+
+A read the window wants that the engine does not already publish is done on the engine side,
+through the request funnel with its rate-limit window, and writes nothing to `App`. The worked
+example is the playlist mosaic backfill: `runtime/egui.rs:first_covers` calls
+`infra::network::requests::spotify_get_typed_for` for the first tracks of an image-less playlist,
+paced by `cache/backfill.rs` (one lookup at a time, about one a second, at most `BUDGET` per
+session, a failure that says to slow down ends the run). Never call Spotify directly, never send
+the internal login's token to `api.spotify.com` (root `AGENTS.md`, "Dispatching network calls").
+
+**Why:** the funnel carries the rate-limit window, deadline and payload normalization the engine
+relies on; a side channel would bypass the rate gate. The cover CDN downloads in `cache/covers.rs`
+are plain HTTPS GETs that carry no credentials.
+
+## 5. Layout is nested vertical and horizontal boxes
+
+egui layout is built from nested vertical and horizontal containers (panes, `ui.vertical`,
+`ui.horizontal`, boxes of a computed size), not hand-placed positions. `shell.rs` nests three
+panes (bottom bar, left column, content); `bar/mod.rs` sizes each bar column as a box of exactly
+the computed size and lets what is inside lay itself out. Do not position widgets with absolute
+rectangles to match the mock; compute a container size and nest.
+
+**Why:** a standing project constraint (the user's rule for this repo); the code follows it.
+
+## 6. The mock is the visual reference
+
+`design/mockup.html` is the reference for sizes, colours and timings. Module comments cite its
+class names (`.ctrlbar`, `.qrow`, `.tbl`, `.amb`, ...). Take numbers from its source, not from
+memory or from another screenshot, and keep the citation in the module comment when you port a
+piece.
+
+## 7. Icons are copied, never drawn or resized
+
+Do not draw, edit or resize an icon. The window's icons are the mock's own path data in
+`widgets/icons.rs`, painted by `widgets/svg.rs` (a small path parser; strokes get round caps and
+joins). One exception in kind, not in rule: the gear is generated geometry. `gear_paths`
+builds the outline and the hole from one centre: 8 teeth (`TEETH`), tip radius 9.0, root radius
+6.9, hole radius 3.0 in the 24-unit view box (`TIP`, `ROOT`, `HOLE`), every point a radius at an
+angle around the same centre, so the hole and the ring of teeth share the centre by
+construction (a test, `the_gears_hole_and_teeth_share_the_viewboxs_centre`, pins this). Project
+and app icons elsewhere in the repo are copied from their masters, never redrawn.
+
+**Why:** the code comment on `gear_paths` gives the technical reason for generating the gear (the
+mock's own gear path is not symmetric, which put its hole off centre). The rule against editing icons is a standing project rule.

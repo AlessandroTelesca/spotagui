@@ -1,0 +1,170 @@
+# Architecture Overview
+
+The first doc to read for spotagui. It says what spotagui is, how the process is shaped, where
+the seam between engine and window runs, and which file under `src/egui_ui/` holds what. Feature
+behaviour lives on the pages linked from the tables; engine topics live in the `AGENTS.md`
+files, not here.
+
+## Big picture
+
+spotagui is a native desktop window (eframe/egui, Linux) on top of the spotatui engine. It is
+a third frontend next to the terminal one (`src/tui/`) and the browser one (`src/gui/`, `gui/`,
+`desktop/`). The fork adds exactly: the `src/egui_ui/` module, the `src/runtime/egui.rs` entry
+point, the `src/bin/spotagui.rs` shim, the cargo feature `spotagui` (`Cargo.toml`) and the
+bundled fonts in `assets/fonts/`. Against the upstream merge-base the only other upstream files
+touched are `src/lib.rs`, `src/runtime/mod.rs`, `src/runtime/logging.rs` (one log target name)
+and `Cargo.lock`. Everything else is upstream and documented by the root `AGENTS.md` and the
+per-folder `AGENTS.md` files; read those before touching the engine side. The rules every
+spotagui change must keep are in [engine-seam-rules.md](engine-seam-rules.md); commands and
+the safe way to run the app are in [building-and-testing.md](building-and-testing.md).
+
+*Why a feature:* `spotagui = ["gui", ..., "dep:eframe"]` implies `gui` so every existing
+`feature = "gui"` gate in the engine (display revisions, view getters, `runtime/startup.rs`,
+`runtime/instance.rs`) applies without a `cfg` edit (comment above the feature in `Cargo.toml`).
+
+## Process model
+
+Two threads and one hand-off, all started from `src/runtime/egui.rs:run_spotagui`.
+
+1. **Argument parsing first** (`parse_args`). `--help`, `--version` and any unknown argument are
+   answered before the log file, the instance lock, the config, the login or any window exist;
+   an unknown argument exits with code 2. Only a bare start (optionally `--debug`) reaches the
+   real player. The flags and what each does are listed in
+   [building-and-testing.md](building-and-testing.md). `src/bin/spotagui.rs` also answers
+   `--version`/`-V` itself before calling `run_spotagui`.
+2. **The UI thread** is the main thread: `egui_ui::run_window` opens the eframe window. It paints
+   before anything else happens, so the first frame does not wait for boot.
+3. **The engine thread** (`spawn_engine`, thread name `spotagui-engine`, 16 MiB stack) owns its own
+   tokio runtime and runs `engine`: the single-instance lock (`runtime/instance.rs`; a second
+   instance publishes `Phase::Refused` and the window says so), `bootstrap::boot` with the
+   window answering the first-launch questions (`egui_ui/onboarding.rs`), the engine-choice
+   question (`hold_for_engine_choice`, before any player starts), `prepare_frontend`, then
+   `serve_until_quit`. Auto-update is off (`no_update: true`).
+4. **`serve_until_quit`** is the tick loop: a `tokio::select!` over the tick (`Driver::tick`, then
+   `Publisher::publish`), the visualizer frame clock, the pump's "events handled" notification
+   (publish at once), the window's inbox (`Inbound::{Action, Load, DismissError, Quit}`), the
+   cover-lookup results and Ctrl-C. When the window closes, the engine saves the playhead
+   (`Publisher::finish`), closes the IO channel and shuts the frontend down; the window waits for
+   it for a bounded time (`ENGINE_STOP_GRACE` in `egui_ui/mod.rs`).
+
+Offline and probe modes run no engine thread at all (`Mode::Offline`, `Mode::Probe`).
+
+## Data flow
+
+```
+App (engine thread, behind Arc<Mutex<App>>)
+      │  display revisions say which domain moved
+      ▼
+publish.rs:Publisher::publish        [engine side: builds views]
+      │  collections.rs / catalogue.rs build the page and Home/Library views
+      ▼
+link.rs:Shared  (Mutex<Snapshot>, model.rs views as Arc fields)
+      │  snapshot() = a handful of Arc clones, once per frame
+      ▼
+mod.rs:Window::ui -> shell.rs:show   [UI thread: draws, never locks App]
+      │  regions return Vec<Command>
+      ▼
+mod.rs:Window::dispatch
+      ├─ spotagui's own settings (colour, viz style, lyrics offset, party name): settings.rs
+      ├─ Command::Restore: read a page snapshot from disk (cache/pages.rs), UI side
+      └─ otherwise Inbound over an unbounded channel
+            ▼
+      runtime/egui.rs:serve_until_quit
+            ├─ Inbound::Action  -> app.apply(Action::...)      (shared vocabulary)
+            ├─ Inbound::Load    -> load(): app.dispatch(IoEvent::...) via the pump
+            └─ Inbound::DismissError -> app.clear_api_error()
+```
+
+- `Shared::update` changes the snapshot and requests a repaint; `update_quietly` does not
+  (the playhead, which the window interpolates). Neither side waits for the other: the UI clones
+  a snapshot, the engine sends on an unbounded channel. The one blocking wait is the engine
+  side asking a first-launch question and waiting for the window's answer
+  (`egui_ui/onboarding.rs`, `Questions`), and that wait gives up when the window closes.
+- The visualizer's levels do not go through the snapshot: `link.rs:Shared::viz` (`viz.rs:VizSlot`)
+  holds the latest frame at the frame clock, and the engine only runs the audio capture while the
+  visualizer is on screen and sound plays (`viz.rs:Feed`).
+- *Why a snapshot of `Arc` views:* `model.rs` says the UI only ever holds cheap `Arc` clones and
+  never `App`; `Publisher` rebuilds only the views whose revision moved, so a tick with no change
+  does no snapshot work (`publish.rs` module comment). Page views also derive serde so they can be
+  cached on disk (`cache/pages.rs`).
+
+## Module map: `src/egui_ui/` and the entry point
+
+The two feature indices: [features/pages/README.md](../features/pages/README.md) (home, library,
+collection and track table, omnibox, lyrics, visualizer, party, fullscreen, context menu) and
+[features/shell/README.md](../features/shell/README.md) (player bar and small layout, now column,
+preferences, theme and dynamic colour, caches and mosaics, keys, onboarding and engine choice,
+settings and remembered state).
+
+### The seam and the frame (covered on this page)
+
+| Path | Role |
+| --- | --- |
+| `src/runtime/egui.rs` | Entry point: argument parsing, engine thread, `serve_until_quit`, background cover lookup, `--probe-viz` |
+| `src/bin/spotagui.rs` | Binary shim (`--version` shortcut, then `run_spotagui`) |
+| `src/egui_ui/mod.rs` | `run_window` (eframe setup, caches open before the engine), `Window` (the `eframe::App`), `Window::dispatch` (where `Command`s are routed), remembering size and page |
+| `src/egui_ui/publish.rs` | `Publisher`: engine-side view builders, revision diffing, playhead, mosaic backfill hooks, saving page snapshots |
+| `src/egui_ui/collections.rs` | Engine-side builders for the playlist, album, artist, podcast and liked-songs views (each view carries the key of the page it belongs to) |
+| `src/egui_ui/catalogue.rs` | Engine-side builders for the Home and Library views; a section the engine has not loaded keeps the previous view |
+| `src/egui_ui/model.rs` | The view types the UI reads (`Snapshot`, `Phase`, `PlaybackView`, `CollectionView`, `HomeView`, ...); a new screen adds its struct here, an `Arc` field on `Snapshot` and a builder in `publish.rs` |
+| `src/egui_ui/link.rs` | `Command` (UI to engine), `Inbound` (what the engine loop receives), `Load`, `Shared`, `UiLink`/`EngineLink`, `pair` |
+| `src/egui_ui/shell.rs` | The frame: bottom bar, left column, content area as nested panes; overlays (Preferences, key cheat sheet); fullscreen mode; small-layout screens (`Screen::{Player, Content}`) |
+| `src/egui_ui/content.rs` | The content area: pages under the top strip once the engine runs; before that the connection state, boot transcript, pairing link and first-run question |
+| `src/egui_ui/nav.rs` | `Page`, `Target`, `Tab` and the back/forward history; pure data with no egui |
+| `src/egui_ui/layout.rs` | `Form::{Normal, Small}` and the switch thresholds (see below) |
+| `src/egui_ui/offline.rs` | The in-memory echo that answers controls in `--offline`, plus the `SPOTAGUI_OFFLINE_*` scenarios |
+| `src/egui_ui/demo.rs` | Invented demo data for `--offline` and `--write-demo-pages` |
+| `src/egui_ui/trace.rs` | First-frame timing used by `--probe-first-frame` and `SPOTAGUI_TRACE_STARTUP` |
+| `src/egui_ui/widgets/` | Shared widgets (icon button, slider, cover, track row, kbd chip, svg icon painter, `icons.rs`); no feature page, read the module comments; `widgets/prefs.rs` belongs to preferences |
+
+### Regions and features
+
+| Path | Role | Feature page |
+| --- | --- | --- |
+| `bar/` | Bottom player bar (`left`, `centre`, `right`, `devices`, `logic`) and the small-layout player (`small.rs`) | [shell](../features/shell/README.md) |
+| `now/` | Left column: big cover, title block, Queue / History tabs and lists | [shell](../features/shell/README.md) |
+| `prefs/`, `soloist/`, `widgets/prefs.rs` | Preferences sheet (audio caches, colouring, dropdown) and the Soloist setup panel | [shell](../features/shell/README.md) |
+| `theme.rs`, `style.rs` | Colours from covers and their fade; fonts, base palette and frames | [shell](../features/shell/README.md) |
+| `cache/` | Cover bytes and textures, page snapshots, disk LRU, playlist mosaics and their backfill | [shell](../features/shell/README.md) |
+| `keys.rs`, `cheat.rs` | The one key table and the cheat sheet generated from it | [shell](../features/shell/README.md) |
+| `onboarding.rs`, `engine_choice.rs` | First-launch questions in the window; the Soloist-or-built-in startup question | [shell](../features/shell/README.md) |
+| `settings.rs`, `remember.rs`, `dirs.rs` | spotagui's own `settings.yml`, remembered size and page, its config and cache folders | [shell](../features/shell/README.md) |
+| `pages/home.rs`, `pages/library.rs`, `pages/card.rs` | Home, Library, cover cards and grid | [pages](../features/pages/README.md) |
+| `pages/collection.rs`, `pages/table.rs` | Playlist, album, artist, show and liked-songs pages and their track table | [pages](../features/pages/README.md) |
+| `pages/strip.rs`, `pages/omni.rs` | Top strip (back/forward, tabs, sync indicator) and the search/command box | [pages](../features/pages/README.md) |
+| `pages/lyrics/` | Lyrics page (`backdrop`, `layout`, `stack`, `sync`, `timing`) | [pages](../features/pages/README.md) |
+| `pages/visualizer/`, `viz.rs` | Visualizer page (`glow`) and the capture/smoothing numbers | [pages](../features/pages/README.md) |
+| `pages/party.rs` | Listening-party page | [pages](../features/pages/README.md) |
+| `pages/fullscreen.rs` | Fullscreen ambient view | [pages](../features/pages/README.md) |
+| `menu/` | Track-row context menu (`mod.rs` decides entries, `draw.rs` paints) | [pages](../features/pages/README.md) |
+
+## Layouts
+
+`layout.rs:next` switches `Form::Normal` to `Form::Small` below 680 wide or below 440 high, and
+back only at 704 wide and 464 high (a 24-point gap so dragging an edge does not flicker);
+`MIN_WINDOW` is 320 by 400. In the normal layout `shell.rs` has the bottom bar
+(`BAR_HEIGHT` 88), the left column (`LEFT_WIDTH` 280, 250 in a window at or under the mock's
+1000 px breakpoint, `left_width`) and the content area. The small layout is one column with two
+screens, `Screen::Player` and `Screen::Content`.
+
+## Where to look for X
+
+- **A new view the UI needs:** struct in `model.rs`, `Arc` field on `Snapshot`, builder in
+  `publish.rs` (page views in `collections.rs`/`catalogue.rs`), bump `cache/pages.rs:PAGE_VERSION`
+  if a saved view changes shape.
+- **A new control that changes engine state:** return a `Command::act(Action::...)` from the
+  region; the existing `Action` vocabulary in `src/core/action/` must already have it (see
+  [engine-seam-rules.md](engine-seam-rules.md)).
+- **A new setting of spotagui's own:** one line in the `settings!` list in `settings.rs`, plus a
+  `Command` variant in `link.rs` and its arm in `Window::dispatch` (`mod.rs`) if a region sets it.
+- **A new page:** `nav.rs:Page` (and `Tab` if it has a tab), a file under `pages/`, its arm in
+  `pages/mod.rs`; offline data in `demo.rs`/`offline.rs`.
+- **A key:** the table in `keys.rs`; the cheat sheet follows it automatically.
+- **Cover or page caching:** `cache/` (sizes come from `settings.rs`).
+- **A background engine-side read:** `runtime/egui.rs:first_covers` through
+  `infra::network::requests::spotify_get_typed_for`.
+- **Window size thresholds / small layout:** `layout.rs`, `bar/small.rs`, `shell.rs`.
+- **Argument parsing, shutdown, tick order:** `runtime/egui.rs`.
+- **Engine behaviour (playback owner, IoEvent pump, native streaming, Soloist):** the root
+  `AGENTS.md` and `src/core/app/AGENTS.md`, `src/infra/network/AGENTS.md`,
+  `src/infra/player/AGENTS.md`, `src/infra/soloist/AGENTS.md`.
