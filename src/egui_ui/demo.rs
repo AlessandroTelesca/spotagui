@@ -585,17 +585,50 @@ pub fn album_page() -> CollectionView {
   }
 }
 
-/// The artist "The Marlowe Set": top tracks, albums and related artists.
+/// The artist "The Marlowe Set": top tracks, discography of every type and related artists.
 pub fn artist_page() -> CollectionView {
   let tracks = tracks(10, 60);
+  // Ten releases of The Marlowe Set (one guest appearance), their types in `album_kinds`.
+  let kinds = [
+    "album",
+    "album",
+    "single",
+    "album",
+    "single",
+    "compilation",
+    "album",
+    "single",
+    "album",
+    "album",
+  ];
+  let mut albums = albums();
+  for (card, year) in albums
+    .iter_mut()
+    .zip([2021, 2019, 2022, 2020, 2018, 2023, 2017, 2021, 2016, 2024])
+  {
+    card.sub = format!("The Marlowe Set · {year}");
+  }
+  albums[9].sub = "Oku · 2024".into();
   CollectionView {
     total: tracks.len() as u32,
     saved: true,
     liked: liked_ids_of(&tracks),
     tracks,
-    albums: albums().into_iter().take(6).collect(),
-    related: library().artists.into_iter().skip(1).take(6).collect(),
+    albums,
+    album_kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+    related: library().artists.into_iter().skip(1).take(7).collect(),
     ..page(Kind::Artist, "ar0", "The Marlowe Set", Some(3))
+  }
+}
+
+/// "Ines Calder": a few top tracks and nothing else (no albums, nobody related), not followed.
+pub fn artist_bare_page() -> CollectionView {
+  let tracks = tracks(3, 80);
+  CollectionView {
+    total: tracks.len() as u32,
+    liked: liked_ids_of(&tracks),
+    tracks,
+    ..page(Kind::Artist, "ar1", "Ines Calder", Some(4))
   }
 }
 
@@ -648,6 +681,7 @@ pub fn write_pages(dir: &Path) -> Result<()> {
     playlist_page(),
     album_page(),
     artist_page(),
+    artist_bare_page(),
     podcast_page(),
     liked_page(),
   ] {

@@ -8,8 +8,6 @@
 //! engine's content counts only for the page it belongs to, so a header is never drawn over
 //! another page's rows.
 
-use super::card::{self, Grid, Tile};
-use super::home::push_pick;
 use super::table::{self, Sort};
 use super::{heading, scroll, Pick};
 use crate::core::action::{Action, ListTarget};
@@ -112,6 +110,10 @@ pub struct State {
   picker_filter: String,
   /// A press on the button that closed the popup swallows the click that follows it.
   swallow: bool,
+  /// An artist's Popular list shows ten rows instead of five.
+  popular_more: bool,
+  /// The artist shelves that show every card instead of one row.
+  shelves_open: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -172,6 +174,8 @@ pub struct Hero {
   pub image_url: Option<String>,
   /// A glyph on the cover when there is no picture (liked songs).
   pub glyph: Option<Icon>,
+  /// The picture is a circle (an artist).
+  pub round: bool,
 }
 
 /// "1 h 31 min" / "42 min" for the rows' total time.
@@ -208,12 +212,17 @@ pub fn meta_line(view: &CollectionView) -> String {
       (!view.year.is_empty()).then(|| view.year.clone()),
     ],
     Kind::Artist => vec![
-      Some(count_label(
-        view.tracks.len() as u32,
-        "top track",
-        "top tracks",
-      )),
-      (!view.albums.is_empty()).then(|| count_label(view.albums.len() as u32, "album", "albums")),
+      (!view.albums.is_empty())
+        .then(|| count_label(view.albums.len() as u32, "release", "releases")),
+      (!view.related.is_empty()).then(|| {
+        count_label(
+          view.related.len() as u32,
+          "similar artist",
+          "similar artists",
+        )
+      }),
+      (!view.tracks.is_empty())
+        .then(|| count_label(view.tracks.len() as u32, "top track", "top tracks")),
     ],
     Kind::Liked => vec![Some(count_label(n, "song", "songs")), time],
     Kind::Podcast => vec![
@@ -238,6 +247,7 @@ pub fn hero(page: &Page, content: &Content, snapshot: &Snapshot) -> Hero {
       ),
       image_url: None,
       glyph: Some(Icon::HeartFilled),
+      round: false,
     },
     other => {
       let target = other.target();
@@ -257,6 +267,7 @@ pub fn hero(page: &Page, content: &Content, snapshot: &Snapshot) -> Hero {
           .and_then(|view| view.image_url.clone())
           .or_else(|| other.cover_url().map(str::to_owned)),
         glyph: None,
+        round: other.kind() == "Artist",
       }
     }
   }
@@ -361,19 +372,33 @@ pub fn show(
       .map(|card| card.pinned);
     actions(ui, palette, view, pinned, state, commands);
     let shown = state.shown.rows(view, state.sort, &state.filter);
+    let artist = view.kind == Kind::Artist;
+    let filtering = !state.filter.trim().is_empty();
     if shown.is_empty() {
-      let text = if state.filter.trim().is_empty() {
-        "Nothing here yet.".to_owned()
-      } else {
-        format!("No track matches “{}”.", state.filter.trim())
-      };
-      ui.add_space(8.0);
-      ui.label(
-        RichText::new(text)
-          .font(style::regular(14.0))
-          .color(palette.text_2),
-      );
+      // An artist with no top tracks simply has no Popular; its shelves follow.
+      let nothing = !artist || filtering || (view.albums.is_empty() && view.related.is_empty());
+      if nothing {
+        let text = if !filtering {
+          "Nothing here yet.".to_owned()
+        } else {
+          format!("No track matches “{}”.", state.filter.trim())
+        };
+        ui.add_space(8.0);
+        ui.label(
+          RichText::new(text)
+            .font(style::regular(14.0))
+            .color(palette.text_2),
+        );
+      }
     } else {
+      // An artist's Popular: five rows, ten after "See more"; play still queues the whole list.
+      let all = shown;
+      let shown = if artist {
+        heading(ui, palette, "Popular", false);
+        &all[..super::artist::popular_rows(all.len(), state.popular_more, filtering)]
+      } else {
+        all
+      };
       let playing = snapshot
         .playback
         .item
@@ -430,7 +455,14 @@ pub fn show(
           .flatten()
       });
       if let Some(at) = play_at {
-        commands.extend(table::play(view, shown, at, reordered));
+        commands.extend(table::play(view, all, at, reordered));
+      }
+      if artist
+        && !filtering
+        && super::artist::can_expand(all.len())
+        && super::artist::see_more(ui, palette, state.popular_more)
+      {
+        state.popular_more = !state.popular_more;
       }
       let live = matches!(content, Content::Live(_));
       if live {
@@ -443,7 +475,7 @@ pub fn show(
       }
     }
     if view.kind == Kind::Artist {
-      artist_sections(ui, palette, covers, view, picks);
+      super::artist::sections(ui, palette, covers, view, &mut state.shelves_open, picks);
     }
     popups(ui, palette, snapshot, view, state, commands);
   });
@@ -469,7 +501,7 @@ fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
       hero.image_url.as_deref(),
       Size::Large,
       side,
-      18.0,
+      if hero.round { side / 2.0 } else { 18.0 },
       true,
     );
     if let (None, Some(glyph)) = (hero.image_url.as_deref(), hero.glyph) {
@@ -630,11 +662,26 @@ fn actions(
           }));
         }
       }
-      (Kind::Album | Kind::Artist | Kind::Podcast, _) => {
+      (Kind::Artist, _) => {
+        let (icon, label) = if view.saved {
+          (Icon::HeartFilled, "Following")
+        } else {
+          (Icon::Heart, "Follow")
+        };
+        if pill(ui, palette, icon, label, false)
+          .on_hover_text(if view.saved {
+            "Following · click to unfollow"
+          } else {
+            "Follow"
+          })
+          .clicked()
+        {
+          commands.extend(save_command(view));
+        }
+      }
+      (Kind::Album | Kind::Podcast, _) => {
         let tone = if view.saved { Tone::Liked } else { Tone::Plain };
         let (icon, tip) = match (view.kind, view.saved) {
-          (Kind::Artist, true) => (Icon::HeartFilled, "Following · click to unfollow"),
-          (Kind::Artist, false) => (Icon::Heart, "Follow"),
           (_, true) => (Icon::HeartFilled, "In your library · click to remove"),
           (_, false) => (Icon::Heart, "Save to your library"),
         };
@@ -688,43 +735,6 @@ fn actions(
 pub(super) const FILTER_ID: &str = "collection-filter";
 /// The room the filter pill needs to sit at the right edge of the action row.
 const FILTER_WIDTH: f32 = 262.0;
-
-/// The artist's albums and related artists as cards under the top tracks.
-fn artist_sections(
-  ui: &mut Ui,
-  palette: &Palette,
-  covers: &Covers,
-  view: &CollectionView,
-  picks: &mut Vec<Pick>,
-) {
-  for (title, cards) in [("Albums", &view.albums), ("Related artists", &view.related)] {
-    if cards.is_empty() {
-      continue;
-    }
-    heading(ui, palette, title, false);
-    cards_grid(ui, palette, covers, cards, picks);
-  }
-}
-
-fn cards_grid(
-  ui: &mut Ui,
-  palette: &Palette,
-  covers: &Covers,
-  cards: &[Card],
-  picks: &mut Vec<Pick>,
-) {
-  let grid = Grid::new(ui.available_width(), Tile::Grid);
-  for row in 0..grid.rows(cards.len()) {
-    grid.row(ui, row, cards.len(), |ui, index| {
-      let card = &cards[index];
-      push_pick(
-        card::tile(ui, palette, covers, card, grid.width, Tile::Grid),
-        card,
-        picks,
-      );
-    });
-  }
-}
 
 /// The open popup, drawn above the page: the "more" menu or the playlist picker.
 fn popups(
@@ -1107,6 +1117,49 @@ mod tests {
       Some(Command::act(Action::UnsaveShow("sh".into())))
     );
     assert_eq!(save_command(&view_of(Kind::Playlist, "p", 1)), None);
+  }
+
+  #[test]
+  fn an_artist_page_plays_its_artist_context_and_follow_toggles_with_the_saved_flag() {
+    let mut artist = view_of(Kind::Artist, "art", 3);
+    assert_eq!(
+      play_all(&artist, false),
+      vec![Command::act(Action::PlayContext {
+        uri: "spotify:artist:art".into(),
+        offset: None
+      })]
+    );
+    assert_eq!(
+      save_command(&artist),
+      Some(Command::act(Action::FollowArtist("art".into())))
+    );
+    artist.saved = true;
+    assert_eq!(
+      save_command(&artist),
+      Some(Command::act(Action::UnfollowArtist("art".into())))
+    );
+  }
+
+  #[test]
+  fn an_artist_snapshot_keeps_its_release_types_and_an_old_one_without_them_still_loads() {
+    let full = demo::artist_page();
+    assert_eq!(full.album_kinds.len(), full.albums.len());
+    let round: CollectionView =
+      serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    assert_eq!(round, full);
+    let mut old = serde_json::to_value(&full).unwrap();
+    old.as_object_mut().unwrap().remove("album_kinds");
+    let loaded: CollectionView = serde_json::from_value(old).unwrap();
+    assert!(loaded.album_kinds.is_empty() && loaded.albums.len() == full.albums.len());
+  }
+
+  #[test]
+  fn the_demo_artist_has_every_section_and_the_bare_one_has_none() {
+    let full = demo::artist_page();
+    assert!(full.tracks.len() > 5 && !full.related.is_empty());
+    assert_eq!(super::super::artist::shelves(&full).len(), 4);
+    let bare = demo::artist_bare_page();
+    assert!(super::super::artist::shelves(&bare).is_empty() && bare.related.is_empty());
   }
 
   #[test]

@@ -2,6 +2,7 @@
 //! history. Home and Library are built here, and the collection pages (playlist, album, artist,
 //! liked songs, podcast) in `collection` and `table`.
 
+mod artist;
 mod card;
 mod collection;
 pub mod fullscreen;

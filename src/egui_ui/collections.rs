@@ -135,6 +135,14 @@ pub fn artist_view(app: &App) -> Option<CollectionView> {
     liked: liked_among(app, &artist.top_tracks),
     tracks: artist.top_tracks.clone(),
     albums: artist.albums.items.iter().filter_map(album_card).collect(),
+    // Parallel to `albums`: the same albums survive `album_card`, so the two stay aligned.
+    album_kinds: artist
+      .albums
+      .items
+      .iter()
+      .filter(|album| album_card(album).is_some())
+      .map(|album| album.album_type.clone().unwrap_or_default())
+      .collect(),
     related: artist
       .related_artists
       .iter()
@@ -324,6 +332,43 @@ mod tests {
     assert_eq!(view.year, "2021");
     assert_eq!(view.tracks.len(), 1);
     assert_eq!(view.context_uri().as_deref(), Some("spotify:album:alb"));
+  }
+
+  #[test]
+  fn an_artist_the_engine_holds_publishes_its_albums_with_their_types_aligned() {
+    use crate::core::app::{Artist, ArtistBlock};
+    use crate::core::pagination::Paged;
+    let album = |id: Option<&str>, kind: &str| AlbumInfo {
+      id: id.map(str::to_owned),
+      name: "A".into(),
+      album_type: Some(kind.into()),
+      ..AlbumInfo::default()
+    };
+    let mut app = App::default();
+    app.artist = Some(Artist {
+      artist_id: "ar".into(),
+      artist_name: "Oku".into(),
+      albums: Paged {
+        items: vec![
+          album(Some("x"), "single"),
+          album(None, "album"),
+          album(Some("y"), "compilation"),
+        ],
+        ..Paged::default()
+      },
+      image_url: None,
+      related_artists: Vec::new(),
+      top_tracks: Vec::new(),
+      selected_album_index: 0,
+      selected_related_artist_index: 0,
+      selected_top_track_index: 0,
+      artist_hovered_block: ArtistBlock::Empty,
+      artist_selected_block: ArtistBlock::Empty,
+    });
+    let view = artist_view(&app).unwrap();
+    // The album with no id has no card, and no kind either.
+    assert_eq!(view.albums.len(), 2);
+    assert_eq!(view.album_kinds, ["single", "compilation"]);
   }
 
   #[test]
