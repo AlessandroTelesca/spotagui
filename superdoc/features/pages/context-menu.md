@@ -1,0 +1,57 @@
+# Context menu — the right-click menu of a track or episode row
+
+Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the removals, then Go to artist, Go to album and Share. What the menu lists and what each entry sends are plain functions; `draw.rs` only paints them with egui's popup and submenu machinery.
+
+## How it works
+
+- Folder `src/egui_ui/menu/`: `mod.rs` (`Subject`, `Place`, `Entry`, `Act`, `Outcome`, `entries`, `run`, `share_link`), `draw.rs` (`show`, `is_open`, `Env`, `body`, `playlists`, `copy_row`), `tests.rs`.
+- A call site builds a `Subject` (the row's URI, title, the `TrackInfo` when it is a track, and whether it is liked) and a `Place`, then calls `menu::show(&response, key, &env, build)`; `build` runs only while the menu is open. It returns an `Outcome { commands, open, copy }`: commands go to the engine, `open` is a `Card` the caller turns into a page with `Pick::page`, `copy` text is handed to the clipboard inside `show`.
+- Call sites: the [track table](track-table.md) (`table.rs` `menu_of`: `Place::Playlist { uri, editable, position }`, `Album(id)`, `Liked`, `Artist`, `Show`), the Queue and History lists of the now column (`src/egui_ui/now/lists.rs`: `Place::Queue { position, removable }`, `Place::History`), and search result tracks in the [omnibox](omnibox.md) (`Place::Search`, key flag always false).
+- Entry list (`entries`), in this order and only when they apply:
+  1. Add to playlist (submenu) and Like / Remove from Liked Songs: only for a Spotify track (`spotify:track:` URI).
+  2. Add to queue: any row with a URI.
+  3. Remove from this playlist: a track in a `Place::Playlist` that is `editable` with a known `position`.
+  4. Remove from queue: `Place::Queue { removable: true }` (only what the app queued itself, i.e. the native queue; the Spotify queue is not removable).
+  5. Go to artist: artists that carry an id; one is a plain line, several a submenu. Go to album: when the track has an album id, but not on that album's own page (`Place::Album(own)` hides it).
+  6. Share (submenu with "Copy song link" / "Copy episode link"): `share_link` builds `https://open.spotify.com/track|episode/<id>` and rejects local files and other sources.
+  A divider separates group 0 (library changes) from group 1 (where to go). An empty list shows "Nothing to do with this one."
+- What each choice sends (`run`):
+
+| Choice | Result |
+| --- | --- |
+| Add to playlist -> a playlist | `Action::AddTrackToPlaylist { playlist, track }` |
+| Add to playlist -> New playlist | `Action::CreatePlaylist { name: <track title>, track_uris: [track] }` |
+| Like | `Action::ToggleSaveTrack(uri)` either way |
+| Add to queue | `middle_click_command`: `Action::QueueTrack(track)` when the whole track is known, else `Action::AddToQueue(uri)` |
+| Remove from this playlist | `Action::RemoveTrackFromPlaylist { playlist, track, position }` |
+| Remove from queue | `Action::RemoveFromQueue { uri, position }` |
+| Go to artist / album | no command: `Outcome.open` is a `Card` (kind Artist with sub "Artist", or Album with the track's cover) |
+| Copy link | clipboard only; the row reads "Copied" for 0.7 s (`FLASH`) and then the menu closes |
+
+- The playlist submenu (`playlists`): a "Find a playlist" field focused on open, "New playlist" first, then the playlists in `LibraryView.editable` (own and collaborative) minus the page's own, scrolling at 260 px; "You have no playlist to add to." / "No playlist matches." when empty.
+
+## Using it
+
+- Opening: a secondary click on the row. *Why:* the press is read from pointer input (`input.pointer.button_clicked(Secondary)` together with `response.contains_pointer()`), not from the row's response, because a label inside the row (a truncated title) swallowed the hover while the pointer was still on the row (comment in `draw.rs` `show`).
+- From the keyboard (collection table only): the Menu key or Shift+F10 opens the menu of the selected (clicked) row, placed beside the row (`left + 56`, vertical centre) instead of at the pointer; read in `collection::show` and gated on no text field being focused.
+- The popup opens at the pointer, flips and clamps inside the window, closes on a click outside or Escape (`PopupCloseBehavior::CloseOnClickOutside`), and only one is open at a time. A left click on the row while open closes it. While open the row stays in its hover state (`is_open`). Style is the mock's `.morem` (popup colour, hairline, 10 px radius, 36 px rows, 244 px wide, submenus 264 px).
+- The omnibox keeps its dropdown while any menu popup is open, because clicking inside the menu takes the box's focus.
+
+## Left out on purpose
+
+Not listed, because nothing in the engine backs them: Hide in this album, Exclude from your taste profile, Start a Jam, Sleep timer, View credits. Go to song radio is also absent: the engine can seed radio from a track, but only the terminal UI has a page that shows the result (module doc of `menu/mod.rs`). An episode subject has no `TrackInfo`, so it has no artist, album or show id to go to and its menu is only queue and its own link; episodes also get no Like or playlist entries.
+
+## States and invariants
+
+- `tests.rs` pins: `a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_order`, `a_row_of_a_playlist_that_cannot_be_edited_has_no_removal`, `an_albums_row_has_no_go_to_album_on_that_albums_own_page_only`, `a_row_without_an_album_target_or_artist_ids_hides_those_lines`, `the_liked_line_follows_the_tracks_liked_state`, `a_queue_row_offers_its_removal_only_when_the_app_queued_it`, `a_history_row_has_no_removal_at_all`, `an_episode_offers_the_queue_and_its_own_link_and_nothing_for_playlists_or_likes`, `one_artist_is_a_plain_line_and_several_are_a_submenu`, `share_links_are_built_from_the_uri_and_skipped_for_local_and_other_sources`, plus one test per `run` result (add, new playlist, like, queue, remove, queue removal, go to, copy link sends nothing).
+- `table.rs` `tests` `a_row_menu_knows_its_place_and_its_removal_position`.
+
+## Known limits
+
+- Cards on Home and Library tiles have no context menu.
+
+## Related links
+
+- [Track table](track-table.md), [Collection page](collection.md), [Omnibox](omnibox.md)
+- [Shell features](../shell/README.md) for the now column (Queue and History lists)
+- [Architecture overview](../../architecture/overview.md); the shared `Action` vocabulary is described in the root `AGENTS.md`

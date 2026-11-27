@@ -1,0 +1,40 @@
+# Fullscreen — the ambient now-playing view
+
+The Glow visualizer's scene over the whole window, the cover with title, artist and a thin progress bar at the bottom, a clock in the middle (it moves up and shrinks when the three-line lyric stack takes the middle), and a row of pills at the top right that fade away after 2.5 s of pointer rest. It is a mode of the window, not a page: the navigation history never sees it.
+
+## How it works
+
+- File: `src/egui_ui/pages/fullscreen.rs` (`Fullscreen`: `enter`, `leave`, `settle`, `show`, `clock_block`, `card`, `controls`; helpers `is_idle`, `clock_text`, `until_next_minute`, `CoverFade`). The shell owns the value (`State.fullscreen` in `src/egui_ui/shell.rs`) and draws it instead of the three regions while `is_on()`.
+- Scene: it calls `visualizer::scene(..)` with `VizStyle::Glow` regardless of the setting, `area == host`, and a lyric font of `clamp(min(0.065 * height, 0.07 * width), 16, 64)`. So the audio feed, `VizSlot` watch flag and glow come from [visualizer](visualizer.md); the lyric stack and backdrop from [lyrics](lyrics.md). The view says the visualizer is watched while it draws, so the capture runs here too.
+- Window mode: `enter` asks the window for `ViewportCommand::Fullscreen(true)` unless it already is fullscreen (`was_fullscreen`); `leave` gives `Fullscreen(false)` back only when the view itself took the window there. `asked`/`settle` hold the last requested state until the window reports it, so a state the compositor has not applied yet is not mistaken for the window's own. If the window leaves fullscreen from outside (compositor, a window key) after having reported it, the view ends (the mock does the same on `fullscreenchange`).
+- Layout shell: while fullscreen the window's size says nothing about which layout applies, so `shell.rs` remembers the pre-fullscreen size (`fullscreen_size`) and holds the layout (see small layout in [shell features](../shell/README.md)).
+- Clock: `clock_text(now)` is `HH:MM` and the long date (`%A %-d %B`, the mock's en-GB form). The time is 140 px (at most 13% of the width) in the middle and glides over 0.9 s to 60 px (10% of the width) at 13% of the height when `stacked` (lyrics on and synced). *Why:* the stack takes the middle (module doc). The clock repaints once a minute: `request_repaint_after(until_next_minute(now) + 50 ms)`, not every frame.
+- Injectable time: `Fullscreen::wall_now()` reads the local clock, but under `#[cfg(test)]` a test can pin `wall: Option<NaiveDateTime>`. *Why:* the minute wake-up must not depend on when the test runs (comment on the field).
+- Card: 110 px cover with a shadow, title (27 px semibold) and artists (19 px) beside it, a 5 px progress bar from `view.position_now(at) / duration` in the track's highlight colour, centred, at most 640 px wide, 6% of the height above the bottom. A new cover fades in over the old in 0.8 s (`CoverFade`); the first cover of the view is there at once. The bar fades with the controls.
+- Idle: `IDLE_SECS = 2.5` after the last pointer move, press or click the pills and the pointer go away (`CursorIcon::None`, controls fade over 0.5 s).
+
+## Using it
+
+- Open with `a` or the command "Fullscreen view" ([omnibox](omnibox.md)); the shell enters it only while pages are showing (`Cmd::Fullscreen if pages`), closes the preferences sheet first, and the view runs over every region.
+- Close: `a` again, Escape, the back key (`Cmd::GoBack`), the mouse's back button, or the "Close" pill. Back from the view only leaves it; forward does nothing. A page key (Lyrics, Visualizer, Home, Library, Liked Songs, Party and the party host/join commands) ends the view and then opens the page. Search focus, filter focus, queue/history tabs and devices do nothing while it is on (`shell.rs` `run`).
+- Pills (top right): Clock and Lyrics toggle their parts (a highlight ring while on), Close leaves. The mock's "Fullscreen" pill has no job here: the view is the window's fullscreen already. The toggles reset to on each time the view is entered.
+- No commands go to the engine from this view except through the shared keys (`Cmd`) the shell still runs.
+
+## States
+
+- Nothing playing: the scene and clock draw, no card.
+- Paused and settled: the view asks for no repaint apart from the minute tick; a playing view repaints for the glow and stack.
+
+## Invariants pinned by tests (`fullscreen.rs` `tests`, `shell.rs` `tests`)
+
+`entering_takes_the_window_fullscreen_and_leaving_gives_it_back`, `a_window_that_was_fullscreen_stays_so_when_the_view_ends`, `entering_again_before_the_window_left_fullscreen_still_asks_and_leaves_it_again`, `the_controls_hide_after_the_mocks_idle_time_and_come_back_with_the_pointer`, `the_mouse_back_button_leaves_the_view`, `the_clock_reads_hours_and_minutes_with_the_long_date`, `the_clock_asks_to_be_redrawn_when_the_next_minute_begins`, `the_view_says_it_is_watched_while_it_draws`, `a_paused_settled_view_asks_for_no_repaint_but_the_clock_and_a_playing_one_does`, `the_first_cover_is_there_at_once_and_a_new_one_fades_in_over_it`. In the shell: the fullscreen command toggles the mode, Escape leaves before anything else and does not go back, entering and leaving adds nothing to the history, back only leaves, a page key ends the view and opens the page.
+
+## Known limits
+
+- Always the Glow style; the Bars style has no fullscreen form.
+- The clock uses the machine's local time and English weekday/month names.
+
+## Related links
+
+- [Visualizer](visualizer.md), [Lyrics](lyrics.md)
+- [Shell features](../shell/README.md) (small layout, keys), [Architecture overview](../../architecture/overview.md)
