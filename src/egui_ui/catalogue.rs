@@ -9,7 +9,7 @@ use crate::core::sort::{pinned_first, present_pins};
 use std::collections::{BTreeMap, HashSet};
 
 /// How many cards the Home shelves hold.
-const JUMP_BACK: usize = 12;
+const JUMP_BACK: usize = 10;
 const JUMP_BACK_ALBUMS: usize = 4;
 const RECENT: usize = 12;
 const MADE_PER_SHELF: usize = 6;

@@ -153,6 +153,9 @@ pub struct Palette {
   pub highlight_text: Color32,
   /// Hairlines and outlines.
   pub hairline: Color32,
+  /// The wide card's gradient, from its left edge to its right one (the mock's `--ca`, `--cb`).
+  pub card_left: Color32,
+  pub card_right: Color32,
   /// The popup's background.
   pub popup: Color32,
   /// The slider knob.
@@ -181,6 +184,8 @@ impl Palette {
     highlight: Color32::from_rgb(234, 234, 234),
     highlight_text: Color32::from_rgb(234, 234, 234),
     hairline: LINE,
+    card_left: Color32::from_rgb(68, 68, 68),
+    card_right: Color32::from_rgb(40, 40, 40),
     popup: Color32::from_rgb(0x0e, 0x0f, 0x12),
     knob: Color32::WHITE,
     error: Color32::from_rgb(0xff, 0x96, 0x87),
@@ -213,6 +218,8 @@ impl Palette {
       highlight: m(|p| p.highlight),
       highlight_text: m(|p| p.highlight_text),
       hairline: m(|p| p.hairline),
+      card_left: m(|p| p.card_left),
+      card_right: m(|p| p.card_right),
       popup: m(|p| p.popup),
       knob: m(|p| p.knob),
       error: m(|p| p.error),

@@ -14,7 +14,7 @@ use std::time::Duration;
 /// mock's `.small` layout puts it under the buttons).
 const OMNI_MAX: f32 = 460.0;
 const OMNI_HEIGHT: f32 = 40.0;
-const NARROW: f32 = 640.0;
+const NARROW: f32 = 440.0;
 const TAB_HEIGHT: f32 = 36.0;
 const TAB_PAD: f32 = 12.0;
 /// The mock's tab and hover fades.
@@ -223,6 +223,8 @@ fn sync(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) {
   if !props.busy {
     state.busy_since = None;
   }
+  ui.add_space(12.0);
+  ui.spacing_mut().item_spacing.x = 7.0;
   let since = *state.busy_since.get_or_insert(now);
   let breathing = props.busy && now - since < BREATH_FOR;
   let t = ui

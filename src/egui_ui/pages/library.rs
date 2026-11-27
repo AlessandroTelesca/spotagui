@@ -13,7 +13,7 @@ use crate::egui_ui::model::{Card, CardKind, LibraryView, Node, Snapshot};
 use crate::egui_ui::style::Palette;
 use crate::egui_ui::widgets::prefs;
 use crate::egui_ui::widgets::Icon;
-use eframe::egui::{self, Id, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Align, Id, Layout, Margin, RichText, ScrollArea, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -161,11 +161,11 @@ pub fn show(
     .inner_margin(Margin {
       left: SIDE,
       right: SIDE,
-      top: 6,
+      top: 0,
       bottom: 0,
     })
     .show(ui, |ui| bar(ui, palette, state));
-  ui.add_space(18.0 - 6.0);
+  ui.add_space(17.0);
   if state.section == Section::Liked {
     egui::Frame::new()
       .inner_margin(Margin::symmetric(SIDE, 0))
@@ -272,32 +272,76 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State) {
       }
     }
     if state.section != Section::Liked {
-      prefs::field(ui, palette, &mut state.filter, "Filter", false, true, 190.0);
-      let sorts = [
-        ("library".to_owned(), "Library order".to_owned()),
-        ("name".to_owned(), "Name".to_owned()),
-      ];
-      let current = if state.sort == Sort::Name {
-        "name"
+      // `.spacer{flex:1}`: filter and sort go to the right edge when they fit on the row.
+      let left = ui.available_width();
+      if left >= FILTER_SORT {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+          sort_select(ui, palette, state);
+          filter_field(ui, palette, &mut state.filter);
+        });
       } else {
-        "library"
-      };
-      if let Some(picked) = prefs::select(
-        ui,
-        palette,
-        &sorts,
-        current,
-        true,
-        Id::unique("library-sort"),
-      ) {
-        state.sort = if picked == "name" {
-          Sort::Name
-        } else {
-          Sort::Library
-        };
+        filter_field(ui, palette, &mut state.filter);
+        sort_select(ui, palette, state);
       }
     }
   });
+}
+
+/// The room the filter and the sort need beside the section switch to share its row.
+const FILTER_SORT: f32 = 360.0;
+
+/// `.field`: a 34 high pill with a 16 point search icon, a gap of 8 and a 150 wide input.
+fn filter_field(ui: &mut Ui, palette: &Palette, text: &mut String) {
+  let frame = egui::Frame::new()
+    .fill(palette.raised)
+    .stroke(egui::Stroke::new(1.0, palette.hairline))
+    .corner_radius(egui::CornerRadius::same(99))
+    .inner_margin(egui::Margin::symmetric(12, 0));
+  frame.show(ui, |ui| {
+    ui.spacing_mut().item_spacing.x = 8.0;
+    ui.set_height(32.0);
+    ui.horizontal_centered(|ui| {
+      let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+      Icon::Search.paint(ui.painter(), rect, palette.text_2);
+      ui.add(
+        egui::TextEdit::singleline(text)
+          .hint_text(egui::RichText::new("Filter").color(palette.text_3))
+          .font(crate::egui_ui::style::regular(13.0))
+          .text_color(palette.text)
+          .frame(egui::Frame::NONE)
+          .margin(egui::Margin::ZERO)
+          .desired_width(150.0),
+      );
+    });
+  });
+}
+
+fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {
+  {
+    let sorts = [
+      ("library".to_owned(), "Library order".to_owned()),
+      ("name".to_owned(), "Name".to_owned()),
+    ];
+    let current = if state.sort == Sort::Name {
+      "name"
+    } else {
+      "library"
+    };
+    if let Some(picked) = prefs::select(
+      ui,
+      palette,
+      &sorts,
+      current,
+      true,
+      Id::unique("library-sort"),
+    ) {
+      state.sort = if picked == "name" {
+        Sort::Name
+      } else {
+        Sort::Library
+      };
+    }
+  }
 }
 
 /// The liked songs: one wide card; the songs themselves are the collection page's.

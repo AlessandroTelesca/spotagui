@@ -7,7 +7,7 @@ use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{paint_cover, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, pos2, vec2, Color32, CornerRadius, Id, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder,
+  self, pos2, vec2, Color32, Id, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder,
 };
 
 /// What a card was asked to do this frame.
@@ -168,7 +168,7 @@ pub fn tile(
       ),
       vec2(40.0, 40.0),
     );
-    out.play = play_button(ui, palette, button, id.with("button"), button_t, &card.name);
+    out.play = play_button(ui, palette, button, id.with("button"), button_t);
     out.open &= !out.play;
   }
   let text = Rect::from_min_max(
@@ -231,22 +231,60 @@ fn cover_art(ui: &Ui, palette: &Palette, covers: &Covers, card: &Card, rect: Rec
 }
 
 /// The round accent play button that fades in on a card.
-fn play_button(
-  ui: &mut Ui,
-  palette: &Palette,
-  rect: Rect,
-  id: Id,
-  opacity: f32,
-  name: &str,
-) -> bool {
+fn play_button(ui: &mut Ui, palette: &Palette, rect: Rect, id: Id, opacity: f32) -> bool {
   let mut clicked = false;
   let mut inner = ui.new_child(UiBuilder::new().max_rect(rect));
   inner.set_opacity(opacity);
-  let response = IconButton::new(Icon::Play, rect.width(), 20.0, Tone::Primary)
-    .show(&mut inner, palette, id)
-    .on_hover_text(format!("Play {name}"));
+  let response =
+    IconButton::new(Icon::Play, rect.width(), 20.0, Tone::Primary).show(&mut inner, palette, id);
   clicked |= response.clicked();
   clicked
+}
+
+/// A rounded rectangle filled left to right from `left` to `right` (the mock's 100 degrees is
+/// close enough): a mesh of vertical strips, the end strips following the corner arcs.
+fn gradient(ui: &Ui, rect: Rect, radius: f32, left: Color32, right: Color32) {
+  use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
+  const STEPS: usize = 24;
+  let mut mesh = Mesh::default();
+  let top = |x: f32| {
+    // How far the rounded corner pulls the edge in at distance `d` from the side.
+    let d = x.min(rect.width() - x);
+    if d >= radius {
+      0.0
+    } else {
+      radius
+        - (radius * radius - (radius - d) * (radius - d))
+          .max(0.0)
+          .sqrt()
+    }
+  };
+  // Close vertices along the corner arcs, a few coarse ones between.
+  let mut xs: Vec<f32> = (0..=6).map(|k| radius * (k as f32 / 6.0).powi(2)).collect();
+  xs.extend((1..STEPS).map(|i| radius + (rect.width() - 2.0 * radius) * i as f32 / STEPS as f32));
+  xs.extend(
+    (0..=6)
+      .rev()
+      .map(|k| rect.width() - radius * (k as f32 / 6.0).powi(2)),
+  );
+  xs.sort_by(|a, b| a.total_cmp(b));
+  xs.dedup();
+  for &x in &xs {
+    let colour = mix(left, right, x / rect.width());
+    let inset = top(x);
+    for y in [rect.top() + inset, rect.bottom() - inset] {
+      mesh.vertices.push(Vertex {
+        pos: pos2(rect.left() + x, y),
+        uv: WHITE_UV,
+        color: colour,
+      });
+    }
+  }
+  for i in 0..xs.len() as u32 - 1 {
+    let a = i * 2;
+    mesh.indices.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+  }
+  ui.painter().add(eframe::egui::Shape::mesh(mesh));
 }
 
 /// The wide card of the made-for-you shelves (`.mcard`): a 72 point cover, name and line, and a
@@ -270,17 +308,19 @@ pub fn wide(
   let t = ui
     .ctx()
     .animate_bool_with_time(id.with("play"), hovered, 0.12);
-  let tint = card
+  let (left, right) = card
     .image_url
     .as_deref()
     .and_then(|url| covers.palette(url))
-    .map_or(palette.raised, |cover| {
-      mix(cover.window_top, cover.window_bottom, 0.5)
+    .map_or((palette.raised, palette.raised), |cover| {
+      (cover.card_left, cover.card_right)
     });
-  ui.painter().rect_filled(
+  gradient(
+    ui,
     rect,
-    CornerRadius::same(12),
-    mix(tint, Color32::WHITE, 0.04 * t),
+    12.0,
+    mix(left, Color32::WHITE, 0.04 * t),
+    mix(right, Color32::WHITE, 0.04 * t),
   );
   let art = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(72.0, 72.0));
   ui.painter().add(
@@ -305,7 +345,7 @@ pub fn wide(
     icon.paint(
       ui.painter(),
       Rect::from_center_size(art.center(), vec2(32.0, 32.0)),
-      palette.text_2,
+      palette.highlight,
     );
   }
   let mut out = Out {
@@ -317,7 +357,7 @@ pub fn wide(
     vec2(38.0, 38.0),
   );
   if t > 0.01 {
-    out.play = play_button(ui, palette, button, id.with("button"), t, &card.name);
+    out.play = play_button(ui, palette, button, id.with("button"), t);
     out.open &= !out.play;
   }
   let text = Rect::from_min_max(

@@ -196,6 +196,7 @@ pub fn show(
     Some(strip::Go::Engine) => out.open_engine = true,
     None => {}
   }
+  ui.spacing_mut().item_spacing.y = 0.0;
   between(ui);
   ui.add_space(8.0);
   // Each opening fades its page in once: the first frame holds it at nothing, the next ones
@@ -248,6 +249,7 @@ fn scroll<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     .id_salt(("page-scroll", key))
     .auto_shrink([false, false])
     .show(ui, |ui| {
+      ui.spacing_mut().item_spacing.y = 0.0;
       egui::Frame::new()
         .inner_margin(Margin {
           left: SIDE,
@@ -269,14 +271,14 @@ fn heading(ui: &mut Ui, palette: &Palette, text: &str, first: bool) {
       .font(style::semibold(18.2))
       .color(palette.text),
   );
-  ui.add_space(12.0);
+  ui.add_space(14.0);
 }
 
 /// A quiet line.
 fn quiet(ui: &mut Ui, palette: &Palette, text: &str) {
   ui.label(
     RichText::new(text)
-      .font(style::regular(13.0))
+      .font(style::regular(14.0))
       .color(palette.text_2),
   );
 }

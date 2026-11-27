@@ -234,6 +234,8 @@ pub fn derive(colours: &[Hsl]) -> Palette {
     on_accent,
     highlight,
     highlight_text: legible(hsl_to_color(hl), &worst),
+    card_left: hsl_to_color(dim(at(1), 0.27)),
+    card_right: hsl_to_color(dim(at(0), 0.16)),
     error: legible(neutral.error, &worst),
     ..neutral
   }
