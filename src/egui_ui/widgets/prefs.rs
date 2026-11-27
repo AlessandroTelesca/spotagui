@@ -51,15 +51,32 @@ fn tone_colour(palette: &Palette, tone: Tone) -> Color32 {
   }
 }
 
-/// The width a row gives its control: about half the row, never narrower than a button or wider
-/// than a four-way segmented control.
+/// The width a row gives its control when it has no natural width: about half the row, never
+/// narrower than a button or wider than a four-way segmented control.
+#[allow(dead_code)] // rows with no natural width (the Preferences page)
 pub fn control_width(row_width: f32) -> f32 {
   (row_width * 0.46).clamp(180.0, 320.0)
 }
 
-/// One row: `name`, a secondary `description`, `notes`, and `control` at the right (below the
-/// label in a narrow row). The control is laid out right to left in a `control_width` wide box
-/// as tall as the label block, so it is centred on it; add its parts in reverse order.
+/// A description line: 14 px x .85 x 1.45 in the mock, about 17 px.
+const DESCRIPTION_LINE: f32 = 17.0;
+/// The label column keeps at least this much before the control moves below it.
+const LABEL_MIN: f32 = 220.0;
+/// ...a row with only a name needs just room for the name.
+const NAME_MIN: f32 = 110.0;
+
+fn small_text(text: &str, colour: Color32) -> RichText {
+  RichText::new(text)
+    .font(style::regular(12.0))
+    .color(colour)
+    .line_height(Some(DESCRIPTION_LINE))
+}
+
+/// One row: `name`, a secondary `description`, `notes`, and the control at the right, which is
+/// `control_width` wide (its natural width: the label column takes everything else, less the
+/// mock's 12 px gap). The control moves below the label in a narrow row. It is laid out right to
+/// left in a box as tall as the label block, so it is centred on it; add its parts in reverse
+/// order. A row with only a name has its label centred on the control too (`align-items:center`).
 pub fn row(
   ui: &mut Ui,
   palette: &Palette,
@@ -71,7 +88,8 @@ pub fn row(
 ) {
   let width = ui.available_width();
   let origin = ui.cursor().min;
-  let stacked = width < STACK_BELOW;
+  let name_only = description.is_empty() && notes.is_empty();
+  let stacked = is_stacked(width, control_width, name_only);
   let label_width = if stacked {
     width
   } else {
@@ -80,25 +98,25 @@ pub fn row(
   let labels =
     ui.allocate_ui_with_layout(vec2(label_width, 0.0), Layout::top_down(Align::Min), |ui| {
       ui.spacing_mut().item_spacing.y = 2.0;
-      ui.add_space(ROW_PAD);
-      ui.label(
-        RichText::new(name)
-          .font(style::regular(14.0))
-          .color(palette.text),
-      );
-      if !description.is_empty() {
-        ui.label(
-          RichText::new(description)
-            .font(style::regular(12.0))
-            .color(palette.text_2),
+      let name = RichText::new(name)
+        .font(style::regular(14.0))
+        .color(palette.text);
+      if name_only {
+        // As tall as the row, so the text sits on the control's centre line.
+        ui.allocate_ui_with_layout(
+          vec2(label_width, ROW_MIN),
+          Layout::left_to_right(Align::Center),
+          |ui| ui.label(name),
         );
+        return;
+      }
+      ui.add_space(ROW_PAD);
+      ui.label(name);
+      if !description.is_empty() {
+        ui.label(small_text(description, palette.text_2));
       }
       for note in notes {
-        ui.label(
-          RichText::new(&note.text)
-            .font(style::regular(12.0))
-            .color(tone_colour(palette, note.tone)),
-        );
+        ui.label(small_text(&note.text, tone_colour(palette, note.tone)));
       }
       ui.add_space(ROW_PAD);
     });
@@ -118,7 +136,7 @@ pub fn row(
     );
     let mut child = ui.new_child(
       UiBuilder::new()
-        .id_salt(("prow", name))
+        .id_salt(("prow", origin.y.to_bits()))
         .max_rect(rect)
         .layout(Layout::right_to_left(Align::Center)),
     );
@@ -134,6 +152,65 @@ pub fn row(
     Stroke::new(1.0, palette.hairline),
   );
   ui.add_space(1.0);
+}
+
+/// Whether a row `width` wide with a control `control_width` wide puts the control below.
+pub fn is_stacked(width: f32, control_width: f32, name_only: bool) -> bool {
+  let label_min = if name_only { NAME_MIN } else { LABEL_MIN };
+  width < STACK_BELOW || width - control_width - ROW_GAP < label_min
+}
+
+/// A quiet raised block (the notice, the startup question): the fill tone, radius 12, padding 14.
+pub fn card<R>(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
+  egui::Frame::new()
+    .fill(palette.raised)
+    .corner_radius(CornerRadius::same(12))
+    .inner_margin(egui::Margin::same(14))
+    .show(ui, |ui| {
+      ui.set_width(ui.available_width());
+      add(ui)
+    })
+    .inner
+}
+
+/// The width of a pill button with `label`.
+pub fn pill_width(ui: &Ui, label: &str) -> f32 {
+  ui.painter()
+    .layout_no_wrap(label.to_owned(), style::medium(12.9), Color32::WHITE)
+    .size()
+    .x
+    + 24.0
+}
+
+/// The width of the segmented control for `options`.
+pub fn segmented_width(ui: &Ui, options: &[(String, String)]) -> f32 {
+  options
+    .iter()
+    .map(|(_, label)| {
+      ui.painter()
+        .layout_no_wrap(label.clone(), style::medium(12.9), Color32::WHITE)
+        .size()
+        .x
+        + 28.0
+    })
+    .sum::<f32>()
+    + 8.0
+}
+
+/// The width of the select for `options`: the widest label, the padding and the chevron.
+pub fn select_width(ui: &Ui, options: &[(String, String)]) -> f32 {
+  options
+    .iter()
+    .map(|(_, label)| {
+      ui.painter()
+        .layout_no_wrap(label.clone(), style::regular(13.0), Color32::WHITE)
+        .size()
+        .x
+    })
+    .fold(0.0, f32::max)
+    + 24.0
+    + 12.0
+    + 8.0
 }
 
 /// `.sw`: a 40 by 24 switch. Returns the new value when it was clicked.
@@ -262,8 +339,10 @@ pub fn select(
     ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, palette.hairline);
     ui.spacing_mut().interact_size.y = 34.0;
     ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+    let chevron = palette.text_2;
     egui::ComboBox::from_id_salt(id)
       .selected_text(RichText::new(shown).font(style::regular(13.0)))
+      .icon(move |ui, rect, _visuals, _open| chevron_down(ui, rect, chevron))
       .show_ui(ui, |ui| {
         for (value, label) in options {
           if ui.selectable_label(value == current, label).clicked() && value != current {
@@ -273,6 +352,19 @@ pub fn select(
       });
   });
   picked
+}
+
+/// A 12 px stroked chevron centred in `rect` (the mock's select arrow).
+fn chevron_down(ui: &Ui, rect: Rect, colour: Color32) {
+  let c = rect.center();
+  ui.painter().add(egui::Shape::line(
+    vec![
+      Pos2::new(c.x - 4.5, c.y - 2.0),
+      Pos2::new(c.x, c.y + 2.5),
+      Pos2::new(c.x + 4.5, c.y - 2.0),
+    ],
+    Stroke::new(1.6, colour),
+  ));
 }
 
 /// How a pill button looks.
@@ -403,6 +495,60 @@ pub fn heading(ui: &mut Ui, palette: &Palette, text: &str) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn run_row(description: &str, control_width: f32) -> (Rect, Rect) {
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let mut out = None;
+    let input = egui::RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 400.0))),
+      ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+      let before = ui.cursor().min.y;
+      ui.set_max_width(640.0);
+      let mut control_rect = Rect::NOTHING;
+      row(
+        ui,
+        &Palette::NEUTRAL,
+        "Name",
+        description,
+        &[],
+        control_width,
+        |ui| {
+          control_rect = ui
+            .allocate_exact_size(vec2(control_width, 30.0), Sense::hover())
+            .0;
+        },
+      );
+      let row_rect =
+        Rect::from_min_max(Pos2::new(0.0, before), Pos2::new(640.0, ui.cursor().min.y));
+      out = Some((control_rect, row_rect));
+    });
+    output.textures_delta.clear();
+    out.unwrap()
+  }
+
+  #[test]
+  fn a_row_with_only_a_name_is_46_tall_and_its_control_is_centred_on_it() {
+    let (control, row) = run_row("", 200.0);
+    assert!((control.center().y - (row.top() + ROW_MIN / 2.0)).abs() < 1.5);
+    assert!(row.height() >= ROW_MIN && row.height() < ROW_MIN + 8.0);
+  }
+
+  #[test]
+  fn a_control_leaves_the_label_column_at_least_the_minimum_and_otherwise_drops_below() {
+    assert!(!is_stacked(640.0, 300.0, false));
+    assert!(is_stacked(640.0, 420.0, false));
+    assert!(is_stacked(400.0, 100.0, false));
+    assert!(!is_stacked(640.0, 448.0, true));
+  }
+
+  #[test]
+  fn the_control_sits_at_the_right_edge_of_the_row() {
+    let (control, _) = run_row("A description of the row.", 300.0);
+    assert!((control.right() - 640.0).abs() < 0.5);
+  }
 
   #[test]
   fn the_control_gets_under_half_the_row_and_stays_between_a_button_and_a_four_way_choice() {

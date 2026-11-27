@@ -13,10 +13,10 @@ const fn white(alpha: u8) -> Color32 {
 pub const WINDOW: Color32 = Color32::from_rgb(28, 28, 28);
 pub const SIDE: Color32 = Color32::from_rgb(22, 22, 22);
 pub const BAR: Color32 = Color32::from_rgb(18, 18, 18);
-/// Text at 100%, 70% and 40% white.
+/// Text at 100%, 70% and about 49% white (the mock's 40% is only 3.8:1 on the window).
 pub const TEXT: Color32 = Color32::WHITE;
 pub const TEXT_2: Color32 = white(178);
-pub const TEXT_3: Color32 = white(102);
+pub const TEXT_3: Color32 = white(124);
 /// An empty slider track.
 pub const TRACK: Color32 = white(46);
 pub const FILL: Color32 = white(15);
@@ -208,9 +208,102 @@ pub fn content_frame() -> egui::Frame {
     .inner_margin(Margin::symmetric(24, 20))
 }
 
+/// `fg` composited over the opaque `bg`.
+#[allow(dead_code)] // the theming step
+fn over(fg: Color32, bg: Color32) -> Color32 {
+  let keep = 1.0 - f32::from(fg.a()) / 255.0;
+  let channel = |f: u8, b: u8| (f32::from(f) + f32::from(b) * keep).round().min(255.0) as u8;
+  Color32::from_rgb(
+    channel(fg.r(), bg.r()),
+    channel(fg.g(), bg.g()),
+    channel(fg.b(), bg.b()),
+  )
+}
+
+/// WCAG 2 relative luminance of an opaque colour.
+#[allow(dead_code)]
+fn luminance(colour: Color32) -> f32 {
+  let linear = |value: u8| {
+    let v = f32::from(value) / 255.0;
+    if v <= 0.04045 {
+      v / 12.92
+    } else {
+      ((v + 0.055) / 1.055).powf(2.4)
+    }
+  };
+  0.2126 * linear(colour.r()) + 0.7152 * linear(colour.g()) + 0.0722 * linear(colour.b())
+}
+
+/// The WCAG 2 contrast ratio (1 to 21) of text `fg` on the opaque background `bg`; a
+/// translucent `fg` is composited over `bg` first. The colour-theming step reuses it.
+#[allow(dead_code)]
+pub fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
+  let (a, b) = (luminance(over(fg, bg)), luminance(bg));
+  let (light, dark) = if a > b { (a, b) } else { (b, a) };
+  (light + 0.05) / (dark + 0.05)
+}
+
+/// The smallest ratio body text may have (WCAG AA).
+#[allow(dead_code)]
+pub const MIN_TEXT_CONTRAST: f32 = 4.5;
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_contrast_ratio_of_black_on_white_is_21_and_of_a_colour_on_itself_is_1() {
+    assert!((contrast_ratio(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.01);
+    assert!((contrast_ratio(Color32::GRAY, Color32::GRAY) - 1.0).abs() < 0.001);
+  }
+
+  #[test]
+  fn every_text_tone_of_the_neutral_palette_has_at_least_4_5_to_1_on_the_surfaces_it_is_used_on() {
+    let p = Palette::NEUTRAL;
+    let surfaces = [
+      ("window", WINDOW),
+      ("side", p.side),
+      ("bar", p.bar),
+      ("raised", over(p.raised, WINDOW)),
+      ("raised on the side", over(p.raised, p.side)),
+    ];
+    let mut checks = Vec::new();
+    for (surface, bg) in surfaces {
+      for (tone, fg) in [
+        ("text", p.text),
+        ("text_2", p.text_2),
+        ("text_3", p.text_3),
+        ("highlight_text", p.highlight_text),
+        ("error", p.error),
+      ] {
+        checks.push((tone, surface, fg, bg));
+      }
+    }
+    checks.push((
+      "text_2",
+      "raised_hover",
+      p.text_2,
+      over(p.raised_hover, WINDOW),
+    ));
+    checks.push(("text", "raised_hover", p.text, over(p.raised_hover, WINDOW)));
+    checks.push(("text", "popup", p.text, p.popup));
+    checks.push(("text_2", "popup", p.text_2, p.popup));
+    checks.push(("on_accent", "accent", p.on_accent, p.accent));
+    for (tone, surface, fg, bg) in checks {
+      let ratio = contrast_ratio(fg, bg);
+      assert!(
+        ratio >= MIN_TEXT_CONTRAST,
+        "{tone} on {surface} is {ratio:.2}:1"
+      );
+    }
+  }
+
+  #[test]
+  fn the_quiet_tone_stays_clearly_dimmer_than_the_secondary_one() {
+    let p = Palette::NEUTRAL;
+    let (second, third) = (over(p.text_2, p.bar), over(p.text_3, p.bar));
+    assert!(second.r() > third.r() + 40);
+  }
 
   #[test]
   fn every_named_family_leads_with_its_own_embedded_font_and_keeps_the_fallbacks() {

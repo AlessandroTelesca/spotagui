@@ -43,22 +43,28 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
         if view.stale.any() {
           quiet(ui, "Last session");
         }
-        if let Some(device) = view
+        let device = view
           .playback
           .device
           .as_deref()
-          .filter(|_| *view.phase == Phase::Running)
-        {
-          quiet(ui, &device_line(device, view.playback.engine));
-        }
-        if *view.phase == Phase::Running && view.settings.has_soloist {
-          // A quiet link, not a button: the setup is a page of its own.
-          if ui
-            .link(RichText::new("Playback engine…").font(style::regular(13.0)))
-            .clicked()
-          {
-            state.soloist_open = true;
-          }
+          .filter(|_| *view.phase == Phase::Running);
+        let setup_link = *view.phase == Phase::Running && view.settings.has_soloist;
+        if device.is_some() || setup_link {
+          // One line: where it plays, then the way to the engine's page.
+          ui.horizontal(|ui| {
+            if let Some(device) = device {
+              quiet(ui, &device_line(device, view.playback.engine));
+            }
+            if setup_link {
+              // A quiet link, not a button: the setup is a page of its own.
+              if ui
+                .link(RichText::new("Playback engine…").font(style::regular(13.0)))
+                .clicked()
+              {
+                state.soloist_open = true;
+              }
+            }
+          });
         }
         if let Phase::Refused(text) | Phase::Failed(text) = &*view.phase {
           ui.add_space(8.0);
@@ -66,7 +72,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
         }
         onboarding(ui, &view.onboarding, palette, &mut commands);
         if *view.phase == Phase::Running {
-          show_soloist_notices(ui, &view.status, state, &mut commands);
+          show_soloist_notices(ui, &view.status, state, palette, &mut commands);
         }
         status(ui, &view.status);
       });
@@ -155,22 +161,28 @@ fn show_soloist_notices(
   ui: &mut Ui,
   status: &StatusView,
   state: &mut State,
+  palette: &Palette,
   commands: &mut Vec<Command>,
 ) {
   for notice in soloist_notices(status) {
     ui.add_space(16.0);
-    ui.label(
-      RichText::new(&notice.text)
-        .font(style::regular(13.0))
-        .color(style::TEXT_2),
-    );
-    ui.horizontal(|ui| {
-      if notice.set_up && ui.button("Set up Soloist").clicked() {
-        state.soloist_open = true;
-      }
-      if ui.button("Dismiss").clicked() {
-        commands.push(Command::act(notice.dismiss));
-      }
+    prefs::card(ui, palette, |ui| {
+      ui.label(
+        RichText::new(&notice.text)
+          .font(style::regular(13.0))
+          .color(palette.text_2),
+      );
+      ui.add_space(10.0);
+      ui.horizontal(|ui| {
+        if notice.set_up
+          && prefs::pill_button(ui, palette, "Set up Soloist", true, Pill::Primary).clicked()
+        {
+          state.soloist_open = true;
+        }
+        if prefs::pill_button(ui, palette, "Dismiss", true, Pill::Quiet).clicked() {
+          commands.push(Command::act(notice.dismiss.clone()));
+        }
+      });
     });
   }
 }
@@ -207,26 +219,40 @@ fn onboarding(ui: &mut Ui, view: &OnboardingView, palette: &Palette, commands: &
   }
   if let Some(question) = &view.pending {
     ui.add_space(12.0);
-    ui.label(RichText::new(&question.title).font(style::semibold(16.0)));
-    ui.label(RichText::new(&question.body).color(style::TEXT_2));
     if let Some((yes, no)) = &question.labels {
-      ui.add_space(8.0);
-      ui.horizontal(|ui| {
-        if prefs::pill_button(ui, palette, yes, true, Pill::Primary).clicked() {
-          commands.push(Command::Answer {
-            seq: question.seq,
-            yes: true,
-          });
-        }
-        if prefs::pill_button(ui, palette, no, true, Pill::Quiet).clicked() {
-          commands.push(Command::Answer {
-            seq: question.seq,
-            yes: false,
-          });
-        }
+      // The same block and buttons as the Soloist notices.
+      prefs::card(ui, palette, |ui| {
+        ui.label(
+          RichText::new(&question.title)
+            .font(style::semibold(16.0))
+            .color(palette.text),
+        );
+        ui.add_space(4.0);
+        ui.label(
+          RichText::new(&question.body)
+            .font(style::regular(13.0))
+            .color(palette.text_2),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+          if prefs::pill_button(ui, palette, yes, true, Pill::Primary).clicked() {
+            commands.push(Command::Answer {
+              seq: question.seq,
+              yes: true,
+            });
+          }
+          if prefs::pill_button(ui, palette, no, true, Pill::Quiet).clicked() {
+            commands.push(Command::Answer {
+              seq: question.seq,
+              yes: false,
+            });
+          }
+        });
       });
       return;
     }
+    ui.label(RichText::new(&question.title).font(style::semibold(16.0)));
+    ui.label(RichText::new(&question.body).color(style::TEXT_2));
     ui.add_space(4.0);
     ui.label(RichText::new(&question.question).font(style::medium(14.0)));
     ui.horizontal(|ui| {

@@ -208,23 +208,21 @@ fn saving_a_key_sends_it_trimmed_and_empties_the_field_clearing_sends_an_empty_k
 }
 
 #[test]
-fn the_status_line_names_the_playing_engine_else_the_selected_one_and_the_pairing() {
+fn the_footer_names_the_playing_engine_and_says_nothing_when_none_plays() {
+  assert_eq!(engine_status(None), None);
   assert_eq!(
-    engine_status(Some("librespot"), None, Pairing::Off),
-    "Engine: librespot"
+    engine_status(Some(PlaybackEngine::Soloist)).as_deref(),
+    Some("Playing with Soloist")
   );
-  assert_eq!(
-    engine_status(
-      Some("Soloist"),
-      Some(PlaybackEngine::Soloist),
-      Pairing::Paired
-    ),
-    "Playing with Soloist · Soloist is paired"
-  );
-  assert_eq!(
-    engine_status(Some("Soloist"), None, Pairing::Waiting),
-    "Engine: Soloist · Soloist waits to be paired"
-  );
+}
+
+#[test]
+fn at_most_one_busy_ring_shows_a_download_wins_over_the_pairing_ring() {
+  assert!(pairing_ring(Pairing::Starting, false));
+  assert!(pairing_ring(Pairing::Waiting, false));
+  assert!(!pairing_ring(Pairing::Starting, true));
+  assert!(!pairing_ring(Pairing::Paired, false));
+  assert!(!pairing_ring(Pairing::Off, false));
 }
 
 fn demo_view(flags: &str) -> Snapshot {

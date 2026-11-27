@@ -120,34 +120,10 @@ fn options_of(row: &SettingRow) -> (String, Vec<(String, String)>) {
   }
 }
 
-/// The label of the chosen option of a choice row.
-fn chosen_label(row: &SettingRow) -> String {
-  let (value, options) = options_of(row);
-  options
-    .into_iter()
-    .find(|(raw, _)| *raw == value)
-    .map_or(value, |(_, label)| label)
-}
-
-/// The status line: which engine plays now, or is selected when nothing plays through it, and
-/// how far Soloist has got.
-pub fn engine_status(
-  selected: Option<&str>,
-  playing: Option<PlaybackEngine>,
-  pairing: Pairing,
-) -> String {
-  let engine = match (playing, selected) {
-    (Some(engine), _) => format!("Playing with {}", engine.name()),
-    (None, Some(selected)) => format!("Engine: {selected}"),
-    (None, None) => "Engine: unknown".to_owned(),
-  };
-  let state = match pairing {
-    Pairing::Off => return engine,
-    Pairing::Starting => "Soloist is starting",
-    Pairing::Waiting => "Soloist waits to be paired",
-    Pairing::Paired => "Soloist is paired",
-  };
-  format!("{engine} · {state}")
+/// The footer line: which engine plays now. Nothing when nothing plays through an engine: the
+/// engine row and the pairing line above already say what is selected and how far Soloist got.
+pub fn engine_status(playing: Option<PlaybackEngine>) -> Option<String> {
+  playing.map(|engine| format!("Playing with {}", engine.name()))
 }
 
 /// What to say when there are no Soloist rows.
@@ -229,6 +205,16 @@ fn choice_control(
   }
 }
 
+/// The natural width of a choice row's control.
+fn choice_width(ui: &Ui, row: &SettingRow, dropdown: bool) -> f32 {
+  let (_, options) = options_of(row);
+  if dropdown {
+    prefs::select_width(ui, &options)
+  } else {
+    prefs::segmented_width(ui, &options)
+  }
+}
+
 fn hint_note(row: &SettingRow) -> Vec<Note> {
   row
     .hint
@@ -248,8 +234,9 @@ fn engine_section(
   let Some(row) = settings.row(ENGINE) else {
     return;
   };
-  prefs::heading(ui, palette, "Playback engine");
-  let width = prefs::control_width(ui.available_width());
+  // No heading: the row's own name says it.
+  ui.add_space(14.0);
+  let width = choice_width(ui, row, true);
   let mut notes = hint_note(row);
   if let Some(warning) = super::engine_choice::librespot_warning(settings) {
     notes.push(Note::new(warning, Tone::Bad));
@@ -276,30 +263,34 @@ fn player_section(
   let Some(row) = settings.row(PATH) else {
     return;
   };
-  prefs::heading(ui, palette, "Soloist player");
+  prefs::heading(ui, palette, "Player");
   let busy = row.button.as_ref().is_some_and(|button| button.busy);
   let mut notes = hint_note(row);
   let path = match &row.value {
     RowValue::Text(path) => path.as_str(),
     _ => "",
   };
-  notes.push(if settings.installed {
-    Note::new("Installed", Tone::Good)
-  } else if path.is_empty() {
-    Note::new("Not installed", Tone::Quiet)
-  } else {
-    Note::new("Not found at the saved path; download it again.", Tone::Bad)
-  });
-  if !path.is_empty() {
-    notes.push(Note::new(path, Tone::Quiet));
-  }
   if busy {
-    // The engine reports the download's progress through its status line.
+    // The engine reports the download's progress through its status line; nothing else is said
+    // about the player while it runs.
     if let Some(message) = &status.message {
       notes.push(Note::new(message.clone(), Tone::Quiet));
     }
+  } else {
+    notes.push(if settings.installed {
+      Note::new("Installed", Tone::Good)
+    } else if path.is_empty() {
+      Note::new("Not installed", Tone::Quiet)
+    } else {
+      Note::new("Not found at the saved path; download it again.", Tone::Bad)
+    });
+    if !path.is_empty() {
+      notes.push(Note::new(path, Tone::Quiet));
+    }
   }
-  let width = prefs::control_width(ui.available_width());
+  let width = row.button.as_ref().map_or(0.0, |button| {
+    prefs::pill_width(ui, &button.label) + if button.busy { 24.0 } else { 0.0 }
+  });
   prefs::row(
     ui,
     palette,
@@ -332,7 +323,7 @@ fn key_section(
   let Some(row) = settings.row(KEY) else {
     return;
   };
-  prefs::heading(ui, palette, "API key");
+  prefs::heading(ui, palette, "Access");
   let set = matches!(row.value, RowValue::Secret { set: true });
   let mut notes = hint_note(row);
   notes.push(match (set, settings.key_from_env) {
@@ -340,7 +331,10 @@ fn key_section(
     (true, false) => Note::new("A key is saved.", Tone::Good),
     (false, false) => Note::new("No key yet.", Tone::Quiet),
   });
-  let width = prefs::control_width(ui.available_width());
+  let width = row
+    .button
+    .as_ref()
+    .map_or(0.0, |button| prefs::pill_width(ui, &button.label));
   prefs::row(
     ui,
     palette,
@@ -356,7 +350,7 @@ fn key_section(
       }
     },
   );
-  let width = ui.available_width().min(COLUMN) * 0.7;
+  let width = (ui.available_width().min(COLUMN) - 150.0).max(200.0);
   prefs::row(ui, palette, "Paste the key", "", &[], width, |ui| {
     // Right to left: Clear, Save, then the field takes the rest.
     if prefs::pill_button(ui, palette, "Clear", row.enabled && set, Pill::Quiet).clicked() {
@@ -393,12 +387,23 @@ fn pairing_section(ui: &mut Ui, palette: &Palette, settings: &SettingsView) {
     Pairing::Starting => ("Starting Soloist…", palette.text_2),
     Pairing::Off => ("Soloist is not running.", palette.text_3),
   };
+  // The download's ring is the one on screen while a download runs.
+  let download_busy = settings
+    .row(PATH)
+    .and_then(|row| row.button.as_ref())
+    .is_some_and(|button| button.busy);
   ui.horizontal(|ui| {
-    if settings.pairing == Pairing::Waiting || settings.pairing == Pairing::Starting {
+    if pairing_ring(settings.pairing, download_busy) {
       prefs::busy(ui, palette, 14.0);
     }
     ui.label(RichText::new(text).font(style::regular(13.0)).color(colour));
   });
+}
+
+/// Whether the pairing line shows a busy ring: while it waits or starts, unless a download's ring
+/// is already turning.
+pub fn pairing_ring(pairing: Pairing, download_busy: bool) -> bool {
+  !download_busy && matches!(pairing, Pairing::Waiting | Pairing::Starting)
 }
 
 /// Step six: the streaming quality rows: Soloist's audio quality and librespot's bitrate.
@@ -408,12 +413,12 @@ fn quality_section(
   settings: &SettingsView,
   commands: &mut Vec<Command>,
 ) {
-  prefs::heading(ui, palette, "Streaming quality");
+  prefs::heading(ui, palette, "Quality");
   for id in [QUALITY, BITRATE] {
     let Some(row) = settings.row(id) else {
       continue;
     };
-    let width = prefs::control_width(ui.available_width());
+    let width = choice_width(ui, row, false);
     prefs::row(
       ui,
       palette,
@@ -428,17 +433,10 @@ fn quality_section(
 
 /// Step seven: the live status: the active engine and the engine's last message.
 fn status_section(ui: &mut Ui, palette: &Palette, view: &Snapshot) {
-  let selected = view.settings.row(ENGINE).map(chosen_label);
-  ui.add_space(18.0);
-  ui.label(
-    RichText::new(engine_status(
-      selected.as_deref(),
-      view.playback.engine,
-      view.settings.pairing,
-    ))
-    .font(style::medium(13.0))
-    .color(palette.text),
-  );
+  if let Some(line) = engine_status(view.playback.engine) {
+    ui.add_space(18.0);
+    quiet(ui, palette, &line);
+  }
   let status = &*view.status;
   if let Some(message) = &status.message {
     let colour = if status.is_error {
