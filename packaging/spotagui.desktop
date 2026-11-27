@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=spotagui
+GenericName=Music Player
+Comment=A native window for Spotify on the spotatui engine
+Exec=spotagui
+Icon=spotagui
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Spotify;Music;Player;
+StartupWMClass=spotagui
