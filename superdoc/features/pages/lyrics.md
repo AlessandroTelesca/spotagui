@@ -1,0 +1,37 @@
+# Lyrics — synced lyrics over a blurred cover
+
+The lyrics page: only the lyrics of the playing track over its blurred, drifting cover. The active line is centred, larger and brighter with a soft sweep showing how far along it is; the lines around it fade with distance. The cover and title live in the now column, not here.
+
+## How it works
+
+- Folder `src/egui_ui/pages/lyrics/`: `mod.rs` (`show`, `situation`, `lines`, `State`, `level_style`, `level_of`, `sweep_colours`, `corner_button`), `timing.rs` (pure timing and easing), `layout.rs` (line breaking and metrics), `sync.rs` (the corner button and its menu), `backdrop.rs` (the blurred cover), `stack.rs` (the three-line stack reused by the [visualizer](visualizer.md) and [fullscreen](fullscreen.md)).
+- Data: `Snapshot.lyrics`, a `LyricsView` (`model.rs`: `track` identity `(title, joined artists)`, `state: LyricsState`, `synced`, `lines: Vec<LyricLine { at_ms, text }>`), built by `lyrics_view` in `src/egui_ui/publish.rs` from the engine's lyrics fetch (`app.lyrics()`, `lyrics_status()`, `lyrics_synced()`, `desired_lyrics_identity`). The engine fetches Spotify then LRCLIB (the page's loading text says so).
+- `situation(view)` chooses the screen: `Nothing` (nothing plays), `Episode` (URI contains `:episode:`), `Loading`, `NoLyrics`, `Plain` (text without timing), `Synced`. Lyrics count only when `lyrics.track` equals the playing item's `(title, artists)`; until then the page says "Loading lyrics…", never showing the last track's lines. The message screens have a serif title and a quiet line.
+- Env (`lyrics::Env`, built in `shell.rs`): `track` (the playing track's `Palette`, none when the colouring is Off or there is no cover) and `offset_ms` (spotagui's own timing offset, setting `lyrics_offset_ms` in `src/egui_ui/settings.rs`). The engine's own lyric nudge is never touched (module doc).
+- Timing (`timing.rs`): the time lines are matched at is `lyric_time(position, offset) = position - offset`, so a positive offset shows each line later; `active_line` is the last line whose time is at or before it (none before the first); `progress` runs 0..1 from the line's time to the next line's, at most 8 s (`SWEEP_MAX_MS`) so a long pause does not drag the sweep, and the last line sweeps over what is left of the track, 1 to 6 s. `position` is the bar's interpolated playhead (`view.position_now(at)`), held at a clicked target until the engine's position gets within 800 ms (`SEEK_NEAR_MS`, `Held`).
+- Layout (`layout.rs`, `mod.rs`): the column is at most 760 px (`MAX_COLUMN`) and centred, side room `clamp(6% of window width, 40, 80)`; each line is broken into balanced rows (`balanced_rows`, egui lacks `text-wrap: balance`) set once per lyrics set, column width and pixel ratio, then only placed and tinted per frame. Synced lines pad top and bottom by 38% of the inner width, plain ones 6%. Sizes are em-based (2.9 em of 14 px, line height 1.12). A line's look at level 3/2/1/0 (current, neighbours, rest) is `level_style`: scale 1/0.86/0.78/0.68, opacity 1/0.58/0.4/0.26, each eased over 0.8 s (`Tween`). *Why:* the metrics are the mock's CSS (`.ly-line`), as the file comments say.
+- Following: `State.follow` keeps the view on the active line. The view glides (0.8 s cubic) when the line changes; the page opening, new lines or a new width land on the line at once (`snap`). Scrolling by hand (wheel or drag over the page) pauses following; the sync menu's switch, `f` on this page, Escape (`State::lyrics_paused` in `pages/mod.rs`, handled in `shell.rs`) or a click on a line resumes it.
+- Backdrop (`backdrop.rs`, `Look::LYRICS`): the cover pre-blurred by `Covers::backdrop`, drawn larger than the page and drifting (periods 64 s and 96 s) under a dark scrim; a new cover fades in over the old in 2.5 s, a cover already ready when the page opens is there at once. No shader and no live blur: a frame places two textures and one gradient. `Look::GLOW` is the visualizer's variant.
+- Repainting: every frame while anything animates, else every 33 ms while playing with a synced page or a track palette.
+
+## Using it
+
+- Click a line: `Command::act(Action::SeekTo(timing::seek_target(line, offset)))` (the line's time plus offset plus 10 ms, clamped to u32) and following resumes.
+- Corner button (36 px, bottom right, `sync.rs`): a clock; a ring while paused, a dot when an offset is set. Its menu shows the state ("Synced", "Paused", "Offset +0.5 s"), the Follow switch, the timing offset with -/+ in half-second steps (`STEP_MS = 500`, kept to tenths, `nudged`) and a Reset link, sending `Command::LyricsOffset(ms)` which the window stores in settings. Plain (unsynced) lyrics show the text with the note "Plain lyrics: they are not timed" and no sync button.
+- Keys: `B` goes to Lyrics; `f` resumes following on this page (elsewhere it likes the track; see `keys.rs` entry "Lyrics: resume following").
+
+## Invariants pinned by tests
+
+- `mod.rs` `tests`: `the_lyrics_of_another_track_are_not_shown_under_the_playing_one`, `each_state_of_the_fetch_and_the_player_has_its_screen`, `scrolling_by_hand_pauses_following_and_resuming_brings_it_back_to_the_line`, `a_new_current_line_glides_the_view_and_the_opening_page_lands_on_it_at_once`, `a_click_on_a_line_seeks_to_its_time_under_the_offset_and_resumes_following`, `clicking_a_drawn_line_asks_for_the_seek_through_a_real_frame`, `the_column_leaves_the_same_room_on_the_left_as_on_the_right`.
+- `timing.rs`: active line, progress, the 8 s and 1 to 6 s sweep caps, offset effects, seek target, offset steps and text, ease curves. `layout.rs`: balanced rows, greedy row count, wide word on its own row, mock metrics, centring clamp. `stack.rs`: before the first line the stack waits with dots; long gaps show the dots; neighbours smaller and dimmer; font between 16 and 56. `backdrop.rs`: first cover at once, later covers fade in. `sync.rs`: state line wording, the plus button stays put when Reset appears.
+
+## Known limits
+
+- Only line-synced lyrics; plain text is shown unmoving.
+- Episodes have no lyrics page.
+- Offline development: `SPOTAGUI_OFFLINE_LYRICS` selects the state (`src/egui_ui/offline.rs`).
+
+## Related links
+
+- [Visualizer](visualizer.md), [Fullscreen](fullscreen.md), [Omnibox](omnibox.md)
+- [Shell features](../shell/README.md) for settings and keys; [Architecture overview](../../architecture/overview.md)

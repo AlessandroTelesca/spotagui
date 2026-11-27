@@ -1,0 +1,51 @@
+# Track table — the virtualised row table of a collection page
+
+The sticky-header table under the hero of a [collection page](collection.md): 54 px rows with a number or the playing bars, cover, title and artists, album, time and hover actions. Only rows in view are built, so a playlist of thousands scrolls like a short one. Sorting, filtering and every command a row sends are plain functions, tested without a window.
+
+## How it works
+
+- File: `src/egui_ui/pages/table.rs` (`show`, `row`, `actions`, `head_row`, `order`, `play`, `queue`, `like`, `add_to_playlist`, `remove`, `menu_of`, `Cols`, `number_width`, `row_number`, `duration_text`). The caller is `collection::show`, which passes a `Props` (view, the shown row indices, sort, liked set, playing item, library, menu key).
+- Data: the `CollectionView` of the page and `view.line(index)` (`model.rs` `Line`): title, sub (artists, or release date for an episode), album (or description for an episode), duration, cover URL (falls back to the page's), URI, id. Rows are indices into the view; `shown` is the filtered and sorted order (`order`).
+- Rows: `ROW = 54`, header `HEAD = 34` (sticky: it follows the clip top and stops at the table's end). Rows first-1..last+1 around the clip are drawn, the rest is spacers; `Out.built_to` tells the page how far it built (it drives paging).
+- Columns (`Cols::cells`): number, title (2fr), album (1.2fr), time, actions, gap 10, side padding 10. The album column exists only when the table is at least `WIDE = 640` px wide and the page is not an album or an artist (their rows share one album). For a show the album cell is the episode description and the header says "Description".
+- Number column: `number_width(rows)` is `digits * 8 + 12` with at least two digits, from the whole list's count (`max(view.total, loaded rows)`), so loading more rows never moves the column and the play triangle always fits. Digits are painted one by one in 8 px cells (`paint_number`) so the column does not shift with the font's digit widths. An album row shows its own track number when it has one (`row_number`), every other row its place in the shown order.
+- Hover slot: under the pointer the number becomes a play triangle (a pause or play glyph on the playing row); the slot is its own click target. The playing row (URI equals `Props.playing`) shows three bars in the highlight colour instead of its number; they move only while playing and repaint every 50 ms (`BARS_FRAME`).
+- Row selection: a click selects (`selected` in `collection::State`, drawn in the hover fill).
+
+## Using it
+
+| Gesture | Result |
+| --- | --- |
+| Click the number slot on another row | `Out.play = Some(at)`, same as a double click |
+| Click the number slot on the playing row | `Command::act(Action::TogglePlayback)` (not a restart) |
+| Double click a row | `Out.play`; the page then calls `table::play` |
+| Enter (no text field focused) | plays the selected row |
+| Middle click, or the queue button | `table::queue`: `Action::QueueTrack(track)` for a track, `Action::AddToQueue(uri)` for an episode |
+| Heart (own button, 28 px) | `Action::ToggleSaveTrack(uri)`; always visible when liked, fading in on hover otherwise; only Spotify tracks (`spotify:track:`) |
+| Folder button | opens the playlist picker (collection page, `Popup::Add`) -> `Action::AddTrackToPlaylist` |
+| Minus button | `Action::RemoveTrackFromPlaylist { playlist, track, position }`, only when `view.editable` and the row has a position |
+| Secondary click, Menu key, Shift+F10 | the [context menu](context-menu.md) |
+| Click a header cell | sorts by that column: a new column ascending, the same column flips direction (`Sort::clicked`); `Sort::default()` (number, ascending) is the engine's order |
+
+- `play(view, shown, at, reordered)`: an untouched playlist or album plays the track inside its context (`Action::PlayTrackInContext { context, track }`, so the rest follows, even with shuffle on); a sorted or filtered list, an artist's top tracks, Liked and a show play the shown URIs from the row (`Action::PlayUris { uris, offset }`, the offset counts only rows that have a URI). *Why:* a reordered list has no context the engine could continue in (`play` doc comment).
+- Filter: every whitespace-separated word must occur in title, artists or album, case-insensitive; it composes with sort. Title and album sort case-insensitively; time sorts by duration.
+- Rows without a URI draw the title in the faint text colour and send nothing.
+
+## Layout rules and the 360 px case
+
+- Under 640 px the album column goes and the actions shrink to the heart only (`Cols::new`: `actions = ICON`, time 48 instead of 52); queue, folder and minus buttons are then not reachable by pointer except through the context menu and middle click. Wide tables reserve four 28 px action slots (`actions = 4` in `show`, a fixed column so Time sits at the same x on every page; the comment calls it the mock's 104 px, the code's slots add up to 112).
+- At 360 px window width the table is about 320 px: every column, Time included, must end inside the row, the number column must end before the title starts, and the title must keep more than 100 px, for 9, 240 and 1000 rows alike (test below). The small layout's 360 px floor is `layout.rs` `MIN_WINDOW` (320 x 400 window).
+
+## Invariants pinned by tests (`table.rs` `tests`)
+
+`sorting_by_a_column_orders_the_rows_and_a_second_click_reverses_them`, `filtering_keeps_the_rows_holding_every_word_in_the_title_artists_or_album`, `double_clicking_a_row_of_an_untouched_playlist_plays_it_inside_its_context`, `a_sorted_or_filtered_list_plays_the_uris_in_the_order_shown_from_the_row`, `a_middle_click_or_the_queue_button_queues_the_track_and_an_episode_by_its_uri`, `the_heart_saves_the_track_and_adding_names_the_playlist_and_the_track`, `removing_sends_the_tracks_position_in_the_playlist_and_only_from_an_editable_one`, `the_album_column_goes_when_the_table_is_narrow_and_the_title_takes_its_room`, `the_number_column_is_sized_from_the_row_count_and_never_shifts_within_a_list`, `an_album_row_shows_its_track_number_and_other_rows_their_place_in_the_list`, `at_360_wide_every_column_including_time_ends_inside_the_row`, `a_click_on_the_hover_play_slot_plays_that_row_as_a_double_click_would`, `the_slot_of_the_playing_row_toggles_playback_instead_of_restarting_it`, `a_row_menu_knows_its_place_and_its_removal_position`. The pointer tests drive a headless egui context through `Rig` in the same file.
+
+## Known limits
+
+- Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in.
+- No multi-select and no drag reordering.
+
+## Related links
+
+- [Collection page](collection.md), [Context menu](context-menu.md)
+- [Architecture overview](../../architecture/overview.md) for `Command` and the snapshot views
