@@ -19,20 +19,46 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The cap Soloist is started with, in MB (`infra/soloist/process.rs`, private there).
 pub const SOLOIST_CAP_MB: u64 = 2048;
 
-/// The two cache folders, in the order the engine lays them out. `None` with no home folder.
+/// spotagui's own two disk caches (`cache/mod.rs`): where they live and the caps they were
+/// opened with, in MB. Both are least-recently-used folders with no way to clear them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Own {
+  pub covers: Option<PathBuf>,
+  pub cover_mb: u64,
+  pub pages: Option<PathBuf>,
+  pub page_mb: u64,
+}
+
+impl Own {
+  /// The folders under `<cache>/spotagui` and the caps of the loaded settings.
+  pub fn new(cache: &Path, cover_mb: u64, page_mb: u64) -> Own {
+    Own {
+      covers: Some(cache.join("covers")),
+      cover_mb,
+      pages: Some(cache.join("pages")),
+      page_mb,
+    }
+  }
+}
+
+/// The cache folders to measure. `None` with no home folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folders {
   pub librespot: Option<PathBuf>,
   pub soloist: Option<PathBuf>,
+  pub covers: Option<PathBuf>,
+  pub pages: Option<PathBuf>,
 }
 
 impl Folders {
-  /// The folders the engine of this process uses (the shared `core::paths`).
-  pub fn engine() -> Folders {
+  /// The folders the engine of this process uses (the shared `core::paths`) and our own.
+  pub fn engine(own: &Own) -> Folders {
     Folders {
       librespot: crate::core::paths::app_cache_dir()
         .map(|dir| dir.join("streaming_cache").join("audio")),
       soloist: crate::core::paths::soloist_cache_dir(),
+      covers: own.covers.clone(),
+      pages: own.pages.clone(),
     }
   }
 }
@@ -42,6 +68,8 @@ impl Folders {
 pub struct Sizes {
   pub librespot: Option<u64>,
   pub soloist: Option<u64>,
+  pub covers: Option<u64>,
+  pub pages: Option<u64>,
 }
 
 /// The sizes, measured off the window's thread each time the page opens.
@@ -74,6 +102,8 @@ impl Probe {
       let sizes = Sizes {
         librespot: folders.librespot.as_deref().map(dir_size),
         soloist: folders.soloist.as_deref().map(dir_size),
+        covers: folders.covers.as_deref().map(dir_size),
+        pages: folders.pages.as_deref().map(dir_size),
       };
       if *latest.lock().unwrap_or_else(PoisonError::into_inner) == generation {
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = sizes;
@@ -121,8 +151,8 @@ pub fn human_size(bytes: u64) -> String {
 /// The line about librespot's cache folder under the switch.
 pub fn librespot_note(size: Option<u64>) -> String {
   match size {
-    Some(bytes) => format!("Cache folder: {}. No size limit.", human_size(bytes)),
-    None => "Cache folder: measuring\u{2026}".to_owned(),
+    Some(bytes) => format!("Cache size: {}. No size limit.", human_size(bytes)),
+    None => "Cache size: measuring\u{2026}".to_owned(),
   }
 }
 
@@ -130,8 +160,26 @@ pub fn librespot_note(size: Option<u64>) -> String {
 pub fn soloist_note(size: Option<u64>) -> String {
   let cap = human_size(SOLOIST_CAP_MB << 20);
   match size {
-    Some(bytes) => format!("Cache folder: {} of at most {cap}.", human_size(bytes)),
-    None => format!("Cache folder: measuring\u{2026} (at most {cap})."),
+    Some(bytes) => format!("Cache size: {} of at most {cap}.", human_size(bytes)),
+    None => format!("Cache size: measuring\u{2026} (at most {cap})."),
+  }
+}
+
+/// A cap in MB as the line says it: `512 MB`, `2 GB`.
+pub fn cap_text(mb: u64) -> String {
+  if mb >= 1024 && mb.is_multiple_of(1024) {
+    format!("{} GB", mb / 1024)
+  } else {
+    format!("{mb} MB")
+  }
+}
+
+/// The line under one of spotagui's own caches (covers, pages), capped by its setting.
+pub fn own_note(size: Option<u64>, cap_mb: u64) -> String {
+  let cap = cap_text(cap_mb);
+  match size {
+    Some(bytes) => format!("Cache size: {} of at most {cap}.", human_size(bytes)),
+    None => format!("Cache size: measuring\u{2026} (at most {cap})."),
   }
 }
 

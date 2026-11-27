@@ -49,40 +49,46 @@ pub struct Facts<'a> {
   pub track: Option<Named<'a>>,
 }
 
-/// The line under the dropdown.
+/// The line under the dropdown, in the words of the mock's `colStatus()`.
 pub fn status_line(mode: Colouring, facts: &Facts) -> String {
-  let (app, page) = choose(
+  if mode == Colouring::Off {
+    return "Using: neutral dark".to_owned();
+  }
+  let (app, _) = choose(
     mode,
     facts.opened.is_some(),
     facts.context.is_some(),
     facts.track.is_some(),
   );
-  let named = |source: Source| match source {
+  let source = match app {
     Source::Opened => facts.opened,
     Source::Context => facts.context,
     Source::Track => facts.track,
     Source::Neutral => None,
   };
-  let line = match (app, named(app)) {
-    (Source::Neutral, _) if mode == Colouring::Off => "Off: neutral dark theme".to_owned(),
-    (Source::Neutral, _) | (_, None) => {
-      "No cover to take colours from: neutral dark theme".to_owned()
-    }
-    (Source::Opened, Some(n)) => format!("Colours from the opened {}{}", n.kind, suffix(n.name)),
-    (Source::Context, Some(n)) => format!("Colours from the playing {}{}", n.kind, suffix(n.name)),
-    (Source::Track, Some(n)) => format!("Colours from the current track{}", suffix(n.name)),
+  let Some(n) = source else {
+    return "Using: neutral dark (no cover to take colours from)".to_owned();
   };
-  match page.and_then(named) {
-    Some(n) => format!("{line}. The opened {} page keeps its own colours.", n.kind),
-    None => line,
+  match app {
+    Source::Opened => format!("Using: opened {}{}", n.kind, quoted(n.name)),
+    Source::Context => format!("Using: playing {}{}", n.kind, quoted(n.name)),
+    _ => {
+      let track = format!("Using: track{}", quoted(n.name));
+      match mode {
+        Colouring::PlaylistFirst => format!("{track} (no playlist open or playing)"),
+        Colouring::PlaylistAndTrack => format!("{track}, pages use their own playlist"),
+        _ => track,
+      }
+    }
   }
 }
 
-fn suffix(name: &str) -> String {
+/// ` \u{201c}name\u{201d}`, or nothing when the engine knows no name.
+fn quoted(name: &str) -> String {
   if name.is_empty() {
     String::new()
   } else {
-    format!(": {name}")
+    format!(" \u{201c}{name}\u{201d}")
   }
 }
 

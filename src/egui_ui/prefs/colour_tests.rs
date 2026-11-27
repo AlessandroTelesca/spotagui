@@ -35,7 +35,7 @@ fn the_status_line_names_the_source_the_theme_decides_for_every_mode_and_combina
             context: has_context.then_some(CONTEXT),
             track: has_track.then_some(TRACK),
           };
-          let (app, page) = decide(
+          let (app, _) = decide(
             mode,
             has_opened.then_some(o),
             has_context.then_some(c),
@@ -43,24 +43,19 @@ fn the_status_line_names_the_source_the_theme_decides_for_every_mode_and_combina
           );
           let line = status_line(mode, &facts);
           let expected = if mode == Colouring::Off {
-            "Off: neutral dark theme"
+            "Using: neutral dark"
           } else if app == o {
-            "Colours from the opened playlist: Road Trip"
+            "Using: opened playlist “Road Trip”"
           } else if app == c {
-            "Colours from the playing album: Blue Hour"
+            "Using: playing album “Blue Hour”"
           } else if app == t {
-            "Colours from the current track: Slow Dancing"
+            "Using: track “Slow Dancing”"
           } else {
-            "No cover to take colours from: neutral dark theme"
+            "Using: neutral dark (no cover to take colours from)"
           };
           assert!(
             line.starts_with(expected),
             "{mode:?} {facts:?}: {line} (wanted {expected})"
-          );
-          assert_eq!(
-            line.contains("keeps its own colours"),
-            page.is_some(),
-            "{mode:?} {facts:?}: {line}"
           );
         }
       }
@@ -78,19 +73,39 @@ fn playlist_first_reads_the_opened_page_then_the_playing_playlist_then_the_track
   let first = |f| status_line(Colouring::PlaylistFirst, &f);
   assert_eq!(
     first(facts(Some(OPENED), Some(CONTEXT), Some(TRACK))),
-    "Colours from the opened playlist: Road Trip"
+    "Using: opened playlist “Road Trip”"
   );
   assert_eq!(
     first(facts(None, Some(CONTEXT), Some(TRACK))),
-    "Colours from the playing album: Blue Hour"
+    "Using: playing album “Blue Hour”"
   );
   assert_eq!(
     first(facts(None, None, Some(TRACK))),
-    "Colours from the current track: Slow Dancing"
+    "Using: track “Slow Dancing” (no playlist open or playing)"
   );
   assert_eq!(
     first(Facts::default()),
-    "No cover to take colours from: neutral dark theme"
+    "Using: neutral dark (no cover to take colours from)"
+  );
+}
+
+#[test]
+fn the_track_lines_carry_the_mocks_suffix_for_their_mode() {
+  let facts = Facts {
+    track: Some(TRACK),
+    ..Facts::default()
+  };
+  assert_eq!(
+    status_line(Colouring::PlaylistFirst, &facts),
+    "Using: track “Slow Dancing” (no playlist open or playing)"
+  );
+  assert_eq!(
+    status_line(Colouring::PlaylistAndTrack, &facts),
+    "Using: track “Slow Dancing”, pages use their own playlist"
+  );
+  assert_eq!(
+    status_line(Colouring::Track, &facts),
+    "Using: track “Slow Dancing”"
   );
 }
 
@@ -105,7 +120,7 @@ fn a_source_without_a_known_name_is_described_without_one() {
   };
   assert_eq!(
     status_line(Colouring::PlaylistFirst, &facts),
-    "Colours from the playing playlist"
+    "Using: playing playlist"
   );
 }
 

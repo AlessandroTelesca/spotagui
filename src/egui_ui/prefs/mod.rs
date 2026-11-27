@@ -24,8 +24,8 @@ use super::widgets::{Icon, IconButton, Tone as ButtonTone};
 use crate::core::action::{Action, SettingInput};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, pos2, vec2, Align, Area, Color32, Context, Frame, Id, Layout, Margin, Order, RichText,
-  ScrollArea, Sense, Stroke, Ui,
+  self, pos2, vec2, Area, Color32, Context, Frame, Id, Margin, Order, Rect, RichText, ScrollArea,
+  Sense, Stroke, Ui,
 };
 
 /// `.sheet`: `width:min(440px,100%)`, padding 20 24 28, sliding in over 0.28 s.
@@ -43,7 +43,11 @@ pub struct State {
   pub soloist: soloist::State,
   /// No engine: the cache sizes are made up instead of measured.
   pub demo: bool,
+  /// spotagui's own caches: where they are and their caps. Set once at start.
+  pub own: audio::Own,
   probe: audio::Probe,
+  /// The sheet's scroll goes back to the top on the next frame (it was just opened).
+  to_top: bool,
 }
 
 impl State {
@@ -53,13 +57,16 @@ impl State {
       return;
     }
     self.open = true;
+    self.to_top = true;
     if self.demo {
       self.probe.set(audio::Sizes {
         librespot: Some(1_288_490_189),
         soloist: Some(1_610_612_736),
+        covers: Some(190_840_832),
+        pages: Some(14_680_064),
       });
     } else {
-      self.probe.start(ctx, audio::Folders::engine());
+      self.probe.start(ctx, audio::Folders::engine(&self.own));
     }
     ctx.request_repaint();
   }
@@ -217,22 +224,25 @@ pub fn show(
         ui.set_width(width);
         ui.set_min_height(height);
         // The padding is inside the scrolling part, so the scroll bar sits at the sheet's edge.
-        ScrollArea::vertical()
+        let mut scroll = ScrollArea::vertical()
           .id_salt("prefs-scroll")
           .max_height(height)
-          .auto_shrink([false, false])
-          .show(ui, |ui| {
-            let padding = Margin {
-              left: PAD_X as i8,
-              right: PAD_X as i8,
-              top: PAD_TOP as i8,
-              bottom: PAD_BOTTOM as i8,
-            };
-            Frame::new().inner_margin(padding).show(ui, |ui| {
-              ui.set_width(width - 2.0 * PAD_X);
-              content(ui, view, state, palette, env, &mut out);
-            });
+          .auto_shrink([false, false]);
+        if std::mem::take(&mut state.to_top) {
+          scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show(ui, |ui| {
+          let padding = Margin {
+            left: PAD_X as i8,
+            right: PAD_X as i8,
+            top: PAD_TOP as i8,
+            bottom: PAD_BOTTOM as i8,
+          };
+          Frame::new().inner_margin(padding).show(ui, |ui| {
+            ui.set_width(width - 2.0 * PAD_X);
+            content(ui, view, state, palette, env, &mut out);
           });
+        });
       });
       let rect = shown.response.rect;
       ui.painter().vline(
@@ -252,20 +262,27 @@ fn content(
   env: &Env,
   out: &mut Out,
 ) {
-  // `h2` and the X at its right.
-  ui.horizontal(|ui| {
-    ui.label(
-      RichText::new("Preferences")
-        .font(style::serif(30.8))
-        .color(palette.text),
-    );
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-      let close = IconButton::new(Icon::Close, 34.0, 20.0, ButtonTone::Plain)
-        .show(ui, palette, Id::unique("prefs-close"))
-        .on_hover_text("Close preferences (Esc)");
-      out.close |= close.clicked();
-    });
-  });
+  // `h2`, and the X at the sheet's corner (`.closex`: right 14, top 14, 34 square).
+  let sheet = ui.max_rect();
+  let corner = Rect::from_min_size(
+    pos2(
+      sheet.right() + PAD_X - 14.0 - 34.0,
+      sheet.top() - PAD_TOP + 14.0,
+    ),
+    vec2(34.0, 34.0),
+  );
+  ui.label(
+    RichText::new("Preferences")
+      .font(style::serif(30.8))
+      .color(palette.text),
+  );
+  // A child of its own: it must not widen the column it hangs over.
+  let mut corner_ui = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+  let close = IconButton::new(Icon::Close, 34.0, 20.0, ButtonTone::Plain)
+    .show(&mut corner_ui, palette, Id::unique("prefs-close"))
+    .on_hover_text("Close preferences (Esc)");
+  out.close |= close.clicked();
+  ui.add_space(6.0);
   prefs::heading(ui, palette, "Playback");
   out
     .commands
@@ -354,6 +371,24 @@ fn cache_rows(
   commands: &mut Vec<Command>,
 ) {
   let sizes = state.probe.sizes();
+  // The mock's two rows for spotagui's own folders; both are read-only (a LRU with a cap).
+  for (name, detail, size, cap) in [
+    (
+      "Covers",
+      "Album art, kept on disk",
+      sizes.covers,
+      state.own.cover_mb,
+    ),
+    (
+      "Library data",
+      "Playlists and tracks, refreshed in the background",
+      sizes.pages,
+      state.own.page_mb,
+    ),
+  ] {
+    let note = Note::new(audio::own_note(size, cap), Tone::Quiet);
+    prefs::row(ui, palette, name, detail, &[note], 0.0, |_| {});
+  }
   if soloist::engine_is_soloist(&view.settings) {
     let note = Note::new(audio::soloist_note(sizes.soloist), Tone::Quiet);
     prefs::row(

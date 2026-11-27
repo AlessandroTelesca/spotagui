@@ -107,6 +107,9 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
           Duration::from_secs(1),
         ));
       }
+      let own_caches = dirs.as_ref().map(|dirs| {
+        prefs::audio::Own::new(&dirs.cache, loaded.cover_cache_mb, loaded.page_cache_mb)
+      });
       let settings =
         settings::SettingsHandle::new(dirs.map(|dirs| dirs.config).unwrap_or_default(), loaded);
       let (ui_link, engine_link) = pair(
@@ -136,6 +139,7 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
       );
       window.offline = offline;
       window.shell.prefs.demo = offline;
+      window.shell.prefs.own = own_caches.unwrap_or_default();
       if offline && (offline::wants_panel() || offline::prefs_open()) {
         window.shell.prefs.open(&cc.egui_ctx);
       }

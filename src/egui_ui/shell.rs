@@ -138,7 +138,11 @@ impl State {
         go(self, Page::Party, out);
         self.content.pages.focus_party_code();
       }
-      Cmd::Fullscreen if pages => self.fullscreen.enter(ctx),
+      Cmd::Fullscreen if pages => {
+        // The mock's route change: the sheet does not wait behind the view.
+        self.prefs.close(ctx);
+        self.fullscreen.enter(ctx);
+      }
       // The mock: on the lyrics page `f` resumes following, anywhere else it likes the track.
       Cmd::LikeOrFollow => {
         if pages && *self.content.pages.nav.current() == Page::Lyrics {
@@ -477,6 +481,11 @@ mod tests {
     run(&mut state, &view, Cmd::Lyrics);
     assert!(!state.prefs.open);
     assert_eq!(*state.content.pages.nav.current(), Page::Lyrics);
+    // The fullscreen view closes it too.
+    run(&mut state, &view, Cmd::Preferences);
+    run(&mut state, &view, Cmd::Fullscreen);
+    assert!(!state.prefs.open);
+    assert!(state.fullscreen.is_on());
   }
 
   #[test]

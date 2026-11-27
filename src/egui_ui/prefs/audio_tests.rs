@@ -35,12 +35,12 @@ fn sizes_read_in_bytes_kilobytes_megabytes_and_gigabytes() {
 fn the_notes_say_what_the_engine_really_does_with_its_cache() {
   assert_eq!(
     librespot_note(Some(1_288_490_189)),
-    "Cache folder: 1.2 GB. No size limit."
+    "Cache size: 1.2 GB. No size limit."
   );
-  assert_eq!(librespot_note(None), "Cache folder: measuring\u{2026}");
+  assert_eq!(librespot_note(None), "Cache size: measuring\u{2026}");
   assert_eq!(
     soloist_note(Some(3_565_158)),
-    "Cache folder: 3.4 MB of at most 2.0 GB."
+    "Cache size: 3.4 MB of at most 2.0 GB."
   );
 }
 
@@ -54,7 +54,8 @@ fn the_probe_measures_off_the_calling_thread_and_hands_the_sizes_over() {
     &eframe::egui::Context::default(),
     Folders {
       librespot: Some(dir.path().to_path_buf()),
-      soloist: None,
+      pages: Some(dir.path().to_path_buf()),
+      ..Folders::default()
     },
   );
   let began = Instant::now();
@@ -63,12 +64,32 @@ fn the_probe_measures_off_the_calling_thread_and_hands_the_sizes_over() {
   }
   assert_eq!(probe.sizes().librespot, Some(42));
   assert_eq!(probe.sizes().soloist, None);
+  assert_eq!(probe.sizes().pages, Some(42));
+  assert_eq!(probe.sizes().covers, None);
 }
 
 #[test]
 fn the_engine_folders_sit_under_the_engines_cache_dir() {
-  let folders = Folders::engine();
+  let folders = Folders::engine(&Own::default());
   let librespot = folders.librespot.unwrap();
   assert!(librespot.ends_with("streaming_cache/audio"));
   assert!(folders.soloist.unwrap().ends_with("soloist"));
+}
+
+#[test]
+fn an_own_cache_line_names_its_size_and_the_cap_from_the_setting() {
+  assert_eq!(cap_text(512), "512 MB");
+  assert_eq!(cap_text(64), "64 MB");
+  assert_eq!(cap_text(2048), "2 GB");
+  assert_eq!(
+    own_note(Some(190_840_832), 512),
+    "Cache size: 182.0 MB of at most 512 MB."
+  );
+  assert_eq!(
+    own_note(None, 64),
+    "Cache size: measuring\u{2026} (at most 64 MB)."
+  );
+  let own = Own::new(Path::new("/c/spotagui"), 1, 2);
+  assert_eq!(own.covers.as_deref(), Some(Path::new("/c/spotagui/covers")));
+  assert_eq!(own.pages.as_deref(), Some(Path::new("/c/spotagui/pages")));
 }

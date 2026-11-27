@@ -126,13 +126,22 @@ pub fn clear_key() -> Command {
   choose(KEY, "")
 }
 
+/// The mock's top bitrate segment reads `320 kbps`; the others stay bare numbers.
+fn quality_label(row_id: &str, option: &crate::egui_ui::model::ChoiceOption) -> String {
+  if row_id == BITRATE && option.value == "320" {
+    format!("{} kbps", option.label)
+  } else {
+    option.label.clone()
+  }
+}
+
 fn options_of(row: &SettingRow) -> (String, Vec<(String, String)>) {
   match &row.value {
     RowValue::Choice { value, options } => (
       value.clone(),
       options
         .iter()
-        .map(|option| (option.value.clone(), option.label.clone()))
+        .map(|option| (option.value.clone(), quality_label(&row.id, option)))
         .collect(),
     ),
     _ => (String::new(), Vec::new()),

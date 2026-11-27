@@ -212,7 +212,7 @@ fn the_quality_and_cache_rows_follow_the_active_engine() {
   assert!(h
     .texts
     .iter()
-    .any(|(text, _)| text.starts_with("Cache folder: 1.2 GB. No size limit.")));
+    .any(|(text, _)| text.starts_with("Cache size: 1.2 GB. No size limit.")));
   // Soloist: its quality, the read-only line, no switch.
   let mut h = Harness::new(snapshot(&["soloist", "installed", "key", "paired"]));
   h.settle();
@@ -224,7 +224,7 @@ fn the_quality_and_cache_rows_follow_the_active_engine() {
   assert!(h
     .texts
     .iter()
-    .any(|(text, _)| text == "Cache folder: 1.5 GB of at most 2.0 GB."));
+    .any(|(text, _)| text == "Cache size: 1.5 GB of at most 2.0 GB."));
 }
 
 #[test]
@@ -264,19 +264,19 @@ fn the_colouring_status_line_is_live_and_follows_the_mode_and_the_playing_cover(
     track: true,
   };
   h.settle();
-  assert!(h.has("Colours from the playing playlist: Road Trip"));
+  assert!(h.has("Using: playing playlist “Road Trip”"));
   // A cover that gave no palette is not a source: the line says what the theme really used.
   h.resolved.context = false;
   h.settle();
-  assert!(h.has("Colours from the current track: Slow Dancing"));
+  assert!(h.has("Using: track “Slow Dancing” (no playlist open or playing)"));
   h.resolved.context = true;
   h.colouring = Colouring::Off;
   h.settle();
-  assert!(h.has("Off: neutral dark theme"));
+  assert!(h.has("Using: neutral dark"));
   assert!(h.has("Off"));
   h.colouring = Colouring::Track;
   h.settle();
-  assert!(h.has("Colours from the current track: Slow Dancing"));
+  assert!(h.has("Using: track “Slow Dancing”"));
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn the_opened_page_is_the_first_source_of_the_status_line() {
     image_url: Some("https://img/opened".into()),
   });
   h.settle();
-  assert!(h.has("Colours from the opened playlist: Opened One"));
+  assert!(h.has("Using: opened playlist “Opened One”"));
 }
 
 #[test]
@@ -538,4 +538,150 @@ fn opening_measures_the_folders_again_and_closing_drops_a_typed_key() {
   assert!(!state.open);
   state.open(&ctx);
   assert_eq!(state.probe.sizes().librespot, Some(1_288_490_189));
+}
+
+fn key(key: eframe::egui::Key) -> Event {
+  Event::Key {
+    key,
+    physical_key: Some(key),
+    pressed: true,
+    repeat: false,
+    modifiers: Modifiers::NONE,
+  }
+}
+
+fn colour_commands(commands: &[Command]) -> Vec<Colouring> {
+  commands
+    .iter()
+    .filter_map(|command| match command {
+      Command::Colour(mode) => Some(*mode),
+      _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn the_dropdown_opens_on_arrow_down_moves_with_the_arrows_and_picks_with_enter() {
+  use eframe::egui::Key;
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  // Focus the button with a click, then close the list that click opened.
+  let at = h.text("Playlist first").unwrap().center();
+  h.click(at);
+  assert!(h.has("Neutral dark, no cover colours."), "click opens");
+  h.frame(vec![key(Key::Escape)]);
+  h.frame(vec![]);
+  assert!(!h.has("Neutral dark, no cover colours."), "escape closes");
+  // ArrowDown on the focused button opens the list.
+  h.frame(vec![key(Key::ArrowDown)]);
+  h.frame(vec![]);
+  assert!(h.has("Neutral dark, no cover colours."), "arrow down opens");
+  // The chosen entry (Playlist first) is highlighted; one more step lands on Track.
+  h.frame(vec![key(Key::ArrowDown)]);
+  let out = h.frame(vec![key(Key::Enter)]);
+  assert_eq!(colour_commands(&out.commands), [Colouring::Track]);
+  h.frame(vec![]);
+  assert!(!h.has("Neutral dark, no cover colours."), "enter closes");
+}
+
+#[test]
+fn the_dropdown_wraps_jumps_and_closes_on_escape_without_picking() {
+  use eframe::egui::Key;
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let at = h.text("Playlist first").unwrap().center();
+  h.click(at);
+  h.frame(vec![key(Key::End)]);
+  let out = h.frame(vec![key(Key::Enter)]);
+  assert_eq!(colour_commands(&out.commands), [Colouring::Off]);
+  h.click(at);
+  h.frame(vec![key(Key::Home)]);
+  h.frame(vec![key(Key::ArrowUp)]);
+  let out = h.frame(vec![key(Key::Enter)]);
+  assert_eq!(colour_commands(&out.commands), [Colouring::Off], "up wraps");
+  h.click(at);
+  let out = h.frame(vec![key(Key::Escape)]);
+  assert!(colour_commands(&out.commands).is_empty());
+  h.frame(vec![]);
+  assert!(!h.has("Neutral dark, no cover colours."));
+}
+
+#[test]
+fn the_cache_section_has_the_mocks_covers_and_library_rows_with_their_caps() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.state.own = audio::Own {
+    covers: None,
+    cover_mb: 512,
+    pages: None,
+    page_mb: 64,
+  };
+  h.settle();
+  assert!(h.has("Covers") && h.has("Album art, kept on disk"));
+  assert!(h.has("Library data"));
+  assert!(h.has("Cache size: 182.0 MB of at most 512 MB."));
+  assert!(h.has("Cache size: 14.0 MB of at most 64 MB."));
+  let y = |text: &str| h.text(text).unwrap().top();
+  assert!(y("Covers") < y("Library data"));
+  assert!(y("Library data") < y("Streaming Audio Cache"));
+}
+
+#[test]
+fn the_close_button_sits_in_the_sheets_top_right_corner() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  // `.closex`: right 14, top 14, 34 square, so its centre is 31 from the top and the right.
+  let corner = Pos2::new(SCREEN.x - 31.0, 31.0);
+  let mut closed = false;
+  for events in [
+    vec![Event::PointerMoved(corner)],
+    vec![Event::PointerButton {
+      pos: corner,
+      button: PointerButton::Primary,
+      pressed: true,
+      modifiers: Modifiers::NONE,
+    }],
+    vec![Event::PointerButton {
+      pos: corner,
+      button: PointerButton::Primary,
+      pressed: false,
+      modifiers: Modifiers::NONE,
+    }],
+  ] {
+    closed |= h.frame(events).close;
+  }
+  assert!(closed);
+}
+
+#[test]
+fn opening_again_scrolls_the_sheet_back_to_the_top() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let before = h.text("Preferences").unwrap().top();
+  h.frame(vec![Event::PointerMoved(Pos2::new(
+    SCREEN.x - 100.0,
+    300.0,
+  ))]);
+  h.frame(vec![Event::MouseWheel {
+    source: eframe::egui::MouseWheelSource::Wheel,
+    unit: eframe::egui::MouseWheelUnit::Point,
+    delta: eframe::egui::vec2(0.0, -400.0),
+    modifiers: Modifiers::NONE,
+    phase: eframe::egui::TouchPhase::Move,
+  }]);
+  h.settle();
+  h.state.close(&h.ctx);
+  for _ in 0..5 {
+    h.frame(vec![]);
+  }
+  h.state.open(&h.ctx);
+  h.settle();
+  assert_eq!(h.text("Preferences").unwrap().top(), before);
+}
+
+#[test]
+fn the_top_bitrate_segment_reads_kbps_like_the_mock() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  assert!(h.has("320 kbps"), "{:?}", h.texts);
+  assert!(h.has("96") && h.has("160"));
 }
