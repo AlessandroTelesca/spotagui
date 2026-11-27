@@ -24,6 +24,7 @@ use eframe::egui::{
   self, pos2, vec2, Align, Area, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin,
   Modifiers, Order, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder,
 };
+use std::sync::Arc;
 
 const HEIGHT: f32 = 40.0;
 /// The mock's `.omni input` pause before Spotify is asked (`q0`, 320 ms).
@@ -38,7 +39,11 @@ const FOOTER: f32 = 34.0;
 const FADE: f32 = 0.12;
 /// How many hits of each group the dropdown lists.
 const TRACKS: usize = 4;
-const OTHERS: usize = 3;
+const OTHERS: usize = 2;
+/// Spotify's answer lists fewer tracks than the library does (the mock's `slice(0,remote?3:4)`).
+const REMOTE_TRACKS: usize = 3;
+/// How long Spotify has to answer before the dropdown says there is nothing more.
+pub const ANSWER_WAIT: f64 = 8.0;
 
 /// What the box remembers between frames.
 #[derive(Default)]
@@ -56,6 +61,11 @@ pub struct State {
   panel: Option<Rect>,
   /// The arrow keys moved the selection: bring it into view once.
   scroll: bool,
+  /// When the query last sent went out (egui's clock): an answer that has not come after
+  /// [`ANSWER_WAIT`] is taken for none.
+  sent_at: f64,
+  /// The dropdown's lines, held while neither the text nor the data they come from changes.
+  built: Option<(BuiltKey, Arc<Built>)>,
   /// The field had the focus when the last frame ended (egui drops it at the start of a frame
   /// that brings an Escape, before this code reads it).
   focused: bool,
@@ -82,11 +92,11 @@ impl State {
 /// How an item is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
-  /// Enter or a click: a track plays, anything else opens.
+  /// Enter or a click: a track, album, playlist, artist or show plays.
   Enter,
   /// Shift+Enter, Shift+click or a middle click: a track joins the queue.
   Queue,
-  /// Tab: the page of a track's album.
+  /// Tab: the page of a track's album, or of the collection itself.
   Open,
 }
 
@@ -177,7 +187,7 @@ impl Item {
   fn hint(&self) -> &'static str {
     match self.what {
       What::Track(_) => "Enter play",
-      What::Page(_) => "Enter open",
+      What::Page(_) => "Enter play · Tab open",
       What::Cmd(_) => "Enter run",
     }
   }
@@ -281,7 +291,7 @@ pub fn remote(search: &SearchView, query: &str) -> Option<Vec<Item>> {
     .tracks
     .iter()
     .filter_map(Item::track)
-    .take(TRACKS)
+    .take(REMOTE_TRACKS)
     .collect();
   for album in search.albums.iter().take(OTHERS) {
     let Some(id) = ids(&album.id, &album.uri) else {
@@ -494,6 +504,8 @@ pub enum Remote {
   Nothing,
   /// The answer to this query has not come.
   Waiting,
+  /// Asked, and nothing came back in time.
+  Silent,
   Done,
 }
 
@@ -512,7 +524,51 @@ pub struct Built {
   pub mode: Mode,
 }
 
+/// What a built dropdown depends on: the text, whether the answer is overdue, and which data the
+/// lines were taken from (the snapshot's `Arc`s, by address: a new publish is a new address).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltKey {
+  text: String,
+  silent: bool,
+  data: [usize; 5],
+}
+
+impl BuiltKey {
+  fn of(view: &Snapshot, text: &str, silent: bool) -> BuiltKey {
+    BuiltKey {
+      text: text.to_owned(),
+      silent,
+      data: [
+        Arc::as_ptr(&view.library) as usize,
+        Arc::as_ptr(&view.history) as usize,
+        Arc::as_ptr(&view.collections) as usize,
+        Arc::as_ptr(&view.cached) as usize,
+        Arc::as_ptr(&view.search) as usize,
+      ],
+    }
+  }
+}
+
+/// The lines for `text`, from the last frame when nothing they depend on has changed.
+fn built_for(state: &mut State, view: &Snapshot, silent: bool) -> Arc<Built> {
+  let key = BuiltKey::of(view, &state.text, silent);
+  if let Some((held, built)) = &state.built {
+    if *held == key {
+      return Arc::clone(built);
+    }
+  }
+  let built = Arc::new(build_with(view, &state.text, silent));
+  state.built = Some((key, Arc::clone(&built)));
+  built
+}
+
+#[cfg(test)]
 pub fn build(view: &Snapshot, text: &str) -> Built {
+  build_with(view, text, false)
+}
+
+/// `silent`: the query was sent long ago and no answer has come.
+pub fn build_with(view: &Snapshot, text: &str, silent: bool) -> Built {
   if let Some(filter) = text.trim_start().strip_prefix('>') {
     return Built {
       items: commands(filter),
@@ -527,6 +583,7 @@ pub fn build(view: &Snapshot, text: &str) -> Built {
     None => (None, Remote::Nothing),
     Some(query) => match remote(&view.search, query) {
       Some(found) => (Some(found), Remote::Done),
+      None if silent => (None, Remote::Silent),
       None => (None, Remote::Waiting),
     },
   };
@@ -546,8 +603,17 @@ pub fn build(view: &Snapshot, text: &str) -> Built {
 pub fn activate(item: &Item, how: How) -> Vec<Go> {
   match (&item.what, how) {
     (What::Cmd(cmd), _) => vec![Go::Run(*cmd)],
+    // The mock queues a collection's first three tracks; the list is not at hand here, so
+    // Shift+Enter on a collection does nothing.
     (What::Page(_), How::Queue) => Vec::new(),
-    (What::Page(page), _) => vec![Go::Open(page.clone())],
+    (What::Page(page), How::Open) => vec![Go::Open(page.clone())],
+    (What::Page(page), How::Enter) => match context_uri(page) {
+      Some(uri) => vec![Go::Command(Command::act(Action::PlayContext {
+        uri,
+        offset: None,
+      }))],
+      None => vec![Go::Open(page.clone())],
+    },
     (What::Track(track), How::Queue) => {
       vec![Go::Command(Command::act(Action::QueueTrack(track.clone())))]
     }
@@ -556,6 +622,17 @@ pub fn activate(item: &Item, how: How) -> Vec<Go> {
       None => play(track).into_iter().collect(),
     },
     (What::Track(track), How::Enter) => play(track).into_iter().collect(),
+  }
+}
+
+/// The Spotify URI a collection plays from. Playlist pages carry the URI, the others the id.
+fn context_uri(page: &Page) -> Option<String> {
+  match page {
+    Page::Playlist(target) => Some(target.id.clone()),
+    Page::Album(target) => Some(format!("spotify:album:{}", target.id)),
+    Page::Artist(target) => Some(format!("spotify:artist:{}", target.id)),
+    Page::Podcast(target) => Some(format!("spotify:show:{}", target.id)),
+    Page::Home | Page::Library | Page::LikedSongs => None,
   }
 }
 
@@ -698,8 +775,9 @@ pub fn show(
   if holding && state.open {
     edit.request_focus();
   }
-  // The memory is asked, not `edit.has_focus()`: the response says no in frames after the first
-  // while the memory still holds the box (and the dropdown went away with it).
+  // The memory is asked, not `edit.has_focus()`: in egui 0.37 that is `input.focused &&
+  // memory.has_focus(id)`, false whenever the window has no OS keyboard focus (the normal state
+  // in a headless compositor), while the memory still holds the box.
   let has_focus = ctx.memory(|memory| memory.has_focus(id)) || edit.gained_focus();
   state.open = !intent.escape && (has_focus || holding);
   state.focused = has_focus || holding;
@@ -707,7 +785,12 @@ pub fn show(
     state.panel = None;
     return;
   }
-  let built = build(view, &state.text);
+  let silent = query_of(&state.text).is_some_and(|query| {
+    state.sent.as_deref() == Some(query)
+      && view.search.query.as_deref() != Some(query)
+      && now - state.sent_at >= ANSWER_WAIT
+  });
+  let built = built_for(state, view, silent);
   state.selected = moved(state.selected, intent.delta, built.items.len());
   state.scroll |= intent.delta != 0;
   let mut chosen = intent.choose.map(|how| (state.selected, how));
@@ -740,6 +823,8 @@ pub fn show(
     ) {
       Debounce::Send => {
         state.sent = query.clone();
+        state.sent_at = now;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(ANSWER_WAIT + 0.05));
         out.extend(query.map(|query| Go::Command(Command::act(Action::Search(query)))));
       }
       Debounce::Wait(seconds) => {
@@ -867,6 +952,14 @@ fn dropdown(
       frame.show(ui, |ui| {
         ui.set_width(width - 2.0);
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        // The handle floats inside the rounded corner, in a quiet white.
+        let scroll = &mut ui.spacing_mut().scroll;
+        scroll.bar_outer_margin = 3.0;
+        scroll.foreground_color = false;
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_fill = Color32::from_white_alpha(34);
+        widgets.hovered.bg_fill = Color32::from_white_alpha(70);
+        widgets.active.bg_fill = Color32::from_white_alpha(90);
         ScrollArea::vertical()
           .max_height(max_height - FOOTER - 2.0)
           .auto_shrink([false, true])
@@ -1023,6 +1116,7 @@ fn rows(
             shimmer(ui, palette, 1.0);
             shimmer(ui, palette, 0.7);
           }
+          Remote::Silent => message(ui, palette, "No more results on Spotify.", 10.0),
           Remote::Done if built.items.len() == built.local => {
             message(ui, palette, "No more results on Spotify.", 10.0)
           }
@@ -1126,7 +1220,7 @@ fn footer(ui: &mut Ui, palette: &Palette, mode: &Mode) {
   let hints: &[(&str, &str)] = match mode {
     Mode::Commands => &[("Enter", "run"), ("Esc", "close")],
     Mode::Search(_) => &[
-      ("Enter", "play or open"),
+      ("Enter", "play"),
       ("Shift+Enter", "add to queue"),
       ("Tab", "open"),
       ("Esc", "close"),
@@ -1239,7 +1333,7 @@ mod tests {
   fn local_matches_open_the_page_their_card_does() {
     let view = library_view();
     let items = local(&view, "night");
-    let go = activate(&items[0], How::Enter);
+    let go = activate(&items[0], How::Open);
     let [Go::Open(Page::Album(target))] = go.as_slice() else {
       panic!("{go:?}");
     };
@@ -1401,12 +1495,26 @@ mod tests {
   }
 
   #[test]
-  fn enter_on_a_spotify_playlist_album_artist_or_show_opens_its_page() {
+  fn enter_plays_a_spotify_playlist_album_artist_or_show_and_tab_opens_its_page() {
     let search = search_for("found");
     let found = remote(&search, "found").unwrap();
+    let item = |title: &str| found.iter().find(|item| item.title == title).unwrap();
+    let played = |title: &str| {
+      let Some(Go::Command(Command::Act(action))) = activate(item(title), How::Enter).pop() else {
+        panic!("{title} did not play")
+      };
+      let Action::PlayContext { uri, offset } = *action else {
+        panic!("{title}: not a context")
+      };
+      assert_eq!(offset, None);
+      uri
+    };
+    assert_eq!(played("Found Playlist"), "spotify:playlist:pl9");
+    assert_eq!(played("Found Album"), "spotify:album:al9");
+    assert_eq!(played("Found Artist"), "spotify:artist:ar9");
+    assert_eq!(played("Found Show"), "spotify:show:sh9");
     let page_of = |title: &str| {
-      let item = found.iter().find(|item| item.title == title).unwrap();
-      let Some(Go::Open(page)) = activate(item, How::Enter).pop() else {
+      let Some(Go::Open(page)) = activate(item(title), How::Open).pop() else {
         panic!()
       };
       page
@@ -1431,9 +1539,9 @@ mod tests {
       panic!()
     };
     assert_eq!(show.id, "sh9");
-    // A page cannot be queued.
-    let album = found.iter().find(|i| i.title == "Found Album").unwrap();
-    assert!(activate(album, How::Queue).is_empty());
+    // Shift+Enter on a collection does nothing: its tracks are not at hand.
+    assert!(activate(item("Found Album"), How::Queue).is_empty());
+    assert_eq!(item("Found Album").hint(), "Enter play · Tab open");
   }
 
   #[test]
@@ -1591,6 +1699,66 @@ mod tests {
   }
 
   #[test]
+  fn a_query_nobody_answers_ends_in_the_empty_line_and_is_not_sent_again() {
+    let mut rig = Rig::new(library_view());
+    rig.focus();
+    rig.type_text("zzz");
+    rig.time += DELAY + 0.1;
+    let sent = rig.frame(vec![]);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    // Not yet: the shimmer stays up for the wait.
+    rig.time += ANSWER_WAIT - 1.0;
+    assert!(rig.frame(vec![]).is_empty());
+    assert_eq!(
+      rig.state.built.as_ref().unwrap().1.mode,
+      Mode::Search(Remote::Waiting)
+    );
+    rig.time += 2.0;
+    assert!(
+      rig.frame(vec![]).is_empty(),
+      "nothing is sent a second time"
+    );
+    assert_eq!(
+      rig.state.built.as_ref().unwrap().1.mode,
+      Mode::Search(Remote::Silent)
+    );
+    // An answer that arrives late still shows.
+    let mut late = search_for("zzz");
+    late.query = Some("zzz".into());
+    let data = &mut rig.view;
+    data.search = Arc::new(late);
+    rig.frame(vec![]);
+    assert_eq!(
+      rig.state.built.as_ref().unwrap().1.mode,
+      Mode::Search(Remote::Done)
+    );
+  }
+
+  #[test]
+  fn the_lines_are_built_again_only_when_the_text_or_the_data_changes() {
+    let mut state = State::default();
+    let view = library_view();
+    state.text = "road".into();
+    let first = built_for(&mut state, &view, false);
+    assert!(Arc::ptr_eq(&first, &built_for(&mut state, &view, false)));
+    // The same snapshot cloned shares its data: still the held lines.
+    let same = view.clone();
+    assert!(Arc::ptr_eq(&first, &built_for(&mut state, &same, false)));
+    state.text = "roads".into();
+    let second = built_for(&mut state, &view, false);
+    assert!(!Arc::ptr_eq(&first, &second));
+    let mut changed = view.clone();
+    changed.search = Arc::new(search_for("roads"));
+    assert!(!Arc::ptr_eq(
+      &second,
+      &built_for(&mut state, &changed, false)
+    ));
+    // An overdue answer changes the lines too.
+    let held = built_for(&mut state, &changed, false);
+    assert!(!Arc::ptr_eq(&held, &built_for(&mut state, &changed, true)));
+  }
+
+  #[test]
   fn the_arrow_keys_move_the_selection_and_enter_chooses_it_and_clears_the_box() {
     let mut rig = Rig::new(library_view());
     rig.focus();
@@ -1603,10 +1771,13 @@ mod tests {
     rig.frame(vec![press(Key::ArrowUp, Modifiers::NONE)]);
     assert_eq!(rig.state.selected, 0);
     let out = rig.frame(vec![press(Key::Enter, Modifiers::NONE)]);
-    let [Go::Open(Page::Playlist(target))] = out.as_slice() else {
+    let [Go::Command(Command::Act(action))] = out.as_slice() else {
       panic!("{out:?}");
     };
-    assert_eq!(target.id, "spotify:playlist:p1");
+    assert!(
+      matches!(&**action, Action::PlayContext { uri, .. } if uri == "spotify:playlist:p1"),
+      "{action:?}"
+    );
     assert!(rig.state.text.is_empty());
     assert!(!rig.state.is_open());
   }

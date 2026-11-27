@@ -74,14 +74,40 @@ pub struct Bind {
   pub cmd: Cmd,
   /// Fires while a text field has the keyboard too.
   pub anywhere: bool,
+  /// Shift must not be held (egui matches a key with an extra Shift otherwise): `n` is not `N`.
+  pub no_shift: bool,
 }
 
+/// A key that fires with or without Shift (`?`, `+`, Space, Escape).
 const fn bind(key: Key, cmd: Cmd) -> Bind {
   Bind {
     key,
     mods: Modifiers::NONE,
     cmd,
     anywhere: false,
+    no_shift: false,
+  }
+}
+
+/// A lower-case key: Shift makes it another key (`N` is not `n`).
+const fn plain(key: Key, cmd: Cmd) -> Bind {
+  Bind {
+    key,
+    mods: Modifiers::NONE,
+    cmd,
+    anywhere: false,
+    no_shift: true,
+  }
+}
+
+/// A capital: the key with Shift held (`F` likes, plain `f` is the mock's lyrics key).
+const fn shifted(key: Key, cmd: Cmd) -> Bind {
+  Bind {
+    key,
+    mods: Modifiers::SHIFT,
+    cmd,
+    anywhere: false,
+    no_shift: false,
   }
 }
 
@@ -91,6 +117,7 @@ const fn ctrl(key: Key, cmd: Cmd, anywhere: bool) -> Bind {
     mods: Modifiers::COMMAND,
     cmd,
     anywhere,
+    no_shift: false,
   }
 }
 
@@ -113,12 +140,12 @@ pub const ENTRIES: &[Entry] = &[
   Entry {
     what: "Next track",
     chips: &["n"],
-    binds: &[bind(Key::N, Cmd::Next)],
+    binds: &[plain(Key::N, Cmd::Next)],
   },
   Entry {
     what: "Previous track",
     chips: &["p"],
-    binds: &[bind(Key::P, Cmd::Previous)],
+    binds: &[plain(Key::P, Cmd::Previous)],
   },
   Entry {
     what: "Volume up / down",
@@ -133,8 +160,8 @@ pub const ENTRIES: &[Entry] = &[
     what: "Seek back / forward",
     chips: &["<", ">"],
     binds: &[
-      bind(Key::Comma, Cmd::SeekBack),
-      bind(Key::Period, Cmd::SeekForward),
+      plain(Key::Comma, Cmd::SeekBack),
+      plain(Key::Period, Cmd::SeekForward),
     ],
   },
   Entry {
@@ -150,17 +177,17 @@ pub const ENTRIES: &[Entry] = &[
   Entry {
     what: "Like",
     chips: &["F"],
-    binds: &[bind(Key::F, Cmd::Like)],
+    binds: &[shifted(Key::F, Cmd::Like)],
   },
   Entry {
     what: "Show queue",
     chips: &["Q"],
-    binds: &[bind(Key::Q, Cmd::ShowQueue)],
+    binds: &[shifted(Key::Q, Cmd::ShowQueue)],
   },
   Entry {
     what: "Show history",
     chips: &["H"],
-    binds: &[bind(Key::H, Cmd::ShowHistory)],
+    binds: &[shifted(Key::H, Cmd::ShowHistory)],
   },
   Entry {
     what: "Add a track to the queue",
@@ -170,7 +197,7 @@ pub const ENTRIES: &[Entry] = &[
   Entry {
     what: "Devices",
     chips: &["d"],
-    binds: &[bind(Key::D, Cmd::Devices)],
+    binds: &[plain(Key::D, Cmd::Devices)],
   },
   Entry {
     what: "Help",
@@ -189,6 +216,10 @@ pub const ENTRIES: &[Entry] = &[
   },
 ];
 
+/// The characters that ask for a command whatever key types them: `<` and `>` are Shift+`,` and
+/// Shift+`.` on a US board and their own key on an ISO one (it arrives as `IntlBackslash`).
+const TEXT_BINDS: &[(&str, Cmd)] = &[("<", Cmd::SeekBack), (">", Cmd::SeekForward)];
+
 /// The commands whose keys went down this frame. `was_typing` says a text field had the keyboard
 /// when the last frame ended. The keys are taken out of the input, so a
 /// widget that holds the focus does not also act on them; Escape is only read, because the
@@ -206,11 +237,25 @@ pub fn poll(ctx: &Context, was_typing: bool) -> Vec<Cmd> {
       }
       let down = if bind.key == Key::Escape {
         input.key_pressed(Key::Escape)
+      } else if bind.no_shift {
+        let at = input.events.iter().position(|event| {
+          matches!(event, Event::Key { key, pressed: true, modifiers, .. }
+            if *key == bind.key && modifiers.is_none())
+        });
+        at.map(|at| input.events.remove(at)).is_some()
       } else {
         input.consume_key(bind.mods, bind.key)
       };
       if down {
         asked.push(bind.cmd);
+      }
+    }
+    if !typing {
+      for event in &input.events {
+        if let Event::Text(text) = event {
+          let found = TEXT_BINDS.iter().find(|(typed, _)| typed == text);
+          asked.extend(found.map(|(_, cmd)| *cmd));
+        }
       }
     }
     if asked.iter().any(|cmd| *cmd != Cmd::Escape) {
@@ -387,7 +432,7 @@ mod tests {
       vec![Cmd::FocusFilter]
     );
     assert_eq!(
-      frame(&ctx, vec![press(Key::F, Modifiers::NONE)], |_| {}),
+      frame(&ctx, vec![press(Key::F, Modifiers::SHIFT)], |_| {}),
       vec![Cmd::Like]
     );
     assert_eq!(
@@ -395,6 +440,58 @@ mod tests {
       vec![Cmd::FocusSearch]
     );
     assert!(frame(&ctx, vec![press(Key::N, ctrl)], |_| {}).is_empty());
+  }
+
+  #[test]
+  fn a_plain_f_does_not_like_and_the_capitals_and_lower_case_keys_stay_apart() {
+    let ctx = Context::default();
+    assert!(frame(&ctx, vec![press(Key::F, Modifiers::NONE)], |_| {}).is_empty());
+    assert!(frame(&ctx, vec![press(Key::Q, Modifiers::NONE)], |_| {}).is_empty());
+    assert!(frame(&ctx, vec![press(Key::H, Modifiers::NONE)], |_| {}).is_empty());
+    assert_eq!(
+      frame(&ctx, vec![press(Key::Q, Modifiers::SHIFT)], |_| {}),
+      vec![Cmd::ShowQueue]
+    );
+    assert_eq!(
+      frame(&ctx, vec![press(Key::N, Modifiers::NONE)], |_| {}),
+      vec![Cmd::Next]
+    );
+    assert!(frame(&ctx, vec![press(Key::N, Modifiers::SHIFT)], |_| {}).is_empty());
+    assert!(frame(&ctx, vec![press(Key::D, Modifiers::SHIFT)], |_| {}).is_empty());
+    assert!(frame(&ctx, vec![press(Key::P, Modifiers::SHIFT)], |_| {}).is_empty());
+  }
+
+  #[test]
+  fn the_seek_keys_follow_the_typed_character_on_any_layout() {
+    let ctx = Context::default();
+    // A US board: Shift+, types `<`; the key event alone must not seek a second time.
+    let us = vec![press(Key::Comma, Modifiers::SHIFT), Event::Text("<".into())];
+    assert_eq!(frame(&ctx, us, |_| {}), vec![Cmd::SeekBack]);
+    // An ISO board: the `<` key is not one egui knows, only its text arrives.
+    let iso = vec![
+      press(Key::IntlBackslash, Modifiers::NONE),
+      Event::Text(">".into()),
+    ];
+    assert_eq!(frame(&ctx, iso, |_| {}), vec![Cmd::SeekForward]);
+    // The plain `,` and `.` seek too, as in the mock.
+    assert_eq!(
+      frame(&ctx, vec![press(Key::Period, Modifiers::NONE)], |_| {}),
+      vec![Cmd::SeekForward]
+    );
+    // Typing in a field takes the characters as text.
+    let mut text = String::new();
+    let mut id = None;
+    frame(&ctx, vec![], |ui| {
+      id = Some(ui.text_edit_singleline(&mut text).id)
+    });
+    ctx.memory_mut(|memory| memory.request_focus(id.unwrap()));
+    frame(&ctx, vec![], |ui| {
+      ui.text_edit_singleline(&mut text);
+    });
+    let typed = frame(&ctx, vec![Event::Text("<".into())], |ui| {
+      ui.text_edit_singleline(&mut text);
+    });
+    assert!(typed.is_empty());
   }
 
   #[test]

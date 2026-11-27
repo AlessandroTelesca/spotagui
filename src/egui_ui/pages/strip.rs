@@ -17,6 +17,12 @@ use std::time::Duration;
 /// The search box's greatest width, and the width under which it takes a row of its own (the
 /// mock's `.small` layout puts it under the buttons).
 const OMNI_MAX: f32 = 460.0;
+/// The box keeps at least this much (the mock's `.omniwrap` shares the free space with an equal
+/// spacer, so at 1200 px it is about 320).
+const OMNI_MIN: f32 = 300.0;
+/// The `?` button's width and the gap before it.
+const HELP: f32 = 34.0;
+const GAP: f32 = 8.0;
 const NARROW: f32 = 440.0;
 const TAB_HEIGHT: f32 = 36.0;
 const TAB_PAD: f32 = 12.0;
@@ -93,7 +99,7 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
       }
       if !narrow {
         ui.add_space(12.0);
-        let width = (ui.available_width() - 160.0).clamp(160.0, OMNI_MAX);
+        let width = omni_width(ui.available_width(), right_group(ui, props));
         omni::show(
           ui,
           palette,
@@ -105,6 +111,13 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
         );
       }
       ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let help = IconButton::new(Icon::Help, HELP, 20.0, Tone::Plain)
+          .show(ui, palette, ui.scope_id().with("help"))
+          .on_hover_text("Keyboard shortcuts (?)");
+        if help.clicked() {
+          go.push(Go::Run(Cmd::Cheat));
+        }
         if props.engine_link {
           let link = ui.link(RichText::new("Playback engine…").font(style::regular(13.0)));
           if link.clicked() {
@@ -140,6 +153,27 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
     });
   });
   go
+}
+
+/// The width of what sits right of the box: the `?` button and, when there is one, the link.
+fn right_group(ui: &Ui, props: &Props) -> f32 {
+  let link = if props.engine_link {
+    let galley = ui.painter().layout_no_wrap(
+      "Playback engine…".to_owned(),
+      style::regular(13.0),
+      Color32::WHITE,
+    );
+    galley.size().x + GAP
+  } else {
+    0.0
+  };
+  HELP + link
+}
+
+/// The box and an equal spacer share what the nav buttons and the right group leave (the mock's
+/// `.omniwrap{flex:1;max-width:460px}` beside `.grow{flex:1}`).
+pub fn omni_width(available: f32, right: f32) -> f32 {
+  ((available - right - 2.0 * GAP) / 2.0).clamp(OMNI_MIN, OMNI_MAX)
 }
 
 /// One tab: a pill that lights under the pointer, the open one underlined in the highlight. A tab
@@ -256,6 +290,17 @@ pub fn sync_text(busy: bool, running: bool, connected: bool) -> &'static str {
 mod tests {
   use super::*;
   use eframe::egui;
+
+  #[test]
+  fn the_box_shares_the_free_width_with_an_equal_spacer_and_stays_between_300_and_460() {
+    // Free 800 beside the nav buttons, the link (about 120) and the help button.
+    let right = HELP + 120.0 + GAP;
+    let at_1200 = omni_width(800.0, right);
+    assert!((at_1200 - 320.0).abs() < 15.0, "{at_1200}");
+    assert_eq!(omni_width(500.0, right), OMNI_MIN);
+    assert_eq!(omni_width(2000.0, right), OMNI_MAX);
+    assert!(omni_width(1000.0, right) > omni_width(800.0, right));
+  }
 
   #[test]
   fn the_sync_words_follow_whether_the_page_is_stale_and_the_engine_can_refresh_it() {
