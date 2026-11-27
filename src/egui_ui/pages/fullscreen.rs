@@ -59,9 +59,20 @@ pub struct Fullscreen {
   started: bool,
   track: Option<String>,
   cover: CoverFade,
+  /// A test pins the wall clock here: the minute wake-up must not depend on when it runs.
+  #[cfg(test)]
+  wall: Option<NaiveDateTime>,
 }
 
 impl Fullscreen {
+  fn wall_now(&self) -> NaiveDateTime {
+    #[cfg(test)]
+    if let Some(w) = self.wall {
+      return w;
+    }
+    chrono::Local::now().naive_local()
+  }
+
   pub fn is_on(&self) -> bool {
     self.on
   }
@@ -215,9 +226,7 @@ impl Fullscreen {
       ctx.request_repaint();
     }
     // The clock changes once a minute: one wake-up, aimed at the next minute.
-    ctx.request_repaint_after(
-      until_next_minute(chrono::Local::now().naive_local()) + Duration::from_millis(50),
-    );
+    ctx.request_repaint_after(until_next_minute(self.wall_now()) + Duration::from_millis(50));
   }
 
   /// The time and the date: in the middle, or at 13% of the height when the stack takes the middle.
@@ -234,7 +243,7 @@ impl Fullscreen {
       60.0f32.min(area.width() * 0.10),
     );
     let date_size = lerp(21.0, 13.3);
-    let (time_text, date_text) = clock_text(chrono::Local::now().naive_local());
+    let (time_text, date_text) = clock_text(self.wall_now());
     let time_font = style::bold(time_size);
     let date_font = style::regular(date_size);
     // The time has `line-height: 1`: a slot exactly its size tall, the glyphs centred in it.
@@ -720,6 +729,8 @@ mod tests {
     style::install(&ctx);
     let slot = VizSlot::default();
     let mut view = Fullscreen::default();
+    // Mid-minute, so the clock's wake-up is far away whenever the test runs.
+    view.wall = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).and_then(|d| d.and_hms_opt(12, 0, 5));
     view.enter(&ctx);
     let paused = playing(false);
     // Let the controls' fade, the colours and the levels settle, and the idle wake-up pass.
