@@ -55,6 +55,14 @@ const ARTISTS: [&str; 8] = [
 ];
 
 /// A track with invented text, the demo cover on every third one.
+/// The demo's id for an artist: the one the artist page is keyed by for "The Marlowe Set".
+fn artist_id(name: &str) -> String {
+  if name == "The Marlowe Set" {
+    return "ar0".to_owned();
+  }
+  format!("ar{}", 1 + name.bytes().map(u32::from).sum::<u32>() % 97)
+}
+
 pub fn track(name: &str, artist: &str, n: u32) -> TrackInfo {
   TrackInfo {
     generated_name: None,
@@ -65,7 +73,14 @@ pub fn track(name: &str, artist: &str, n: u32) -> TrackInfo {
     duration_ms: 150_000 + u64::from(n % 11) * 9_000,
     id: Some(format!("demo{n:018}")),
     album_id: None,
-    artist_refs: Vec::new(),
+    // The artists as the engine lists them, one reference each, so a row's menu can go to them.
+    artist_refs: artist
+      .split(", ")
+      .map(|name| ArtistRef {
+        id: Some(artist_id(name)),
+        name: name.to_owned(),
+      })
+      .collect(),
     is_playable: true,
     is_local: false,
     track_number: 1,
@@ -77,11 +92,13 @@ pub fn track(name: &str, artist: &str, n: u32) -> TrackInfo {
 
 fn nth(index: u32) -> TrackInfo {
   let i = index as usize;
-  track(
+  let mut track = track(
     TITLES[i % TITLES.len()],
     ARTISTS[(i * 3) % ARTISTS.len()],
     index + 1,
-  )
+  );
+  track.album_id = Some(format!("al{}", 1 + index % 3));
+  track
 }
 
 pub fn devices() -> Vec<DeviceInfo> {
@@ -555,6 +572,7 @@ pub fn album_page() -> CollectionView {
     track.artists = vec!["The Marlowe Set".into()];
     track.image_url = None;
     track.track_number = n as u32 + 1;
+    track.album_id = Some("al0".into());
   }
   CollectionView {
     owner: "The Marlowe Set".into(),

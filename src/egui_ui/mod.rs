@@ -15,6 +15,7 @@ pub mod engine_choice;
 mod keys;
 mod layout;
 pub mod link;
+mod menu;
 pub mod model;
 mod nav;
 mod now;

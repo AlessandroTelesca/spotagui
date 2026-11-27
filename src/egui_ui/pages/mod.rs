@@ -73,7 +73,7 @@ pub enum Pick {
 
 impl Pick {
   /// The page a card opens; a folder opens inside the Library page instead.
-  fn page(card: &Card) -> Option<Page> {
+  pub fn page(card: &Card) -> Option<Page> {
     let target = |id: String| Target {
       id,
       title: card.name.clone(),

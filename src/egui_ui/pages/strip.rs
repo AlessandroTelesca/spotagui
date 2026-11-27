@@ -26,6 +26,8 @@ const GAP: f32 = 8.0;
 const NARROW: f32 = 440.0;
 const TAB_HEIGHT: f32 = 36.0;
 const TAB_PAD: f32 = 12.0;
+/// The sync dot and the gap before it, which the tabs leave room for.
+const SYNC_MIN: f32 = 12.0 + 7.0;
 /// The mock's tab and hover fades.
 const FADE: f32 = 0.12;
 /// The sync dot breathes this long when something refreshes, then holds still: a refresh the
@@ -139,8 +141,20 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
     ui.add_space(4.0);
     ui.horizontal(|ui| {
       ui.spacing_mut().item_spacing.x = 2.0;
+      // The tabs shrink their padding rather than push the row (and with it the whole page) wider
+      // than the window.
+      let words: Vec<f32> = Tab::ALL
+        .iter()
+        .map(|tab| {
+          ui.painter()
+            .layout_no_wrap(tab.label().to_owned(), style::medium(14.0), palette.text)
+            .size()
+            .x
+        })
+        .collect();
+      let pad = tab_pad(ui.available_width(), &words);
       for tab in Tab::ALL {
-        if let Some(clicked) = tab_button(ui, palette, tab, props.history.tab()) {
+        if let Some(clicked) = tab_button(ui, palette, tab, props.history.tab(), pad) {
           go.push(Go::Tab(clicked));
         }
       }
@@ -163,16 +177,24 @@ pub fn omni_width(available: f32, right: f32) -> f32 {
   ((available - right - 2.0 * GAP) / 2.0).clamp(OMNI_MIN, OMNI_MAX)
 }
 
+/// The padding each side of a tab's words: the mock's 12, less when the row would not fit in
+/// `available` (the sync dot and the gap before it keep their room).
+fn tab_pad(available: f32, words: &[f32]) -> f32 {
+  let gaps = 2.0 * words.len().saturating_sub(1) as f32;
+  let free = available - SYNC_MIN - gaps - words.iter().sum::<f32>();
+  (free / (2.0 * words.len().max(1) as f32)).clamp(4.0, TAB_PAD)
+}
+
 /// One tab: a pill that lights under the pointer, the open one underlined in the highlight. A tab
 /// that is not built yet is dimmed and does not answer.
-fn tab_button(ui: &mut Ui, palette: &Palette, tab: Tab, current: Tab) -> Option<Tab> {
+fn tab_button(ui: &mut Ui, palette: &Palette, tab: Tab, current: Tab, pad: f32) -> Option<Tab> {
   let font = style::medium(14.0);
   let label = tab.label();
   let enabled = tab.page().is_some();
   let galley = ui
     .painter()
     .layout_no_wrap(label.to_owned(), font.clone(), palette.text);
-  let size = vec2(galley.size().x + 2.0 * TAB_PAD, TAB_HEIGHT);
+  let size = vec2(galley.size().x + 2.0 * pad, TAB_HEIGHT);
   let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
   let id = Id::unique(("content-tab", label));
   let response = ui.interact(
@@ -204,8 +226,8 @@ fn tab_button(ui: &mut Ui, palette: &Palette, tab: Tab, current: Tab) -> Option<
   painter.text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
   if on > 0.0 {
     let bar = Rect::from_min_max(
-      pos2(rect.left() + TAB_PAD, rect.bottom() - 4.0),
-      pos2(rect.right() - TAB_PAD, rect.bottom() - 2.0),
+      pos2(rect.left() + pad, rect.bottom() - 4.0),
+      pos2(rect.right() - pad, rect.bottom() - 2.0),
     );
     painter.rect_filled(
       bar,
@@ -277,6 +299,16 @@ pub fn sync_text(busy: bool, running: bool, connected: bool) -> &'static str {
 mod tests {
   use super::*;
   use eframe::egui;
+
+  #[test]
+  fn the_tabs_shrink_their_padding_to_fit_a_narrow_row_and_keep_the_mocks_12_when_wide() {
+    let words = [38.0, 50.0, 42.0, 66.0, 38.0];
+    assert_eq!(tab_pad(900.0, &words), TAB_PAD);
+    let pad = tab_pad(320.0, &words);
+    assert!((4.0..TAB_PAD).contains(&pad), "{pad}");
+    let row = words.iter().sum::<f32>() + 10.0 * pad + 8.0 + SYNC_MIN;
+    assert!(row <= 320.5, "{row}");
+  }
 
   #[test]
   fn the_box_shares_the_free_width_with_an_equal_spacer_and_stays_between_300_and_460() {

@@ -12,6 +12,7 @@ use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::keys::Cmd;
 use crate::egui_ui::link::Command;
+use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, SearchView, Snapshot};
 use crate::egui_ui::nav::{Page, Target};
 use crate::egui_ui::settings::Colouring;
@@ -854,7 +855,9 @@ pub fn show(
   // memory.has_focus(id)`, false whenever the window has no OS keyboard focus (the normal state
   // in a headless compositor), while the memory still holds the box.
   let has_focus = ctx.memory(|memory| memory.has_focus(id)) || edit.gained_focus();
-  state.open = !intent.escape && (has_focus || holding);
+  // A row's menu being open keeps the dropdown: clicking in the menu takes the box's focus.
+  let menu_open = state.open && egui::Popup::is_any_open(&ctx);
+  state.open = !intent.escape && (has_focus || holding || menu_open);
   state.focused = has_focus || holding;
   if !state.open {
     state.panel = None;
@@ -870,13 +873,37 @@ pub fn show(
   state.scroll |= intent.delta != 0;
   let mut chosen = intent.choose.map(|how| (state.selected, how));
   let pointer_moved = ctx.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
-  let outcome = dropdown(&ctx, palette, covers, state, &built, anchor, pointer_moved);
+  let outcome = dropdown(
+    &ctx,
+    palette,
+    covers,
+    state,
+    &built,
+    anchor,
+    pointer_moved,
+    view,
+  );
+  let mut menu_closes = false;
+  for chosen in outcome.menus {
+    out.extend(chosen.commands.into_iter().map(Go::Command));
+    if let Some(page) = chosen.open.as_ref().and_then(Pick::page) {
+      out.push(Go::Open(page));
+      menu_closes = true;
+    }
+  }
   state.scroll = false;
   state.panel = Some(outcome.rect);
   if let Some(hovered) = outcome.hovered {
     state.selected = hovered;
   }
   chosen = chosen.or(outcome.clicked);
+  if menu_closes {
+    state.text.clear();
+    state.open = false;
+    state.panel = None;
+    ctx.memory_mut(|memory| memory.surrender_focus(id));
+    egui::Popup::close_all(&ctx);
+  }
   if let Some((index, how)) = chosen {
     if let Some(item) = built.items.get(index) {
       out.extend(activate(item, how));
@@ -987,9 +1014,12 @@ struct Outcome {
   rect: Rect,
   hovered: Option<usize>,
   clicked: Option<(usize, How)>,
+  /// What a track row's menu chose this frame.
+  menus: Vec<menu::Outcome>,
 }
 
 /// The popup under the box: the library's hits, Spotify's, or the commands, and a hint line.
+#[allow(clippy::too_many_arguments)]
 fn dropdown(
   ctx: &Context,
   palette: &Palette,
@@ -998,6 +1028,7 @@ fn dropdown(
   built: &Built,
   anchor: Rect,
   pointer_moved: bool,
+  view: &Snapshot,
 ) -> Outcome {
   let screen = ctx.content_rect();
   let width = (anchor.width() + PANEL_EXTRA)
@@ -1018,6 +1049,7 @@ fn dropdown(
     rect: Rect::NOTHING,
     hovered: None,
     clicked: None,
+    menus: Vec::new(),
   };
   let area = Area::new(Id::unique("omni-panel"))
     .order(Order::Foreground)
@@ -1046,6 +1078,7 @@ fn dropdown(
               state,
               built,
               pointer_moved,
+              view,
               &mut outcome,
             );
           });
@@ -1132,6 +1165,7 @@ fn shimmer(ui: &mut Ui, palette: &Palette, fraction: f32) {
   ui.add_space(4.0);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rows(
   ui: &mut Ui,
   palette: &Palette,
@@ -1139,6 +1173,7 @@ fn rows(
   state: &State,
   built: &Built,
   pointer_moved: bool,
+  view: &Snapshot,
   outcome: &mut Outcome,
 ) {
   let mut list = |ui: &mut Ui, range: std::ops::Range<usize>| {
@@ -1156,6 +1191,20 @@ fn rows(
       }
       if pointer_moved && response.hovered() {
         outcome.hovered = Some(index);
+      }
+      if let What::Track(track) = &item.what {
+        let env = menu::Env {
+          palette,
+          library: &view.library,
+        };
+        let liked = track
+          .id
+          .as_deref()
+          .is_some_and(|id| view.liked.contains(id));
+        let place = menu::Place::Search;
+        outcome.menus.extend(menu::show(&response, false, &env, || {
+          (menu::Subject::of_track(track, liked), place)
+        }));
       }
       let queue = matches!(item.what, What::Track(_))
         && (response.middle_clicked() || (response.clicked() && ui.input(|i| i.modifiers.shift)));
@@ -1313,22 +1362,23 @@ fn footer(ui: &mut Ui, palette: &Palette, mode: &Mode) {
     .inner_margin(Margin::symmetric(14, 8));
   let shown = frame.show(ui, |ui| {
     ui.set_width(width - 28.0);
-    ui.horizontal_wrapped(|ui| {
-      ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-      for (key, what) in hints {
-        // A key and its words wrap as one.
-        ui.horizontal(|ui| {
-          ui.spacing_mut().item_spacing.x = 4.0;
+    // Four hints need about 400 px; a narrower box lays them out two to a line.
+    let per_line = if width < 420.0 { 2 } else { hints.len() };
+    ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+    for line in hints.chunks(per_line) {
+      ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (key, what) in line {
           widgets::kbd(ui, palette, key);
           ui.label(
             RichText::new(*what)
               .font(style::regular(11.2))
               .color(palette.text_2),
           );
-        });
-        ui.add_space(4.0);
-      }
-    });
+          ui.add_space(10.0);
+        }
+      });
+    }
   });
   let rect = shown.response.rect;
   ui.painter().hline(

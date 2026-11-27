@@ -107,6 +107,53 @@ const fn dot(d: &'static str) -> Part {
 
 const HEART: &str = "M12 20s-7.5-4.6-9-9.2C2 7.6 4 5 6.8 5c1.8 0 3.2 1 5.2 3 2-2 3.4-3 5.2-3C20 5 22 7.6 21 10.8 19.5 15.4 12 20 12 20z";
 
+/// The gear's teeth, and the radii of its tips, its roots and its hole, in viewBox units.
+const TEETH: usize = 8;
+const TIP: f32 = 9.0;
+const ROOT: f32 = 6.9;
+const HOLE: f32 = 3.0;
+/// Half the angle a tooth spans at its root and at its tip, in degrees.
+const ROOT_HALF: f32 = 12.0;
+const TIP_HALF: f32 = 7.0;
+
+/// The gear's outline and its hole as path data: every point is the centre plus a radius at an
+/// angle, so the hole and the ring of teeth share the one centre by construction.
+fn gear_paths(centre: f32) -> (String, String) {
+  let at = |radius: f32, degrees: f32| {
+    let angle = degrees.to_radians();
+    (centre + radius * angle.cos(), centre + radius * angle.sin())
+  };
+  let pitch = 360.0 / TEETH as f32;
+  let mut points = Vec::new();
+  for tooth in 0..TEETH {
+    // Tooth 0 points straight up.
+    let middle = tooth as f32 * pitch - 90.0;
+    points.push(at(ROOT, middle - ROOT_HALF));
+    points.push(at(TIP, middle - TIP_HALF));
+    points.push(at(TIP, middle + TIP_HALF));
+    points.push(at(ROOT, middle + ROOT_HALF));
+    // The root between two teeth follows its circle rather than a chord.
+    points.push(at(ROOT, middle + pitch / 2.0));
+  }
+  let mut outline = String::new();
+  for (n, (x, y)) in points.iter().enumerate() {
+    outline.push_str(&format!("{}{x:.3} {y:.3}", if n == 0 { "M" } else { "L" }));
+  }
+  outline.push('z');
+  let hole = format!(
+    "M{:.3} {centre:.3}a{HOLE} {HOLE} 0 1 1 {:.3} 0 {HOLE} {HOLE} 0 0 1 {:.3} 0z",
+    centre + HOLE,
+    -2.0 * HOLE,
+    2.0 * HOLE
+  );
+  (outline, hole)
+}
+
+fn gear() -> &'static (String, String) {
+  static GEAR: OnceLock<(String, String)> = OnceLock::new();
+  GEAR.get_or_init(|| gear_paths(12.0))
+}
+
 impl Icon {
   fn parts(self) -> Vec<Part> {
     match self {
@@ -155,11 +202,9 @@ impl Icon {
       Icon::Check => vec![line("M5 12.5l4.5 4.5L19 7")],
       Icon::Plus => vec![line("M12 5v14M5 12h14")],
       Icon::Minus => vec![line("M5 12h14")],
-      // The mock's `gear` (its circle written as an arc path), `help` and `cmd` (the prompt).
-      Icon::Gear => vec![
-        line("M10.3 3h3.4l.5 2.4 1.9.8 2-1.4 2.4 2.4-1.4 2 .8 1.9 2.4.5v3.4l-2.4.5-.8 1.9 1.4 2-2.4 2.4-2-1.4-1.9.8-.5 2.4h-3.4l-.5-2.4-1.9-.8-2 1.4-2.4-2.4 1.4-2-.8-1.9L3 13.7v-3.4l2.4-.5.8-1.9-1.4-2 2.4-2.4 2 1.4 1.9-.8z"),
-        line("M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"),
-      ],
+      // The gear is built round the viewBox's centre (see `gear_paths`): the mock's own path is
+      // not symmetric, which put its hole off centre. `help` and `cmd` (the prompt) are the mock's.
+      Icon::Gear => vec![line(gear().0.as_str()), line(gear().1.as_str())],
       Icon::Help => vec![
         line("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"),
         line("M9.6 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1.1.9-1.1 1.7M12 17v.01"),
@@ -220,6 +265,57 @@ mod tests {
           .iter()
           .any(|part| part.triangles.iter().any(|t| !t.is_empty())),
         "{icon:?}"
+      );
+    }
+  }
+
+  fn centre_of(part: &Parsed) -> (f32, f32) {
+    let points: Vec<_> = part.subs.iter().flat_map(|sub| sub.points.iter()).collect();
+    let (min_x, max_x) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+      (lo.min(p.x), hi.max(p.x))
+    });
+    let (min_y, max_y) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+      (lo.min(p.y), hi.max(p.y))
+    });
+    ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
+  }
+
+  #[test]
+  fn the_gears_hole_and_teeth_share_the_viewboxs_centre() {
+    let parsed = Icon::Gear.parsed();
+    assert_eq!(parsed.len(), 2);
+    for part in parsed {
+      let (x, y) = centre_of(part);
+      // 0.02 of 24 units is under 0.02 px at the 20 px the strip paints it.
+      assert!(
+        (x - 12.0).abs() < 0.02 && (y - 12.0).abs() < 0.02,
+        "{x} {y}"
+      );
+    }
+  }
+
+  #[test]
+  fn the_gears_geometry_moves_as_one_with_its_centre() {
+    let (outline, hole) = gear_paths(10.0);
+    let (outline_at_12, _) = gear_paths(12.0);
+    assert_ne!(outline, outline_at_12);
+    let parts = [
+      svg::prepare(&Part {
+        d: Box::leak(outline.into_boxed_str()),
+        fill: false,
+        stroke: LINE,
+      }),
+      svg::prepare(&Part {
+        d: Box::leak(hole.into_boxed_str()),
+        fill: false,
+        stroke: LINE,
+      }),
+    ];
+    for part in &parts {
+      let (x, y) = centre_of(part);
+      assert!(
+        (x - 10.0).abs() < 0.02 && (y - 10.0).abs() < 0.02,
+        "{x} {y}"
       );
     }
   }

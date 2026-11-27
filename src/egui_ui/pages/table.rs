@@ -7,8 +7,9 @@
 use crate::core::action::Action;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
+use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
-use crate::egui_ui::model::{CollectionView, Kind, Line};
+use crate::egui_ui::model::{Card, CollectionView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{middle_click_command, paint_cover, Icon, IconButton, Tone};
 use eframe::egui::text::LayoutJob;
@@ -29,6 +30,11 @@ const ICON: f32 = 28.0;
 const COVER: f32 = 38.0;
 /// Under this table width the album column goes (the mock's `.small` grid).
 const WIDE: f32 = 640.0;
+/// One digit's cell in the number column: the digits are set in cells of this width, so every
+/// number is as wide as its digit count and the column does not shift from row to row.
+const DIGIT: f32 = 8.0;
+/// The play triangle (or pause) that replaces the number under the pointer.
+const PLAY: f32 = 16.0;
 /// How often the playing bars redraw: smooth enough to read as motion.
 const BARS_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -208,6 +214,23 @@ pub fn duration_text(ms: u64) -> String {
   }
 }
 
+/// The number column's width for a list of `rows`: room for its digits (two at least, so the
+/// play triangle fits) and no more, fixed for the whole list.
+fn number_width(rows: usize) -> f32 {
+  let digits = rows.max(1).to_string().len().max(2);
+  digits as f32 * DIGIT + 12.0
+}
+
+/// The number a row shows: an album's own track number, else its place in the list.
+pub fn row_number(view: &CollectionView, index: usize, at: usize) -> usize {
+  let own = view.tracks.get(index).map_or(0, |track| track.track_number) as usize;
+  if view.kind == Kind::Album && own > 0 {
+    own
+  } else {
+    at + 1
+  }
+}
+
 /// The columns' widths for a table `width` wide.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cols {
@@ -227,10 +250,11 @@ struct Cells {
 }
 
 impl Cols {
-  fn new(width: f32, album: bool, actions: usize) -> Cols {
+  fn new(width: f32, album: bool, actions: usize, rows: usize) -> Cols {
+    let number = number_width(rows);
     if width >= WIDE {
       Cols {
-        number: 40.0,
+        number,
         album,
         time: 52.0,
         actions: ICON * actions as f32,
@@ -238,7 +262,7 @@ impl Cols {
     } else {
       // The small layout: number, title, time, and only the heart among the actions.
       Cols {
-        number: 34.0,
+        number,
         album: false,
         time: 48.0,
         actions: ICON,
@@ -298,8 +322,12 @@ pub struct Props<'a> {
   pub liked_in_page: Option<&'a [String]>,
   /// The row that stays "under the pointer" while its playlist picker is open.
   pub keep: Option<usize>,
+  /// The playlists a row's menu may add to.
+  pub library: &'a LibraryView,
   /// The table's own id, for its rows and header cells.
   pub id: Id,
+  /// The menu key (or Shift+F10) went down: the selected row opens its menu.
+  pub menu_key: bool,
 }
 
 /// What happened in the table this frame.
@@ -314,6 +342,8 @@ pub struct Out {
   pub play: Option<usize>,
   /// The index into `shown` after the last row that was built.
   pub built_to: usize,
+  /// The pages a row's menu asked to open (Go to artist, Go to album), as cards.
+  pub open: Vec<Card>,
 }
 
 fn single_line(
@@ -356,10 +386,13 @@ pub fn show(
   let width = ui.available_width();
   // A fixed column (the mock's 104 px), so Time sits at the same x on every page.
   let actions = 4;
+  // The whole list's digit count, so loading more rows never moves the column.
+  let rows = (view.total as usize).max(view.len());
   let cols = Cols::new(
     width,
     view.kind != Kind::Album && view.kind != Kind::Artist,
     actions,
+    rows,
   );
   let (head, _) = ui.allocate_exact_size(vec2(width, HEAD), Sense::hover());
   let count = props.shown.len();
@@ -410,6 +443,7 @@ fn row(
   let pointer = ui.input(|input| input.pointer.hover_pos());
   // Half open, so a pointer exactly on the line between two rows belongs to the lower one.
   let hovered = props.keep == Some(index)
+    || menu::is_open(&response)
     || (ui.ui_contains_pointer()
       && pointer.is_some_and(|p| {
         p.y >= rect.top()
@@ -437,17 +471,25 @@ fn row(
     .map(|(_, (_, moving))| moving);
   let lit = playing.is_some();
   let colour = |base| if lit { palette.highlight_text } else { base };
-  // The number, or the three bars of the playing row.
-  match playing {
-    Some(moving) => bars(ui, palette, cells.number, moving),
-    None => text(
+  // The number or the three bars of the playing row; under the pointer a play triangle in the
+  // same slot (a pause on the playing row), which starts the row.
+  let slot = ui.interact(cells.number, id.with("number"), Sense::click());
+  let glyph = Rect::from_center_size(
+    pos2(cells.number.right() - PLAY / 2.0, cells.number.center().y),
+    vec2(PLAY, PLAY),
+  );
+  match (playing, hovered) {
+    (Some(moving), true) => {
+      let icon = if moving { Icon::Pause } else { Icon::Play };
+      icon.paint(ui.painter(), glyph, palette.text);
+    }
+    (None, true) => Icon::Play.paint(ui.painter(), glyph, palette.text),
+    (Some(moving), false) => bars(ui, palette, cells.number, moving),
+    (None, false) => paint_number(
       ui,
       cells.number,
-      0.0,
-      &(at + 1).to_string(),
-      style::regular(13.0),
+      row_number(view, index, at),
       palette.text_2,
-      Align::Max,
     ),
   }
   // The title cell: cover, title and artists.
@@ -506,6 +548,13 @@ fn row(
     Align::Max,
   );
   let mut button_pressed = false;
+  if slot.clicked() {
+    match playing {
+      Some(_) => out.commands.push(Command::act(Action::TogglePlayback)),
+      None => out.play = Some(at),
+    }
+    button_pressed = true;
+  }
   button_pressed |= actions(
     ui,
     palette,
@@ -527,6 +576,53 @@ fn row(
   if response.middle_clicked() {
     out.commands.extend(queue(view, index));
   }
+  let env = menu::Env {
+    palette,
+    library: props.library,
+  };
+  let key = props.menu_key && is_selected;
+  let liked = is_liked(&line, props);
+  if let Some(chosen) = menu::show(&response, key, &env, || {
+    menu_of(view, index, liked).unwrap_or_else(|| (Subject::default(), Place::Liked))
+  }) {
+    out.commands.extend(chosen.commands);
+    out.open.extend(chosen.open);
+  }
+}
+
+/// What a row's menu is for, and where the row is listed.
+pub fn menu_of(view: &CollectionView, index: usize, liked: bool) -> Option<(Subject, Place)> {
+  let subject = if view.kind == Kind::Podcast {
+    Subject::of_episode(view.episodes.get(index)?)
+  } else {
+    Subject::of_track(view.tracks.get(index)?, liked)
+  };
+  let place = match view.kind {
+    Kind::Playlist => Place::Playlist {
+      uri: view.key.clone(),
+      editable: view.editable,
+      position: view
+        .positions
+        .as_ref()
+        .and_then(|at| at.get(index))
+        .copied(),
+    },
+    Kind::Album => Place::Album(view.key.clone()),
+    Kind::Liked => Place::Liked,
+    Kind::Artist => Place::Artist,
+    Kind::Podcast => Place::Show,
+  };
+  Some((subject, place))
+}
+
+/// The row's track is among the liked songs (the engine's marks, or a snapshot's own).
+fn is_liked(line: &Line, props: &Props) -> bool {
+  line.id.is_some_and(|track| {
+    props.liked.contains(track)
+      || props
+        .liked_in_page
+        .is_some_and(|ids| ids.iter().any(|id| id == track))
+  })
 }
 
 /// The row's buttons, right to left: the heart (always there when liked), then, while the
@@ -554,12 +650,7 @@ fn actions(
   );
   child.spacing_mut().item_spacing.x = 0.0;
   let spotify = is_spotify_track(line);
-  let liked = line.id.is_some_and(|track| {
-    props.liked.contains(track)
-      || props
-        .liked_in_page
-        .is_some_and(|ids| ids.iter().any(|id| id == track))
-  });
+  let liked = is_liked(line, props);
   if spotify && (liked || t > 0.0) {
     child.scope(|ui| {
       ui.set_opacity(if liked { 1.0 } else { t });
@@ -619,6 +710,23 @@ fn actions(
     }
   });
   pressed
+}
+
+/// The row's number, right aligned, each digit centred in a cell of its own width so the column
+/// reads as a table whatever the font's digits measure.
+fn paint_number(ui: &Ui, cell: Rect, number: usize, colour: Color32) {
+  let mut right = cell.right();
+  for digit in number.to_string().chars().rev() {
+    let galley = ui
+      .painter()
+      .layout_no_wrap(digit.to_string(), style::regular(13.0), colour);
+    let at = pos2(
+      right - DIGIT / 2.0 - galley.size().x / 2.0,
+      cell.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(at, galley, colour);
+    right -= DIGIT;
+  }
 }
 
 /// `.eq`: three 3 point bars that rise and fall; they hold still while paused.
@@ -926,10 +1034,10 @@ mod tests {
   #[test]
   fn the_album_column_goes_when_the_table_is_narrow_and_the_title_takes_its_room() {
     let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, ROW));
-    let wide = Cols::new(900.0, true, 3).cells(row);
+    let wide = Cols::new(900.0, true, 3, 99).cells(row);
     assert!(wide.album.is_some());
     let narrow =
-      Cols::new(500.0, true, 3).cells(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, ROW)));
+      Cols::new(500.0, true, 3, 99).cells(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, ROW)));
     assert!(narrow.album.is_none());
     assert!(narrow.title.width() > 250.0);
     // Number, title, album, time and actions never overlap.
@@ -938,5 +1046,181 @@ mod tests {
     assert!(title.right() <= album.left());
     assert!(album.right() <= wide.time.left());
     assert!(wide.time.right() <= wide.actions.left());
+  }
+
+  #[test]
+  fn the_number_column_is_sized_from_the_row_count_and_never_shifts_within_a_list() {
+    let width = number_width;
+    assert_eq!(width(9), width(99));
+    assert!(width(999) > width(99));
+    assert!(width(1000) > width(999));
+    // Room for the digits and, always, for the play triangle.
+    for rows in [1, 9, 99, 999, 1000, 99_999] {
+      assert!(width(rows) >= rows.to_string().len() as f32 * DIGIT && width(rows) >= PLAY);
+    }
+    let cols = Cols::new(900.0, true, 3, 1000);
+    assert_eq!(cols.number, width(1000));
+  }
+
+  #[test]
+  fn an_album_row_shows_its_track_number_and_other_rows_their_place_in_the_list() {
+    let mut album = sample();
+    album.kind = Kind::Album;
+    album.tracks[1].track_number = 7;
+    assert_eq!(row_number(&album, 1, 0), 7);
+    // No track number known: the position.
+    album.tracks[2].track_number = 0;
+    assert_eq!(row_number(&album, 2, 5), 6);
+    let playlist = sample();
+    assert_eq!(row_number(&playlist, 1, 0), 1);
+    let mut liked = sample();
+    liked.kind = Kind::Liked;
+    assert_eq!(row_number(&liked, 1, 4), 5);
+  }
+
+  #[test]
+  fn at_360_wide_every_column_including_time_ends_inside_the_row() {
+    for rows in [9, 240, 1000] {
+      let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, ROW));
+      let cells = Cols::new(320.0, true, 4, rows).cells(row);
+      assert!(cells.album.is_none());
+      assert!(cells.time.right() <= row.right() && cells.actions.right() <= row.right());
+      assert!(cells.title.width() > 100.0, "{}", cells.title.width());
+      assert!(cells.number.right() <= cells.title.left());
+    }
+  }
+
+  /// One frame of the table in a headless context, for the pointer tests.
+  struct Rig {
+    ctx: egui::Context,
+    time: f64,
+    selected: Option<usize>,
+  }
+
+  impl Rig {
+    fn new() -> Rig {
+      let ctx = egui::Context::default();
+      style::install(&ctx);
+      Rig {
+        ctx,
+        time: 1.0,
+        selected: None,
+      }
+    }
+
+    fn frame(
+      &mut self,
+      view: &CollectionView,
+      playing: Option<(&str, bool)>,
+      events: Vec<egui::Event>,
+    ) -> Out {
+      self.time += 0.1;
+      let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
+        time: Some(self.time),
+        events,
+        ..Default::default()
+      };
+      let shown: Vec<usize> = (0..view.len()).collect();
+      let liked = HashSet::new();
+      let library = LibraryView::default();
+      let selected = &mut self.selected;
+      let mut out = Out::default();
+      let mut output = self.ctx.run_ui(input, |ui| {
+        let props = Props {
+          view,
+          shown: &shown,
+          sort: Sort::default(),
+          liked: &liked,
+          playing,
+          liked_in_page: None,
+          keep: None,
+          library: &library,
+          id: Id::unique("test-table"),
+          menu_key: false,
+        };
+        out = show(ui, &Palette::NEUTRAL, &Covers::off(), &props, selected);
+      });
+      output.textures_delta.clear();
+      out
+    }
+
+    /// A click at `at`: the pointer arrives, then goes down and up.
+    fn click(
+      &mut self,
+      view: &CollectionView,
+      playing: Option<(&str, bool)>,
+      at: egui::Pos2,
+    ) -> Out {
+      let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+      };
+      self.frame(view, playing, vec![egui::Event::PointerMoved(at)]);
+      self.frame(view, playing, vec![button(true)]);
+      self.frame(view, playing, vec![button(false)])
+    }
+  }
+
+  /// The middle of row `at`'s number slot (the table starts at the origin, under its header).
+  fn slot(view: &CollectionView, at: usize) -> egui::Pos2 {
+    let width = number_width(view.len());
+    pos2(PAD + width / 2.0, HEAD + at as f32 * ROW + ROW / 2.0)
+  }
+
+  #[test]
+  fn a_click_on_the_hover_play_slot_plays_that_row_as_a_double_click_would() {
+    let view = sample();
+    let mut rig = Rig::new();
+    let out = rig.click(&view, None, slot(&view, 1));
+    assert_eq!(out.play, Some(1));
+    assert!(out.commands.is_empty());
+    let shown = [0, 1, 2];
+    assert_eq!(
+      only(play(&view, &shown, 1, false)),
+      Action::PlayTrackInContext {
+        context: "spotify:playlist:p".into(),
+        track: view.tracks[1].uri.clone().unwrap()
+      }
+    );
+  }
+
+  #[test]
+  fn the_slot_of_the_playing_row_toggles_playback_instead_of_restarting_it() {
+    let view = sample();
+    let uri = view.tracks[0].uri.clone().unwrap();
+    for moving in [true, false] {
+      let mut rig = Rig::new();
+      let out = rig.click(&view, Some((&uri, moving)), slot(&view, 0));
+      assert_eq!(out.play, None);
+      assert_eq!(only(out.commands), Action::TogglePlayback);
+    }
+  }
+
+  #[test]
+  fn a_row_menu_knows_its_place_and_its_removal_position() {
+    let view = sample();
+    let (subject, place) = menu_of(&view, 1, true).unwrap();
+    assert!(subject.liked);
+    assert_eq!(
+      place,
+      Place::Playlist {
+        uri: "spotify:playlist:p".into(),
+        editable: true,
+        position: Some(101)
+      }
+    );
+    let album = CollectionView {
+      kind: Kind::Album,
+      key: "alb".into(),
+      ..sample()
+    };
+    assert_eq!(
+      menu_of(&album, 0, false).unwrap().1,
+      Place::Album("alb".into())
+    );
+    assert!(menu_of(&view, 9, false).is_none());
   }
 }

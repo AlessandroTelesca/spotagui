@@ -382,6 +382,11 @@ pub fn show(
       // Enter plays the clicked row, unless a text field is being typed in.
       let typing = ui.memory(|memory| memory.focused().is_some());
       let enter = !typing && ui.input(|input| input.key_pressed(Key::Enter));
+      // The menu key (or Shift+F10) opens the menu of the clicked row.
+      let menu_key = !typing
+        && ui.input(|input| {
+          input.key_pressed(Key::Menu) || (input.modifiers.shift && input.key_pressed(Key::F10))
+        });
       let props = table::Props {
         view,
         shown,
@@ -395,10 +400,13 @@ pub fn show(
           _ => None,
         },
         playing,
+        library: &snapshot.library,
         id: Id::unique(("collection-table", &key)),
+        menu_key,
       };
       let out = table::show(ui, palette, covers, &props, &mut state.selected);
       commands.extend(out.commands);
+      picks.extend(out.open.into_iter().map(Pick::Open));
       if let Some(column) = out.sort {
         state.sort = state.sort.clicked(column);
       }

@@ -164,6 +164,21 @@ impl State {
     for cmd in asked {
       self.run(cmd, view, at, ctx, commands);
     }
+    self.open_asked(view, at, ctx, commands);
+  }
+
+  /// Opens the pages a left column row's menu asked for (Go to artist, Go to album); the small
+  /// layout's queue is on the player screen, so it leaves for the content screen first.
+  fn open_asked(&mut self, view: &Snapshot, at: Instant, ctx: &Context, out: &mut Vec<Command>) {
+    for card in self.now.take_opens() {
+      if let Some(page) = crate::egui_ui::pages::Pick::page(&card) {
+        self.prefs.close(ctx);
+        if self.form.is_small() {
+          self.screen = Screen::Content;
+        }
+        out.extend(self.content.pages.open(page, view, at));
+      }
+    }
   }
 
   /// Back to the player screen; what is open over the content area closes with it.
@@ -473,6 +488,7 @@ pub fn show(
   {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
   }
+  state.open_asked(view, at, ui.ctx(), &mut commands);
   if state.cheat && cheat::show(ui.ctx(), palette) {
     state.cheat = false;
   }

@@ -4,7 +4,8 @@
 use crate::core::action::Action;
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::link::Command;
-use crate::egui_ui::model::{Snapshot, TrackRow};
+use crate::egui_ui::menu::{self, Place, Subject};
+use crate::egui_ui::model::{Card, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{middle_click_command, track_row, Trailing, ROW_HEIGHT};
 use eframe::egui::style::ScrollStyle;
@@ -50,6 +51,33 @@ pub fn play_history_item(row: &TrackRow) -> Option<Command> {
   })
 }
 
+/// A row's menu: its choices go into `out` and `opens` (the pages it asked for).
+fn row_menu(
+  response: &egui::Response,
+  view: &Snapshot,
+  palette: &Palette,
+  row: &TrackRow,
+  place: Place,
+  out: &mut Vec<Command>,
+  opens: &mut Vec<Card>,
+) {
+  let env = menu::Env {
+    palette,
+    library: &view.library,
+  };
+  let liked = row
+    .track
+    .as_ref()
+    .and_then(|track| track.id.as_deref())
+    .is_some_and(|id| view.liked.contains(id));
+  if let Some(chosen) = menu::show(response, false, &env, || {
+    (Subject::of_row(row, liked), place)
+  }) {
+    out.extend(chosen.commands);
+    opens.extend(chosen.open);
+  }
+}
+
 pub fn queue(
   ui: &mut Ui,
   view: &Snapshot,
@@ -57,6 +85,7 @@ pub fn queue(
   palette: &Palette,
   always_remove: bool,
   out: &mut Vec<Command>,
+  opens: &mut Vec<Card>,
 ) {
   let queue = &view.queue;
   let remove = if always_remove {
@@ -81,12 +110,12 @@ pub fn queue(
       if result.trailing_clicked {
         out.extend(remove_queue_item(&row, i));
       }
-      result.response.context_menu(|ui| {
-        if ui.button("Remove from queue").clicked() {
-          out.extend(remove_queue_item(&row, i));
-          ui.close();
-        }
-      });
+      // Only what the app queued can be taken out (the engine's own queue is Spotify's).
+      let place = Place::Queue {
+        position: i,
+        removable: i < queue.native.len(),
+      };
+      row_menu(&result.response, view, palette, &row, place, out, opens);
     },
   );
 }
@@ -97,6 +126,7 @@ pub fn history(
   covers: &Covers,
   palette: &Palette,
   out: &mut Vec<Command>,
+  opens: &mut Vec<Card>,
 ) {
   let history = &view.history;
   list(
@@ -123,16 +153,15 @@ pub fn history(
       if result.middle_clicked || result.trailing_clicked {
         out.extend(middle_click_command(&row));
       }
-      result.response.context_menu(|ui| {
-        if ui.button("Play").clicked() {
-          out.extend(play_history_item(&row));
-          ui.close();
-        }
-        if ui.button("Add to queue").clicked() {
-          out.extend(middle_click_command(&row));
-          ui.close();
-        }
-      });
+      row_menu(
+        &result.response,
+        view,
+        palette,
+        &row,
+        Place::History,
+        out,
+        opens,
+      );
     },
   );
 }
@@ -239,5 +268,65 @@ mod tests {
         offset: None
       }))
     );
+  }
+
+  /// Right-clicks the middle of queue row `row` in a headless column and says whether a menu is open.
+  fn right_click_opens_a_menu(row: usize) -> bool {
+    use eframe::egui::{pos2, Event, Modifiers, PointerButton, RawInput, Rect};
+    let ctx = egui::Context::default();
+    crate::egui_ui::style::install(&ctx);
+    let view = Snapshot {
+      queue: std::sync::Arc::new(demo::queue()),
+      ..Snapshot::default()
+    };
+    let at = pos2(
+      120.0,
+      6.0 + row as f32 * crate::egui_ui::widgets::ROW_HEIGHT + 20.0,
+    );
+    let button = |pressed| Event::PointerButton {
+      pos: at,
+      button: PointerButton::Secondary,
+      pressed,
+      modifiers: Modifiers::NONE,
+    };
+    let mut time = 1.0;
+    let mut last_out = Vec::new();
+    for events in [
+      vec![],
+      vec![Event::PointerMoved(at)],
+      vec![button(true)],
+      vec![button(false)],
+      vec![],
+      vec![],
+    ] {
+      time += 0.1;
+      let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 600.0))),
+        time: Some(time),
+        events,
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        let mut opens = Vec::new();
+        let out = &mut last_out;
+        queue(
+          ui,
+          &view,
+          &Covers::off(),
+          &Palette::NEUTRAL,
+          false,
+          out,
+          &mut opens,
+        );
+      });
+      output.textures_delta.clear();
+    }
+    egui::Popup::is_any_open(&ctx)
+  }
+
+  #[test]
+  fn a_secondary_click_opens_the_menu_on_every_queue_row() {
+    let opened: Vec<bool> = (0..7).map(right_click_opens_a_menu).collect();
+    assert_eq!(opened, [true; 7]);
   }
 }

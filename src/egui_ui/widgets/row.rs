@@ -59,7 +59,8 @@ pub fn track_row(
 ) -> RowOut {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
   let response = ui.interact(rect, id, Sense::click());
-  let hovered = ui.rect_contains_pointer(rect);
+  // A row stays marked while its menu is open.
+  let hovered = ui.rect_contains_pointer(rect) || crate::egui_ui::menu::is_open(&response);
   let t = ui
     .ctx()
     .animate_bool_with_time(id.with("hover"), hovered, 0.12);

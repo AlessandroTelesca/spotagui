@@ -8,7 +8,7 @@ mod tabs;
 
 use super::cache::Covers;
 use super::link::Command;
-use super::model::Snapshot;
+use super::model::{Card, Snapshot};
 use super::style::Palette;
 use eframe::egui::{Ui, Vec2};
 
@@ -35,9 +35,15 @@ pub struct State {
   pub tab: Tab,
   /// Window commands the party badge asked for, for the shell to run.
   asked: Vec<crate::egui_ui::keys::Cmd>,
+  /// Pages a row's menu asked to open (Go to artist, Go to album), for the shell to open.
+  opens: Vec<Card>,
 }
 
 impl State {
+  pub fn take_opens(&mut self) -> Vec<Card> {
+    std::mem::take(&mut self.opens)
+  }
+
   pub fn take_asked(&mut self) -> Vec<crate::egui_ui::keys::Cmd> {
     std::mem::take(&mut self.asked)
   }
@@ -105,8 +111,16 @@ pub fn queue_and_history(
     commands.push(command);
   }
   match state.tab {
-    Tab::Queue => lists::queue(ui, view, covers, palette, always_remove, commands),
-    Tab::History => lists::history(ui, view, covers, palette, commands),
+    Tab::Queue => lists::queue(
+      ui,
+      view,
+      covers,
+      palette,
+      always_remove,
+      commands,
+      &mut state.opens,
+    ),
+    Tab::History => lists::history(ui, view, covers, palette, commands, &mut state.opens),
   }
 }
 
