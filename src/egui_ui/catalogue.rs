@@ -47,7 +47,7 @@ fn playlist_card(playlist: &PlaylistInfo, pinned: bool) -> Card {
   }
 }
 
-fn album_card(album: &AlbumInfo) -> Option<Card> {
+pub(super) fn album_card(album: &AlbumInfo) -> Option<Card> {
   let uri = album
     .uri
     .clone()
@@ -78,7 +78,7 @@ fn album_card(album: &AlbumInfo) -> Option<Card> {
   })
 }
 
-fn artist_card(artist: &ArtistInfo) -> Option<Card> {
+pub(super) fn artist_card(artist: &ArtistInfo) -> Option<Card> {
   let uri = artist
     .uri
     .clone()
@@ -231,6 +231,11 @@ pub fn library_view(app: &App, before: &LibraryView) -> (LibraryView, bool) {
   let mut view = before.clone();
   if playlists_loaded {
     view.playlists = playlist_tree(app);
+    view.editable = app
+      .editable_playlists()
+      .iter()
+      .map(|playlist| playlist.uri.clone())
+      .collect();
   }
   if !library.saved_albums.pages.is_empty() {
     let mut pages: Vec<_> = library.saved_albums.pages.iter().collect();

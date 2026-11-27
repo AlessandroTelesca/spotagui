@@ -73,6 +73,8 @@ pub struct State {
   folders: Vec<String>,
   /// The length of the list the next page was last asked for, so one length asks once.
   asked_at: usize,
+  /// The name being typed for a new playlist; `None` while the "New playlist" button is closed.
+  naming: Option<String>,
 }
 
 /// The cards a section shows: the folder level that is open (or, while filtering, every playlist
@@ -157,6 +159,8 @@ pub fn show(
   commands: &mut Vec<Command>,
 ) {
   let library = &view.library;
+  // The mock's switcher sits 2 points higher than the page gap alone puts it; the grid stays put.
+  ui.add_space(-2.0);
   egui::Frame::new()
     .inner_margin(Margin {
       left: SIDE,
@@ -164,8 +168,8 @@ pub fn show(
       top: 0,
       bottom: 0,
     })
-    .show(ui, |ui| bar(ui, palette, state));
-  ui.add_space(17.0);
+    .show(ui, |ui| bar(ui, palette, state, commands));
+  ui.add_space(19.0);
   if state.section == Section::Liked {
     egui::Frame::new()
       .inner_margin(Margin::symmetric(SIDE, 0))
@@ -249,7 +253,7 @@ pub fn show(
 }
 
 /// The section switch, the filter and the sort.
-fn bar(ui: &mut Ui, palette: &Palette, state: &mut State) {
+fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Command>) {
   ui.horizontal_wrapped(|ui| {
     ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
     let options: Vec<(String, String)> = Section::ALL
@@ -269,7 +273,11 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State) {
         state.filter.clear();
         state.folders.clear();
         state.asked_at = 0;
+        state.naming = None;
       }
+    }
+    if state.section == Section::Playlists {
+      new_playlist(ui, palette, state, commands);
     }
     if state.section != Section::Liked {
       // `.spacer{flex:1}`: filter and sort go to the right edge when they fit on the row.
@@ -277,43 +285,104 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State) {
       if left >= FILTER_SORT {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
           sort_select(ui, palette, state);
-          filter_field(ui, palette, &mut state.filter);
+          filter_field(
+            ui,
+            palette,
+            &mut state.filter,
+            "Filter",
+            "library-filter",
+            None,
+          );
         });
       } else {
-        filter_field(ui, palette, &mut state.filter);
+        filter_field(
+          ui,
+          palette,
+          &mut state.filter,
+          "Filter",
+          "library-filter",
+          None,
+        );
         sort_select(ui, palette, state);
       }
     }
   });
 }
 
+/// "New playlist": a button that opens a name field; Enter or "Create" makes the playlist.
+fn new_playlist(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Command>) {
+  let Some(name) = state.naming.as_mut() else {
+    if prefs::pill_button(ui, palette, "New playlist", true, prefs::Pill::Quiet).clicked() {
+      state.naming = Some(String::new());
+    }
+    return;
+  };
+  let field = prefs::field(ui, palette, name, "Playlist name", false, true, 180.0);
+  field.request_focus();
+  let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+  let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+  let create = prefs::pill_button(ui, palette, "Create", true, prefs::Pill::Primary).clicked();
+  let cancel = prefs::pill_button(ui, palette, "Cancel", true, prefs::Pill::Quiet).clicked();
+  if enter || create {
+    if let Some(command) = super::create_playlist(name) {
+      commands.push(command);
+      state.naming = None;
+    }
+  } else if escape || cancel {
+    state.naming = None;
+  }
+}
+
 /// The room the filter and the sort need beside the section switch to share its row.
 const FILTER_SORT: f32 = 360.0;
 
 /// `.field`: a 34 high pill with a 16 point search icon, a gap of 8 and a 150 wide input.
-fn filter_field(ui: &mut Ui, palette: &Palette, text: &mut String) {
+pub(super) fn filter_field(
+  ui: &mut Ui,
+  palette: &Palette,
+  text: &mut String,
+  hint: &str,
+  id: &str,
+  shortcut: Option<&str>,
+) -> egui::Response {
   let frame = egui::Frame::new()
     .fill(palette.raised)
     .stroke(egui::Stroke::new(1.0, palette.hairline))
     .corner_radius(egui::CornerRadius::same(99))
     .inner_margin(egui::Margin::symmetric(12, 0));
-  frame.show(ui, |ui| {
-    ui.spacing_mut().item_spacing.x = 8.0;
-    ui.set_height(32.0);
-    ui.horizontal_centered(|ui| {
-      let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-      Icon::Search.paint(ui.painter(), rect, palette.text_2);
-      ui.add(
-        egui::TextEdit::singleline(text)
-          .hint_text(egui::RichText::new("Filter").color(palette.text_3))
-          .font(crate::egui_ui::style::regular(13.0))
-          .text_color(palette.text)
-          .frame(egui::Frame::NONE)
-          .margin(egui::Margin::ZERO)
-          .desired_width(150.0),
-      );
-    });
-  });
+  frame
+    .show(ui, |ui| {
+      ui.spacing_mut().item_spacing.x = 8.0;
+      ui.set_height(32.0);
+      ui.horizontal_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        Icon::Search.paint(ui.painter(), rect, palette.text_2);
+        let edit = ui.add(
+          egui::TextEdit::singleline(text)
+            .id(Id::unique(id))
+            .hint_text(egui::RichText::new(hint).color(palette.text_3))
+            .font(crate::egui_ui::style::regular(13.0))
+            .text_color(palette.text)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(150.0),
+        );
+        // The key that focuses the field, shown at its right end while it is empty and idle.
+        if let (Some(keys), true) = (shortcut, text.is_empty() && !edit.has_focus()) {
+          let at = egui::pos2(edit.rect.right(), rect.center().y);
+          ui.painter().text(
+            at,
+            egui::Align2::RIGHT_CENTER,
+            keys,
+            crate::egui_ui::style::regular(11.0),
+            palette.text_3,
+          );
+        }
+        edit
+      })
+      .inner
+    })
+    .inner
 }
 
 fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {

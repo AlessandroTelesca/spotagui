@@ -238,14 +238,27 @@ fn sync(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) {
   };
   let busy_dot = Color32::from_white_alpha(128).gamma_multiply(breath);
   let dot = mix(palette.highlight, busy_dot, t);
-  ui.label(
-    RichText::new(props.sync_text)
-      .font(style::regular(11.9))
-      .color(palette.text_2),
+  // The words go (the dot stays) when they would leave less than a gap to the last tab.
+  let words = ui.painter().layout_no_wrap(
+    props.sync_text.to_owned(),
+    style::regular(11.9),
+    palette.text_2,
   );
-  let (rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+  let needed = words.size().x + 7.0 + 7.0 + SYNC_GAP;
+  if ui.available_width() >= needed {
+    ui.label(
+      RichText::new(props.sync_text)
+        .font(style::regular(11.9))
+        .color(palette.text_2),
+    );
+  }
+  let (rect, response) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+  response.on_hover_text(props.sync_text);
   ui.painter().circle_filled(rect.center(), 3.5, dot);
 }
+
+/// The least room kept between the last tab and the sync indicator.
+const SYNC_GAP: f32 = 16.0;
 
 /// The sync indicator's words: what is true of the page on screen.
 pub fn sync_text(busy: bool, running: bool, connected: bool) -> &'static str {

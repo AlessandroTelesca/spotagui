@@ -5,11 +5,13 @@
 
 use super::cache::{PageKey, Pages};
 use super::catalogue;
+use super::collections;
 use super::link::Shared;
 use super::model::{
-  quality_label, ChoiceOption, ConnectionView, HistoryView, HomeView, LibraryView, NowPlaying,
-  Pairing, PlaybackEngine, PlaybackView, Position, QueueView, Repeat, RowButton, RowValue,
-  SavedPlayback, SettingRow, SettingsView, Snapshot, SoloistTexts, StatusView,
+  quality_label, ChoiceOption, CollectionView, Collections, ConnectionView, HistoryView, HomeView,
+  Kind, LibraryView, NowPlaying, Pairing, PlaybackEngine, PlaybackView, Position, QueueView,
+  Repeat, RowButton, RowValue, SavedPlayback, SettingRow, SettingsView, Snapshot, SoloistTexts,
+  StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
@@ -32,6 +34,16 @@ pub struct Seen {
   /// The library lists and the liked songs' count.
   library: u64,
   discover: u64,
+  /// The collection pages: the track table, the album, the artist, the show, the liked songs
+  /// (apart from the library), the liked marks, and the library lists they read their header
+  /// facts and saved flags from.
+  table: u64,
+  album: u64,
+  artist: u64,
+  show: u64,
+  liked_songs: u64,
+  marks: u64,
+  lists: u64,
 }
 
 impl Seen {
@@ -50,6 +62,13 @@ impl Seen {
         .wrapping_add(get(DisplayDomain::Source)),
       library: get(DisplayDomain::Library).wrapping_add(get(DisplayDomain::LikedSongs)),
       discover: get(DisplayDomain::Discover),
+      table: get(DisplayDomain::TrackTable),
+      album: get(DisplayDomain::Album),
+      artist: get(DisplayDomain::Artist),
+      show: get(DisplayDomain::Show),
+      liked_songs: get(DisplayDomain::LikedSongs),
+      marks: get(DisplayDomain::LikedMarks),
+      lists: get(DisplayDomain::Library),
     }
   }
 }
@@ -66,6 +85,13 @@ pub struct Changes {
   pub connection: bool,
   pub library: bool,
   pub discover: bool,
+  pub table: bool,
+  pub album: bool,
+  pub artist: bool,
+  pub show: bool,
+  pub liked_songs: bool,
+  pub marks: bool,
+  pub lists: bool,
 }
 
 impl Changes {
@@ -82,6 +108,13 @@ impl Changes {
         connection: true,
         library: true,
         discover: true,
+        table: true,
+        album: true,
+        artist: true,
+        show: true,
+        liked_songs: true,
+        marks: true,
+        lists: true,
       };
     };
     Changes {
@@ -94,6 +127,13 @@ impl Changes {
       connection: before.connection != after.connection,
       library: before.library != after.library,
       discover: before.discover != after.discover,
+      table: before.table != after.table,
+      album: before.album != after.album,
+      artist: before.artist != after.artist,
+      show: before.show != after.show,
+      liked_songs: before.liked_songs != after.liked_songs,
+      marks: before.marks != after.marks,
+      lists: before.lists != after.lists,
     }
   }
 
@@ -201,6 +241,12 @@ impl Publisher {
       self.pages.store(&PageKey::History, &**view);
     }
     let (library, home, fresh) = self.catalogue(app, &changes);
+    let collections = self.collections(app, &changes);
+    let liked = changes
+      .marks
+      .then(|| collections::liked_ids(app))
+      .filter(|ids| *ids != *self.shared.snapshot().liked)
+      .map(Arc::new);
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
     let status = changes.status.then(|| Arc::new(status_view(app)));
     // The Soloist state moves with the settings, the status line (pairing, a finished download)
@@ -236,6 +282,12 @@ impl Publisher {
         // The playlists are the main section: once they are in, the pages are no longer last session's.
         snapshot.stale.library = false;
         snapshot.stale.home = false;
+      }
+      if let Some(view) = collections {
+        snapshot.collections = view;
+      }
+      if let Some(ids) = liked {
+        snapshot.liked = ids;
       }
       if let Some(view) = devices {
         snapshot.devices = view;
@@ -284,6 +336,60 @@ impl Publisher {
       self.pages.store(&PageKey::Home, &**view);
     }
     (library, home, fresh)
+  }
+
+  /// The collection pages' content when one of the five views moved (a builder that finds nothing
+  /// it can vouch for leaves the published one in place). Each changed view is saved as a page
+  /// snapshot under its own key.
+  fn collections(&self, app: &App, changes: &Changes) -> Option<Arc<Collections>> {
+    // A liked mark or a library list moving touches the header facts and hearts of every kind.
+    let shared = changes.lists || changes.marks;
+    type Builder = fn(&App) -> Option<CollectionView>;
+    let builders: [(Kind, bool, Builder); 5] = [
+      (
+        Kind::Playlist,
+        changes.table || shared,
+        collections::playlist_view,
+      ),
+      (
+        Kind::Album,
+        changes.album || shared,
+        collections::album_view,
+      ),
+      (
+        Kind::Artist,
+        changes.artist || shared,
+        collections::artist_view,
+      ),
+      (
+        Kind::Podcast,
+        changes.show || shared,
+        collections::show_view,
+      ),
+      (
+        Kind::Liked,
+        changes.liked_songs || changes.marks,
+        collections::liked_view,
+      ),
+    ];
+    let mut next: Option<Collections> = None;
+    let current = self.shared.snapshot().collections;
+    for (kind, wanted, build) in builders {
+      if !wanted {
+        continue;
+      }
+      let Some(view) = build(app) else { continue };
+      if current.slot(kind).is_some_and(|held| **held == view) {
+        continue;
+      }
+      self
+        .pages
+        .store(&collections::page_key(view.kind, &view.key), &view);
+      *next
+        .get_or_insert_with(|| (*current).clone())
+        .slot_mut(kind) = Some(Arc::new(view));
+    }
+    next.map(Arc::new)
   }
 
   /// The position is no revision: send it every tick, and wake the window only when it jumped
@@ -584,6 +690,13 @@ mod tests {
       connection: 1,
       library: 1,
       discover: 1,
+      table: 1,
+      album: 1,
+      artist: 1,
+      show: 1,
+      liked_songs: 1,
+      marks: 1,
+      lists: 1,
     }
   }
 
@@ -791,5 +904,52 @@ mod tests {
     assert_eq!(fresh.library.albums, crate::egui_ui::demo::library().albums);
     assert_eq!(fresh.home.jump_back[0].name, "New list");
     assert!(!fresh.stale.library && !fresh.stale.home);
+  }
+
+  #[test]
+  fn an_opened_playlist_is_saved_comes_back_stale_after_a_restart_and_the_engines_rows_replace_it()
+  {
+    use crate::core::app::TrackTableContext;
+    use crate::egui_ui::model::{Cached, CollectionView};
+    use crate::egui_ui::nav::{Page, Target};
+    use crate::egui_ui::pages::{content_of, Content};
+    use rspotify::model::PlaylistId;
+    let open_playlist = |tracks: usize| {
+      let mut app = App::default();
+      *app.all_playlists_mut() = vec![crate::core::test_helpers::playlist_info(
+        "a", "Mine", "me", false,
+      )];
+      let rows = (0..tracks)
+        .map(|n| crate::egui_ui::demo::track(&format!("Song {n}"), "Artist", n as u32))
+        .collect();
+      app.set_track_table(rows, TrackTableContext::MyPlaylists);
+      app.playlist_track_table_id = Some(PlaylistId::from_id("a").unwrap());
+      app.note_display_changes();
+      app
+    };
+    let key = PageKey::Playlist("spotify:playlist:a".into());
+    let page = Page::Playlist(Target {
+      id: "spotify:playlist:a".into(),
+      ..Target::default()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    // Session one: the engine delivers 3 rows, which are saved under the page's key.
+    let pages = Arc::new(saved_pages(dir.path()));
+    let shared = Shared::new(eframe::egui::Context::default());
+    let mut publisher = Publisher::new(Arc::clone(&shared), Arc::clone(&pages));
+    publisher.publish(&open_playlist(3), Instant::now());
+    pages.flush();
+    assert!(matches!(content_of(&page, &shared.snapshot()), Content::Live(v) if v.len() == 3));
+    // Session two: nothing is loaded, the page reads its snapshot from disk and shows it stale.
+    let reopened = saved_pages(dir.path());
+    let saved: CollectionView = reopened.load(&key).expect("the snapshot is on disk");
+    assert_eq!(saved.tracks.len(), 3);
+    let second = Shared::new(eframe::egui::Context::default());
+    second.update(|s| s.cached = Arc::new(Cached::push(&s.cached, saved, true)));
+    assert!(matches!(content_of(&page, &second.snapshot()), Content::Cached(v) if v.len() == 3));
+    // The engine answers with 5 rows: they replace the snapshot and the page is no longer stale.
+    let mut publisher = Publisher::new(Arc::clone(&second), Arc::new(reopened));
+    publisher.publish(&open_playlist(5), Instant::now());
+    assert!(matches!(content_of(&page, &second.snapshot()), Content::Live(v) if v.len() == 5));
   }
 }

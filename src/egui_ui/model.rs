@@ -4,8 +4,9 @@
 //! A new screen adds its view struct here, an `Arc` field on [`Snapshot`], and a
 //! builder in `publish.rs`. All of them derive serde so a later step can cache them on disk.
 
-use crate::core::plugin_api::{DeviceInfo, QueueSnapshot, TrackInfo};
+use crate::core::plugin_api::{DeviceInfo, EpisodeInfo, QueueSnapshot, TrackInfo};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -265,6 +266,9 @@ pub struct LibraryView {
   pub podcasts_more: bool,
   /// How many liked songs there are (the page itself is the collection page's).
   pub liked_total: u32,
+  /// The URIs of the playlists the user may add tracks to (their own and collaborative ones).
+  #[serde(default)]
+  pub editable: Vec<String>,
 }
 
 impl LibraryView {
@@ -282,6 +286,178 @@ impl LibraryView {
     let mut out = Vec::new();
     walk(&self.playlists, &mut out);
     out
+  }
+}
+
+/// What kind of collection a page shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+  #[default]
+  Playlist,
+  Album,
+  Artist,
+  Liked,
+  Podcast,
+}
+
+/// One collection page's content: the header facts and the rows, built from the engine's state
+/// by `collections.rs` and saved as a page snapshot. `key` is the page's identity (a playlist's
+/// URI, the id of an album, an artist or a show, `liked`): the window shows a view only on the
+/// page whose key it carries, so one page's header never sits over another page's rows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CollectionView {
+  pub kind: Kind,
+  pub key: String,
+  /// The page's own name; empty when the engine does not know it (the card that opened the page does).
+  pub title: String,
+  pub image_url: Option<String>,
+  /// The owner of a playlist ("you" for the user's own), the artists of an album, the publisher of a show.
+  pub owner: String,
+  /// The year an album came out.
+  pub year: String,
+  /// The rows of a playlist, an album, an artist's top tracks or the liked songs.
+  pub tracks: Vec<TrackInfo>,
+  /// The rows of a show.
+  pub episodes: Vec<EpisodeInfo>,
+  /// Each track's position in its Spotify playlist, for removing it; only a playlist has them.
+  pub positions: Option<Vec<usize>>,
+  /// How many rows the list has in all (the engine may have loaded only the first pages).
+  pub total: u32,
+  pub has_more: bool,
+  /// Tracks may be removed from this playlist.
+  pub editable: bool,
+  /// The album or show is in the library, the artist is followed.
+  pub saved: bool,
+  /// An artist's albums.
+  pub albums: Vec<Card>,
+  /// The artists related to an artist.
+  pub related: Vec<Card>,
+  /// The ids of the rows that were liked when the view was built: a snapshot read back at the
+  /// next start shows its hearts before the engine says which songs are liked.
+  #[serde(default)]
+  pub liked: Vec<String>,
+}
+
+/// One row of a collection as the table draws it.
+pub struct Line<'a> {
+  pub title: &'a str,
+  /// The artists of a track, the release date of an episode.
+  pub sub: String,
+  /// The album of a track, the description of an episode.
+  pub album: &'a str,
+  pub duration_ms: u64,
+  pub image_url: Option<&'a str>,
+  pub uri: Option<&'a str>,
+  /// The Spotify id the liked marks are keyed by.
+  pub id: Option<&'a str>,
+}
+
+impl CollectionView {
+  pub fn len(&self) -> usize {
+    if self.kind == Kind::Podcast {
+      self.episodes.len()
+    } else {
+      self.tracks.len()
+    }
+  }
+
+  pub fn line(&self, index: usize) -> Option<Line<'_>> {
+    if self.kind == Kind::Podcast {
+      let episode = self.episodes.get(index)?;
+      return Some(Line {
+        title: &episode.name,
+        sub: episode.release_date.clone(),
+        album: &episode.description,
+        duration_ms: episode.duration_ms,
+        image_url: episode.image_url.as_deref().or(self.image_url.as_deref()),
+        uri: episode.uri.as_deref(),
+        id: None,
+      });
+    }
+    let track = self.tracks.get(index)?;
+    Some(Line {
+      title: &track.name,
+      sub: track.artists.join(", "),
+      album: &track.album,
+      duration_ms: track.duration_ms,
+      image_url: track.image_url.as_deref().or(self.image_url.as_deref()),
+      uri: track.uri.as_deref(),
+      id: track.id.as_deref(),
+    })
+  }
+
+  /// The Spotify context the whole page plays as (a playlist, an album, an artist, a show).
+  pub fn context_uri(&self) -> Option<String> {
+    match self.kind {
+      Kind::Playlist => Some(self.key.clone()),
+      Kind::Album => Some(format!("spotify:album:{}", self.key)),
+      Kind::Artist => Some(format!("spotify:artist:{}", self.key)),
+      Kind::Podcast => Some(format!("spotify:show:{}", self.key)),
+      Kind::Liked => None,
+    }
+  }
+}
+
+/// The engine's current content for each kind of page: one slot per kind, because the engine
+/// holds one playlist, one album, one artist and one show at a time.
+#[derive(Debug, Clone, Default)]
+pub struct Collections {
+  pub playlist: Option<Arc<CollectionView>>,
+  pub album: Option<Arc<CollectionView>>,
+  pub artist: Option<Arc<CollectionView>>,
+  pub podcast: Option<Arc<CollectionView>>,
+  pub liked: Option<Arc<CollectionView>>,
+}
+
+impl Collections {
+  pub fn slot(&self, kind: Kind) -> Option<&Arc<CollectionView>> {
+    match kind {
+      Kind::Playlist => self.playlist.as_ref(),
+      Kind::Album => self.album.as_ref(),
+      Kind::Artist => self.artist.as_ref(),
+      Kind::Podcast => self.podcast.as_ref(),
+      Kind::Liked => self.liked.as_ref(),
+    }
+  }
+
+  pub fn slot_mut(&mut self, kind: Kind) -> &mut Option<Arc<CollectionView>> {
+    match kind {
+      Kind::Playlist => &mut self.playlist,
+      Kind::Album => &mut self.album,
+      Kind::Artist => &mut self.artist,
+      Kind::Podcast => &mut self.podcast,
+      Kind::Liked => &mut self.liked,
+    }
+  }
+}
+
+/// A page snapshot read from disk for a page being opened. `stale` says the engine has yet to
+/// confirm it (always, except in the offline development window, where no engine will).
+#[derive(Debug, Clone)]
+pub struct Cached {
+  pub view: Arc<CollectionView>,
+  pub stale: bool,
+}
+
+/// How many restored page snapshots the window keeps in memory.
+pub const CACHED_PAGES: usize = 6;
+
+impl Cached {
+  /// `list` with `view` first (and any older copy of the same page gone), at most [`CACHED_PAGES`].
+  pub fn push(list: &[Cached], view: CollectionView, stale: bool) -> Vec<Cached> {
+    let mut next = vec![Cached {
+      view: Arc::new(view),
+      stale,
+    }];
+    let (kind, key) = (next[0].view.kind, next[0].view.key.clone());
+    next.extend(
+      list
+        .iter()
+        .filter(|cached| !(cached.view.kind == kind && cached.view.key == key))
+        .cloned(),
+    );
+    next.truncate(CACHED_PAGES);
+    next
   }
 }
 
@@ -485,6 +661,12 @@ pub struct Snapshot {
   pub history: Arc<HistoryView>,
   pub home: Arc<HomeView>,
   pub library: Arc<LibraryView>,
+  /// The engine's current playlist, album, artist, show and liked songs.
+  pub collections: Arc<Collections>,
+  /// Page snapshots read from disk for pages that were opened (most recent first).
+  pub cached: Arc<Vec<Cached>>,
+  /// The ids of the tracks that are in the liked songs, among the ones the engine shows.
+  pub liked: Arc<HashSet<String>>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub status: Arc<StatusView>,
   pub settings: Arc<SettingsView>,
@@ -503,6 +685,9 @@ impl Default for Snapshot {
       history: Arc::default(),
       home: Arc::default(),
       library: Arc::default(),
+      collections: Arc::default(),
+      cached: Arc::default(),
+      liked: Arc::default(),
       devices: Arc::default(),
       status: Arc::default(),
       settings: Arc::default(),

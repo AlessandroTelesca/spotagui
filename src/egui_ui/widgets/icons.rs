@@ -27,9 +27,14 @@ pub enum Icon {
   Search,
   Pin,
   Folder,
+  Up,
+  Down,
+  Plus,
+  Minus,
+  More,
 }
 
-const ALL: [Icon; 20] = [
+const ALL: [Icon; 25] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -50,6 +55,11 @@ const ALL: [Icon; 20] = [
   Icon::Search,
   Icon::Pin,
   Icon::Folder,
+  Icon::Up,
+  Icon::Down,
+  Icon::Plus,
+  Icon::Minus,
+  Icon::More,
 ];
 
 const LINE: Option<f32> = Some(1.8);
@@ -123,6 +133,15 @@ impl Icon {
       Icon::Search => vec![line("M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM16 16l5 5")],
       Icon::Pin => vec![line("M9 4h6l-1 5.5 3 3H7l3-3zM12 12.5V20")],
       Icon::Folder => vec![line("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")],
+      Icon::Up => vec![line("M6 14l6-6 6 6")],
+      Icon::Down => vec![line("M6 10l6 6 6-6")],
+      Icon::Plus => vec![line("M12 5v14M5 12h14")],
+      Icon::Minus => vec![line("M5 12h14")],
+      Icon::More => vec![
+        dot("M7 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
+        dot("M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
+        dot("M20 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
+      ],
     }
   }
 

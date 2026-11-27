@@ -6,6 +6,7 @@
 mod bar;
 pub mod cache;
 mod catalogue;
+mod collections;
 mod content;
 pub mod demo;
 mod dirs;
@@ -121,7 +122,14 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
         let shared = Arc::clone(&engine_link.shared);
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((start(engine_link), shared));
       }
-      let mut window = Window::new(ui_link, services.covers, settings, probe, began);
+      let mut window = Window::new(
+        ui_link,
+        services.covers,
+        settings,
+        probe,
+        began,
+        Arc::clone(&services.pages),
+      );
       window.offline = offline;
       window.shell.content.soloist_open = offline && offline::wants_panel();
       // The offline scenarios keep their screens unless they ask to see the panel open itself.
@@ -217,6 +225,8 @@ struct Window {
   /// No engine: commands go to the in-memory echo.
   offline: bool,
   first_frame: FirstFrame,
+  /// The page snapshots on disk, read when a collection page opens.
+  pages: Arc<cache::Pages>,
 }
 
 impl Window {
@@ -226,6 +236,7 @@ impl Window {
     settings: Arc<settings::SettingsHandle>,
     probe: bool,
     began: Instant,
+    pages: Arc<cache::Pages>,
   ) -> Self {
     Window {
       link,
@@ -234,6 +245,7 @@ impl Window {
       shell: shell::State::default(),
       themer: theme::Themer::new(Instant::now()),
       offline: false,
+      pages,
       first_frame: FirstFrame {
         probe,
         began,
@@ -241,6 +253,32 @@ impl Window {
         reported: false,
       },
     }
+  }
+
+  /// Reads a collection page's snapshot from disk (off the window's thread) and hands it to the
+  /// page as stale content; offline there is no engine to confirm it, so it counts as fresh.
+  fn restore(&self, key: cache::PageKey) {
+    let pages = Arc::clone(&self.pages);
+    let shared = Arc::clone(&self.link.shared);
+    let stale = !self.offline || std::env::var_os(offline::STALE_ENV).is_some();
+    std::thread::spawn(move || {
+      if let Some(view) = pages.load::<model::CollectionView>(&key) {
+        shared.update(|snapshot| {
+          // The engine may have answered while the disk was read: its content stays.
+          let held = snapshot
+            .collections
+            .slot(view.kind)
+            .is_some_and(|held| held.key == view.key);
+          if !held {
+            if !stale {
+              // Offline there is no engine to say which songs are liked: the snapshot's hearts stand.
+              Arc::make_mut(&mut snapshot.liked).extend(view.liked.iter().cloned());
+            }
+            snapshot.cached = Arc::new(model::Cached::push(&snapshot.cached, view, stale));
+          }
+        });
+      }
+    });
   }
 
   fn dispatch(&self, commands: Vec<Command>) {
@@ -260,6 +298,7 @@ impl Window {
             .shared
             .update(|snapshot| offline::echo(snapshot, &action, now));
         }
+        Command::Restore(key) => self.restore(key),
         Command::Load(_) if self.offline => {}
         Command::Load(load) => {
           let _ = self.link.inbox.send(Inbound::Load(load));

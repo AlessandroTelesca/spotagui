@@ -1,10 +1,14 @@
 //! Page snapshots: the last published view of each page, one JSON file per page, so the next
 //! start can show it at once (marked stale) until the engine publishes a fresh one.
 //!
-//! A later step adds a page with `pages.load::<View>(&PageKey::Playlist(id))` at startup and
-//! `pages.store(&key, &view)` where the view is published. `store` serialises on the caller's
-//! thread (cheap) and hands the bytes to a writer thread that debounces per page, skips a
-//! write when the content did not change, and writes everything still pending on drop.
+//! `pages.load::<View>(&PageKey::Playlist(id))` reads a page and `pages.store(&key, &view)` is
+//! called where the view is published. `store` serialises on the caller's thread (cheap) and
+//! hands the bytes to a writer thread that debounces per page, skips a write when the content did
+//! not change, and writes everything still pending on drop.
+//!
+//! The collection pages (a playlist, an album, an artist, a show, the liked songs) are many and
+//! big, so they live in a folder of their own, `collections/`, with their own size cap: opening
+//! a hundred playlists evicts the oldest of them, never Home, the Library or the playback.
 
 use super::disk::DiskLru;
 use super::fnv1a;
@@ -35,13 +39,32 @@ pub enum PageKey {
   Playlist(String),
   Album(String),
   Artist(String),
+  Podcast(String),
+  Liked,
 }
 
+/// The folder (inside the pages folder) the collection pages are saved in.
+const COLLECTIONS: &str = "collections";
+
 impl PageKey {
+  /// The pages that live in the collections folder.
+  fn is_collection(&self) -> bool {
+    matches!(
+      self,
+      PageKey::Playlist(_)
+        | PageKey::Album(_)
+        | PageKey::Artist(_)
+        | PageKey::Podcast(_)
+        | PageKey::Liked
+    )
+  }
+
   /// A safe file name: fixed for singletons, a hash of the id for the others.
   fn file_name(&self) -> String {
     let with_id = |kind: &str, id: &str| format!("{kind}-{:016x}.json", fnv1a(id.as_bytes()));
     match self {
+      PageKey::Podcast(id) => with_id("podcast", id),
+      PageKey::Liked => "liked.json".into(),
       PageKey::Playback => "playback.json".into(),
       PageKey::Queue => "queue.json".into(),
       PageKey::History => "history.json".into(),
@@ -77,18 +100,50 @@ struct Writer {
   thread: Option<JoinHandle<()>>,
 }
 
+/// The two folders: the singleton pages, and the collection pages with a cap of their own.
+struct Folders {
+  pages: Arc<DiskLru>,
+  collections: Arc<DiskLru>,
+}
+
+impl Folders {
+  fn of(&self, key: &PageKey) -> &Arc<DiskLru> {
+    if key.is_collection() {
+      &self.collections
+    } else {
+      &self.pages
+    }
+  }
+
+  /// The folder a file name belongs to (the writer only has the name).
+  fn of_file(&self, name: &str) -> &Arc<DiskLru> {
+    let collection = ["playlist-", "album-", "artist-", "podcast-", "liked."]
+      .iter()
+      .any(|prefix| name.starts_with(prefix));
+    if collection {
+      &self.collections
+    } else {
+      &self.pages
+    }
+  }
+}
+
 /// The page folder. Reading needs no thread; the writer starts with the first `store`.
 pub struct Pages {
-  lru: Option<Arc<DiskLru>>,
+  folders: Option<Arc<Folders>>,
   debounce: Duration,
   writer: OnceLock<Writer>,
 }
 
 impl Pages {
-  /// `dir` is the pages folder, `cap` its size cap in bytes.
+  /// `dir` is the pages folder, `cap` the size cap in bytes of each of its two folders.
   pub fn open(dir: PathBuf, cap: u64, debounce: Duration) -> Pages {
+    let collections = DiskLru::new(dir.join(COLLECTIONS), cap);
     Pages {
-      lru: Some(Arc::new(DiskLru::new(dir, cap))),
+      folders: Some(Arc::new(Folders {
+        pages: Arc::new(DiskLru::new(dir, cap)),
+        collections: Arc::new(collections),
+      })),
       debounce,
       writer: OnceLock::new(),
     }
@@ -97,7 +152,7 @@ impl Pages {
   /// No folder: loads find nothing and stores are dropped.
   pub fn disabled() -> Pages {
     Pages {
-      lru: None,
+      folders: None,
       debounce: DEBOUNCE,
       writer: OnceLock::new(),
     }
@@ -106,7 +161,7 @@ impl Pages {
   /// The saved value, or `None` when there is none. A file with another version or content that
   /// does not parse is deleted and counts as none.
   pub fn load<T: DeserializeOwned>(&self, key: &PageKey) -> Option<T> {
-    let lru = self.lru.as_ref()?;
+    let lru = self.folders.as_ref()?.of(key);
     let name = key.file_name();
     let bytes = lru.get(&name)?;
     let parsed = serde_json::from_slice::<EnvelopeIn>(&bytes)
@@ -122,7 +177,7 @@ impl Pages {
 
   /// Hands the value to the writer. Never blocks on the disk.
   pub fn store<T: Serialize>(&self, key: &PageKey, value: &T) {
-    let Some(lru) = &self.lru else { return };
+    let Some(folders) = &self.folders else { return };
     let envelope = EnvelopeOut {
       v: PAGE_VERSION,
       data: value,
@@ -132,7 +187,7 @@ impl Pages {
     };
     let writer = self
       .writer
-      .get_or_init(|| spawn_writer(Arc::clone(lru), self.debounce));
+      .get_or_init(|| spawn_writer(Arc::clone(folders), self.debounce));
     if let Some(tx) = &writer.tx {
       let _ = tx.send(Msg::Put(key.file_name(), bytes));
     }
@@ -162,12 +217,14 @@ impl Drop for Pages {
   }
 }
 
-fn spawn_writer(lru: Arc<DiskLru>, debounce: Duration) -> Writer {
+fn spawn_writer(lru: Arc<Folders>, debounce: Duration) -> Writer {
   let (tx, rx) = channel();
   let thread = std::thread::Builder::new()
     .name("spotagui-pages".into())
     .spawn(move || {
-      lru.scan();
+      lru.pages.scan();
+      lru.collections.scan();
+      let lru = &*lru;
       let mut pending: HashMap<String, Vec<u8>> = HashMap::new();
       let mut written: HashMap<String, (u64, Instant)> = HashMap::new();
       loop {
@@ -192,11 +249,11 @@ fn spawn_writer(lru: Arc<DiskLru>, debounce: Duration) -> Writer {
           }
           Err(RecvTimeoutError::Timeout) => {}
           Err(RecvTimeoutError::Disconnected) => {
-            write_pending(&lru, &mut pending, &mut written, debounce, true);
+            write_pending(lru, &mut pending, &mut written, debounce, true);
             return;
           }
         }
-        write_pending(&lru, &mut pending, &mut written, debounce, everything);
+        write_pending(lru, &mut pending, &mut written, debounce, everything);
         if let Some(sender) = ack {
           let _ = sender.send(());
         }
@@ -211,7 +268,7 @@ fn spawn_writer(lru: Arc<DiskLru>, debounce: Duration) -> Writer {
 
 /// Writes the pages that are due (all of them with `everything`), skipping unchanged content.
 fn write_pending(
-  lru: &DiskLru,
+  folders: &Folders,
   pending: &mut HashMap<String, Vec<u8>>,
   written: &mut HashMap<String, (u64, Instant)>,
   debounce: Duration,
@@ -236,7 +293,7 @@ fn write_pending(
     if written.get(&name).is_some_and(|(last, _)| *last == hash) {
       continue;
     }
-    match lru.put(&name, &bytes) {
+    match folders.of_file(&name).put(&name, &bytes) {
       Ok(()) => {
         written.insert(name, (hash, now));
       }
@@ -344,6 +401,32 @@ mod tests {
     pages.store(&PageKey::Playback, &view("same"));
     pages.flush();
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), past);
+  }
+
+  #[test]
+  fn the_collection_pages_are_bounded_and_never_push_the_singleton_pages_out() {
+    let dir = tempfile::tempdir().unwrap();
+    // Room for about three of the ~600 byte collection pages.
+    let pages = Pages::open(dir.path().to_path_buf(), 2_000, Duration::from_millis(1));
+    pages.store(&PageKey::Library, &view("library"));
+    pages.flush();
+    let big = |n: usize| view(&format!("{n}{}", "x".repeat(580)));
+    for n in 0..12 {
+      pages.store(&PageKey::Playlist(format!("spotify:playlist:{n}")), &big(n));
+      pages.flush();
+      std::thread::sleep(Duration::from_millis(5));
+    }
+    let size: u64 = std::fs::read_dir(dir.path().join(COLLECTIONS))
+      .unwrap()
+      .flatten()
+      .map(|entry| entry.metadata().unwrap().len())
+      .sum();
+    assert!(size <= 2_000, "{size} bytes of collection pages");
+    assert_eq!(pages.load::<View>(&PageKey::Library), Some(view("library")));
+    let newest = PageKey::Playlist("spotify:playlist:11".into());
+    assert_eq!(pages.load::<View>(&newest), Some(big(11)));
+    let oldest = PageKey::Playlist("spotify:playlist:0".into());
+    assert_eq!(pages.load::<View>(&oldest), None);
   }
 
   #[test]

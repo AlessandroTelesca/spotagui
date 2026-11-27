@@ -1,12 +1,17 @@
 //! The content area below the shell's top strip: the page for the open entry of the navigation
-//! history. Home and Library are built here; the collection pages (playlist, album, artist,
-//! liked songs, podcast) show a placeholder that the next step replaces (see `collection`).
+//! history. Home and Library are built here, and the collection pages (playlist, album, artist,
+//! liked songs, podcast) in `collection` and `table`.
 
 mod card;
 mod collection;
 mod home;
 mod library;
 pub mod strip;
+mod table;
+
+#[cfg(test)]
+pub use collection::content_of;
+pub use collection::Content;
 
 use super::cache::Covers;
 use super::link::{Command, Load};
@@ -30,6 +35,7 @@ pub struct State {
   pub nav: History,
   pub strip: strip::State,
   pub library: library::State,
+  collection: collection::State,
   /// When Home and Library were last asked of the engine.
   refreshed: [Option<Instant>; 2],
   /// Counts openings, so each page fades in once.
@@ -95,6 +101,11 @@ impl State {
         .any(|card| card.uri == target.id),
       _ => false,
     };
+    // The saved snapshot of a collection page is read now unless the engine already holds the
+    // page; the engine's answer, asked for next, replaces it when it lands.
+    if !matches!(collection::content_of(&page, view), Content::Live(_)) {
+      commands.extend(collection::restore_command(&page));
+    }
     if let Some(action) = page.open_action(own) {
       commands.push(Command::act(action));
     }
@@ -136,9 +147,21 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
   match page {
     Page::Home => view.stale.home,
     Page::Library => view.stale.library,
-    // The collection pages are placeholders for now; the next step reports their loading here.
-    _ => false,
+    // A collection page is up to date once the engine's own content is on it.
+    _ => !matches!(collection::content_of(page, view), Content::Live(_)),
   }
+}
+
+/// The command that makes a playlist named `name`; none for a blank name. The new playlist
+/// shows in the Library once the engine has reloaded the lists.
+pub fn create_playlist(name: &str) -> Option<Command> {
+  let name = name.trim();
+  (!name.is_empty()).then(|| {
+    Command::act(Action::CreatePlaylist {
+      name: name.to_owned(),
+      track_uris: Vec::new(),
+    })
+  })
 }
 
 /// The strip and, under it, the open page. `between` draws whatever belongs between them
@@ -224,7 +247,16 @@ pub fn show(
       &mut picks,
       &mut out.commands,
     ),
-    other => collection::show(ui, other, view, covers, palette),
+    other => collection::show(
+      ui,
+      other,
+      view,
+      &mut state.collection,
+      covers,
+      palette,
+      &mut picks,
+      &mut out.commands,
+    ),
   }
   for pick in picks {
     match pick {
@@ -345,12 +377,18 @@ mod tests {
     let page = Pick::page(&card(CardKind::Playlist, "spotify:playlist:p")).unwrap();
     let commands = state.open(page.clone(), &view, at);
     assert_eq!(*state.nav.current(), page);
+    // The page's saved snapshot is read first, then the engine is asked for it.
     assert_eq!(
       commands,
-      vec![Command::act(Action::Open(OpenTarget::Playlist {
-        id: "spotify:playlist:p".into(),
-        from_search: false,
-      }))]
+      vec![
+        Command::Restore(crate::egui_ui::cache::PageKey::Playlist(
+          "spotify:playlist:p".into()
+        )),
+        Command::act(Action::Open(OpenTarget::Playlist {
+          id: "spotify:playlist:p".into(),
+          from_search: false,
+        }))
+      ]
     );
     // Back returns to Home and asks the engine for it; opening the open page again does nothing.
     assert!(state.open(page, &view, at).is_empty());
@@ -366,7 +404,7 @@ mod tests {
     let commands = state.open(page, &Snapshot::default(), Instant::now());
     assert!(matches!(
       commands.as_slice(),
-      [Command::Act(action)] if matches!(**action, Action::Open(OpenTarget::Playlist { from_search: true, .. }))
+      [Command::Restore(_), Command::Act(action)] if matches!(**action, Action::Open(OpenTarget::Playlist { from_search: true, .. }))
     ));
   }
 

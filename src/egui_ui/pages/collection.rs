@@ -1,146 +1,1145 @@
-//! The collection pages (playlist, album, artist, liked songs, podcast): a PLACEHOLDER. It
-//! shows the hero the mock's playlist page opens with (cover, kind, title, one line) from what
-//! the card that opened it already knew, and says the rest is loading.
+//! The collection pages (the mock's `renderPlaylist`): a playlist, an album, an artist, a show and
+//! the liked songs. A cover hero, the actions, then the track table with a sticky header.
 //!
-//! The next step replaces `show` (and calls the same `hero`): it reads the engine's answer for
-//! the page (the page's own view struct, saved as a page snapshot under its `PageKey`) and
-//! draws the tracks. The engine has already been asked for the data when the page opened:
-//! `nav::Page::open_action` (`Action::Open(..)`, or `OpenLibrary(LikedSongs)`), sent by
-//! `pages::State::arrive`.
+//! Where the content comes from: the page asks the engine for its data when it opens
+//! (`nav::Page::open_action`) and reads a snapshot of the page from disk at the same time
+//! (`Command::Restore`), so a page opened before shows at once, marked stale, and the engine's
+//! answer replaces it quietly. [`content_of`] picks between the two by the page's key: the
+//! engine's content counts only for the page it belongs to, so a header is never drawn over
+//! another page's rows.
 
-use super::scroll;
+use super::card::{self, Grid, Tile};
+use super::home::push_pick;
+use super::table::{self, Sort};
+use super::{heading, scroll, Pick};
+use crate::core::action::{Action, ListTarget};
 use crate::egui_ui::cache::{Covers, Size};
-use crate::egui_ui::model::Snapshot;
+use crate::egui_ui::catalogue::count_label;
+use crate::egui_ui::collections::page_key;
+use crate::egui_ui::link::Command;
+use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
 use crate::egui_ui::nav::Page;
-use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::widgets::{cover, prefs, Icon};
-use eframe::egui::{self, vec2, RichText, Ui};
+use crate::egui_ui::style::{self, mix, Palette};
+use crate::egui_ui::widgets::{cover, prefs, Icon, IconButton, Tone};
+use eframe::egui::epaint::Shadow;
+use eframe::egui::{
+  self, pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers,
+  Order, Rect, RichText, Sense, Stroke, Ui,
+};
+use std::sync::Arc;
 
 /// The window width under which the hero's cover and title shrink (the mock's 1000 px rule).
-const NARROW: f32 = 560.0;
+const NARROW: f32 = 720.0;
+/// What a page shows now.
+pub enum Content<'a> {
+  /// The engine's own content for this page.
+  Live(&'a Arc<CollectionView>),
+  /// A snapshot from an earlier session (or earlier in this one) that the engine has yet to confirm.
+  Cached(&'a Arc<CollectionView>),
+  /// Nothing yet: the page shows what the card that opened it knew.
+  Empty,
+}
+
+impl Content<'_> {
+  pub fn view(&self) -> Option<&Arc<CollectionView>> {
+    match self {
+      Content::Live(view) | Content::Cached(view) => Some(view),
+      Content::Empty => None,
+    }
+  }
+}
+
+/// A page's kind and key: a playlist's URI, the id of an album, an artist or a show, `liked`.
+pub fn key_of(page: &Page) -> Option<(Kind, String)> {
+  match page {
+    Page::Playlist(t) => Some((Kind::Playlist, t.id.clone())),
+    Page::Album(t) => Some((Kind::Album, t.id.clone())),
+    Page::Artist(t) => Some((Kind::Artist, t.id.clone())),
+    Page::Podcast(t) => Some((Kind::Podcast, t.id.clone())),
+    Page::LikedSongs => Some((Kind::Liked, "liked".to_owned())),
+    Page::Home | Page::Library => None,
+  }
+}
+
+/// The content of `page`: the engine's when its slot holds this page, else the snapshot read
+/// from disk for it (stale unless the window runs offline), else nothing. The engine's content
+/// counts only once it has rows or says it is complete, so a header with no rows yet does not
+/// hide a snapshot that has them.
+pub fn content_of<'a>(page: &Page, view: &'a Snapshot) -> Content<'a> {
+  let Some((kind, key)) = key_of(page) else {
+    return Content::Empty;
+  };
+  let live = view.collections.slot(kind).filter(|held| held.key == key);
+  let cached = view
+    .cached
+    .iter()
+    .find(|cached| cached.view.kind == kind && cached.view.key == key);
+  match (live, cached) {
+    (Some(live), Some(cached)) if live.len() == 0 && cached.view.len() > 0 => {
+      if cached.stale {
+        Content::Cached(&cached.view)
+      } else {
+        Content::Live(&cached.view)
+      }
+    }
+    (Some(live), _) => Content::Live(live),
+    (None, Some(cached)) if cached.stale => Content::Cached(&cached.view),
+    (None, Some(cached)) => Content::Live(&cached.view),
+    (None, None) => Content::Empty,
+  }
+}
+
+/// The command that reads the page's snapshot from disk.
+pub fn restore_command(page: &Page) -> Option<Command> {
+  let (kind, key) = key_of(page)?;
+  Some(Command::Restore(page_key(kind, &key)))
+}
+
+/// What the page remembers between frames.
+#[derive(Default)]
+pub struct State {
+  /// The page this state belongs to; another page starts it over.
+  key: Option<(Kind, String)>,
+  sort: Sort,
+  filter: String,
+  /// The row that was clicked (an index into the view).
+  selected: Option<usize>,
+  /// The rows shown for the view, sort and filter below (rebuilt only when one of them changes).
+  shown: Shown,
+  /// The row count the next page was last asked for, so one length asks once.
+  asked_at: usize,
+  popup: Option<Popup>,
+  picker_filter: String,
+  /// A press on the button that closed the popup swallows the click that follows it.
+  swallow: bool,
+  /// Ctrl+F was pressed: the filter takes the focus.
+  focus_filter: bool,
+}
+
+#[derive(Default)]
+struct Shown {
+  view: Option<Arc<CollectionView>>,
+  sort: Sort,
+  filter: String,
+  rows: Vec<usize>,
+}
+
+impl Shown {
+  fn rows(&mut self, view: &Arc<CollectionView>, sort: Sort, filter: &str) -> &[usize] {
+    let same = self
+      .view
+      .as_ref()
+      .is_some_and(|held| Arc::ptr_eq(held, view))
+      && self.sort == sort
+      && self.filter == filter;
+    if !same {
+      self.rows = table::order(view, sort, filter);
+      self.view = Some(Arc::clone(view));
+      self.sort = sort;
+      self.filter = filter.to_owned();
+    }
+    &self.rows
+  }
+}
+
+/// The open popup: the "more" menu, or the playlist picker for a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Popup {
+  More(Rect),
+  Add(usize, Rect),
+}
+
+impl State {
+  fn sync(&mut self, page: &Page) {
+    let key = key_of(page);
+    if self.key != key {
+      *self = State {
+        key,
+        ..State::default()
+      };
+    }
+  }
+}
 
 /// What the hero shows.
-pub struct Hero<'a> {
-  pub kind: &'a str,
-  pub title: &'a str,
+pub struct Hero {
+  pub kind: &'static str,
+  pub title: String,
   pub line: String,
-  pub image_url: Option<&'a str>,
+  pub image_url: Option<String>,
   /// A glyph on the cover when there is no picture (liked songs).
   pub glyph: Option<Icon>,
 }
 
-/// The title, line and cover of a page from what is known without the engine's answer.
-pub fn hero<'a>(page: &'a Page, view: &Snapshot) -> Hero<'a> {
+/// "1 h 31 min" / "42 min" for the rows' total time.
+pub fn long_duration(ms: u64) -> String {
+  let minutes = (ms as f64 / 60_000.0).round() as u64;
+  if minutes >= 60 {
+    format!("{} h {} min", minutes / 60, minutes % 60)
+  } else {
+    format!("{minutes} min")
+  }
+}
+
+/// The line under the title: counts, the total time, who made it.
+pub fn meta_line(view: &CollectionView) -> String {
+  let total: u64 = (0..view.len())
+    .filter_map(|index| view.line(index))
+    .map(|line| line.duration_ms)
+    .sum();
+  // The time is the loaded rows' sum, true only once they are all there.
+  let time = (!view.has_more && total > 0).then(|| long_duration(total));
+  let n = view.total.max(view.len() as u32);
+  let parts: Vec<Option<String>> = match view.kind {
+    Kind::Playlist => vec![
+      Some(count_label(n, "track", "tracks")),
+      time,
+      (!view.owner.is_empty()).then(|| format!("by {}", view.owner)),
+    ],
+    Kind::Album => vec![
+      Some(count_label(n, "track", "tracks")),
+      time,
+      (!view.owner.is_empty()).then(|| view.owner.clone()),
+      (!view.year.is_empty()).then(|| view.year.clone()),
+    ],
+    Kind::Artist => vec![
+      Some(count_label(
+        view.tracks.len() as u32,
+        "top track",
+        "top tracks",
+      )),
+      (!view.albums.is_empty()).then(|| count_label(view.albums.len() as u32, "album", "albums")),
+    ],
+    Kind::Liked => vec![Some(count_label(n, "song", "songs")), time],
+    Kind::Podcast => vec![
+      (!view.owner.is_empty()).then(|| view.owner.clone()),
+      Some(count_label(n, "episode", "episodes")),
+    ],
+  };
+  parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// The title, line and cover of a page: the engine's facts once there are some, else what the
+/// card that opened the page knew.
+pub fn hero(page: &Page, content: &Content, snapshot: &Snapshot) -> Hero {
+  let view = content.view();
   match page {
     Page::LikedSongs => Hero {
       kind: page.kind(),
-      title: "Liked Songs",
-      line: crate::egui_ui::catalogue::liked_line(view.library.liked_total),
+      title: "Liked Songs".to_owned(),
+      line: view.map_or_else(
+        || crate::egui_ui::catalogue::liked_line(snapshot.library.liked_total),
+        |view| meta_line(view),
+      ),
       image_url: None,
       glyph: Some(Icon::HeartFilled),
     },
     other => {
       let target = other.target();
+      let title = view
+        .map(|view| view.title.clone())
+        .filter(|title| !title.is_empty())
+        .or_else(|| target.map(|t| t.title.clone()))
+        .unwrap_or_default();
       Hero {
         kind: other.kind(),
-        title: target.map_or("", |t| t.title.as_str()),
-        line: target.map(|t| t.sub.clone()).unwrap_or_default(),
-        image_url: other.cover_url(),
+        line: view.map_or_else(
+          || target.map(|t| t.sub.clone()).unwrap_or_default(),
+          |view| meta_line(view),
+        ),
+        title,
+        image_url: view
+          .and_then(|view| view.image_url.clone())
+          .or_else(|| other.cover_url().map(str::to_owned)),
         glyph: None,
       }
     }
   }
 }
 
-pub fn show(ui: &mut Ui, page: &Page, view: &Snapshot, covers: &Covers, palette: &Palette) {
-  let hero = hero(page, view);
-  scroll(ui, &format!("collection-{}", hero.title), |ui| {
-    let narrow = ui.available_width() < NARROW * 1.5;
-    let side = if narrow { 150.0 } else { 200.0 };
-    ui.horizontal(|ui| {
-      ui.spacing_mut().item_spacing.x = 26.0;
-      let rect = cover(
-        ui,
-        palette,
-        covers,
-        hero.image_url,
-        Size::Large,
-        side,
-        18.0,
-        true,
-      );
-      if let (None, Some(glyph)) = (hero.image_url, hero.glyph) {
-        glyph.paint(
-          ui.painter(),
-          egui::Rect::from_center_size(rect.center(), vec2(side * 0.3, side * 0.3)),
-          palette.text_2,
-        );
-      }
-      ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(side - 120.0);
+/// The commands behind the Play and Shuffle buttons: the whole page plays from its start, and
+/// shuffle is switched on first.
+pub fn play_all(view: &CollectionView, shuffle: bool) -> Vec<Command> {
+  let mut commands = Vec::new();
+  if shuffle {
+    commands.push(Command::act(Action::SetShuffle(true)));
+  }
+  match view.context_uri() {
+    Some(uri) => commands.push(Command::act(Action::PlayContext { uri, offset: None })),
+    None => {
+      let all: Vec<usize> = (0..view.len()).collect();
+      commands.extend(table::play(view, &all, 0, true));
+    }
+  }
+  commands
+}
+
+/// The button that keeps the page in the library: an album or show is saved, an artist followed.
+pub fn save_command(view: &CollectionView) -> Option<Command> {
+  let id = view.key.clone();
+  let action = match (view.kind, view.saved) {
+    (Kind::Album, false) => Action::SaveAlbum(id),
+    (Kind::Album, true) => Action::UnsaveAlbum(id),
+    (Kind::Artist, false) => Action::FollowArtist(id),
+    (Kind::Artist, true) => Action::UnfollowArtist(id),
+    (Kind::Podcast, false) => Action::SaveShow(id),
+    (Kind::Podcast, true) => Action::UnsaveShow(id),
+    _ => return None,
+  };
+  Some(Command::act(action))
+}
+
+/// The "more" menu's "Add all to queue": the loaded tracks, at most this many.
+const QUEUE_ALL: usize = 100;
+
+fn queue_all(view: &CollectionView) -> Vec<Command> {
+  (0..view.len().min(QUEUE_ALL))
+    .filter_map(|index| table::queue(view, index))
+    .collect()
+}
+
+/// The engine's request for the next page, when the table shows its last rows and this length
+/// has not been asked yet.
+pub fn next_page(
+  view: &CollectionView,
+  built_to: usize,
+  shown: usize,
+  asked_at: &mut usize,
+) -> Option<Command> {
+  let target = match view.kind {
+    Kind::Playlist => ListTarget::PlaylistTracks,
+    Kind::Liked => ListTarget::SavedTracks,
+    Kind::Podcast => ListTarget::ShowEpisodes,
+    Kind::Album | Kind::Artist => return None,
+  };
+  let len = view.len();
+  if !view.has_more || built_to + 10 < shown || *asked_at == len {
+    return None;
+  }
+  *asked_at = len;
+  Some(Command::act(Action::LoadMore(target)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show(
+  ui: &mut Ui,
+  page: &Page,
+  snapshot: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  palette: &Palette,
+  picks: &mut Vec<Pick>,
+  commands: &mut Vec<Command>,
+) {
+  state.sync(page);
+  let content = content_of(page, snapshot);
+  let hero = hero(page, &content, snapshot);
+  let key = key_of(page).map(|(_, key)| key).unwrap_or_default();
+  scroll(ui, &format!("collection-{key}"), |ui| {
+    hero_ui(ui, palette, covers, &hero);
+    let Some(view) = content.view() else {
+      ui.horizontal(|ui| {
+        prefs::busy(ui, palette, 16.0);
         ui.label(
-          RichText::new(hero.kind)
-            .font(style::regular(12.6))
-            .color(palette.text_2),
-        );
-        ui.add_space(6.0);
-        ui.label(
-          RichText::new(hero.title)
-            .font(style::serif(if narrow { 44.8 } else { 61.6 }))
-            .color(palette.text),
-        );
-        ui.add_space(10.0);
-        ui.label(
-          RichText::new(&hero.line)
-            .font(style::regular(14.0))
+          RichText::new("Loading from Spotify…")
+            .font(style::regular(13.0))
             .color(palette.text_2),
         );
       });
-    });
-    ui.add_space(28.0);
-    ui.horizontal(|ui| {
-      prefs::busy(ui, palette, 16.0);
+      return;
+    };
+    let pinned = snapshot
+      .library
+      .playlist_cards()
+      .iter()
+      .find(|card| card.uri == view.key && view.kind == Kind::Playlist)
+      .map(|card| card.pinned);
+    actions(ui, palette, view, pinned, state, commands);
+    let shown = state.shown.rows(view, state.sort, &state.filter).to_vec();
+    if shown.is_empty() {
+      let text = if state.filter.trim().is_empty() {
+        "Nothing here yet.".to_owned()
+      } else {
+        format!("No track matches “{}”.", state.filter.trim())
+      };
+      ui.add_space(8.0);
       ui.label(
-        RichText::new("Loading from Spotify…")
-          .font(style::regular(13.0))
+        RichText::new(text)
+          .font(style::regular(14.0))
           .color(palette.text_2),
       );
-    });
+    } else {
+      let playing = snapshot
+        .playback
+        .item
+        .as_ref()
+        .and_then(|item| Some((item.uri.as_deref()?, item.is_playing)));
+      // Enter plays the clicked row, unless a text field is being typed in.
+      let typing = ui.memory(|memory| memory.focused().is_some());
+      let enter = !typing && ui.input(|input| input.key_pressed(Key::Enter));
+      let props = table::Props {
+        view,
+        shown: &shown,
+        sort: state.sort,
+        liked: &snapshot.liked,
+        // A snapshot from disk carries the hearts of when it was saved; the engine's own
+        // content takes them from the live marks.
+        liked_in_page: matches!(content, Content::Cached(_)).then_some(view.liked.as_slice()),
+        keep: match state.popup {
+          Some(Popup::Add(row, _)) => Some(row),
+          _ => None,
+        },
+        playing,
+        id: Id::unique(("collection-table", &key)),
+      };
+      let out = table::show(ui, palette, covers, &props, &mut state.selected);
+      commands.extend(out.commands);
+      if let Some(column) = out.sort {
+        state.sort = state.sort.clicked(column);
+      }
+      if let Some((index, anchor)) = out.add_to {
+        // A press on the button that closed the picker is not a request for another.
+        if std::mem::take(&mut state.swallow) {
+          state.popup = None;
+        } else {
+          state.popup = Some(Popup::Add(index, anchor));
+          state.picker_filter.clear();
+        }
+      }
+      let reordered = !state.sort.is_original() || !state.filter.trim().is_empty();
+      let play_at = out.play.or_else(|| {
+        enter
+          .then(|| {
+            state
+              .selected
+              .and_then(|row| shown.iter().position(|&index| index == row))
+          })
+          .flatten()
+      });
+      if let Some(at) = play_at {
+        commands.extend(table::play(view, &shown, at, reordered));
+      }
+      let live = matches!(content, Content::Live(_));
+      if live {
+        commands.extend(next_page(
+          view,
+          out.built_to,
+          shown.len(),
+          &mut state.asked_at,
+        ));
+      }
+    }
+    if view.kind == Kind::Artist {
+      artist_sections(ui, palette, covers, view, picks);
+    }
+    popups(ui, palette, snapshot, view, state, commands);
   });
+}
+
+/// `.hero`: the cover and, bottom aligned beside it, the kind, the title and the line, on a
+/// wash of the page's highlight that fades out at the top and the bottom.
+fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
+  let narrow = ui.available_width() < NARROW;
+  let side = if narrow { 150.0 } else { 200.0 };
+  // The wash is painted first (a placeholder shape that is filled in once the height is known).
+  let wash = ui.painter().add(egui::Shape::Noop);
+  let top = ui.cursor().top() - 6.0;
+  // `.hero{padding:34px 24px 22px; margin:-6px -20px 0}` in a page with a 6 point top inset.
+  ui.add_space(14.0);
+  ui.horizontal_top(|ui| {
+    ui.spacing_mut().item_spacing.x = 26.0;
+    ui.add_space(4.0);
+    let rect = cover(
+      ui,
+      palette,
+      covers,
+      hero.image_url.as_deref(),
+      Size::Large,
+      side,
+      18.0,
+      true,
+    );
+    if let (None, Some(glyph)) = (hero.image_url.as_deref(), hero.glyph) {
+      glyph.paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), vec2(side * 0.3, side * 0.3)),
+        palette.text_2,
+      );
+    }
+    let width = ui.available_width().max(60.0);
+    hero_text(ui, palette, hero, side, narrow, width);
+  });
+  ui.add_space(22.0);
+  // The wash: transparent, the highlight at 13% from 55% of the way down, transparent again.
+  let area = ui.clip_rect();
+  let rect = Rect::from_min_max(
+    pos2(area.left(), top),
+    pos2(area.right(), ui.cursor().top()),
+  );
+  let mid = palette.highlight.gamma_multiply(0.13);
+  let mut mesh = egui::Mesh::default();
+  let stops = [
+    (0.0, Color32::TRANSPARENT),
+    (0.55, mid),
+    (1.0, Color32::TRANSPARENT),
+  ];
+  for (at, colour) in stops {
+    let y = rect.top() + rect.height() * at;
+    mesh.colored_vertex(pos2(rect.left(), y), colour);
+    mesh.colored_vertex(pos2(rect.right(), y), colour);
+  }
+  for row in 0..2u32 {
+    let i = row * 2;
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i + 1, i + 3, i + 2);
+  }
+  ui.painter().set(wash, egui::Shape::mesh(mesh));
+}
+
+/// The kind, the title and the line, laid out top down but pushed down so that their bottom is the cover's.
+fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: bool, width: f32) {
+  let kind_font = style::regular(12.6);
+  let title_font = style::serif(if narrow { 44.8 } else { 61.6 });
+  let line_font = style::regular(14.0);
+  let height = |text: &str, font: &egui::FontId| {
+    ui.painter()
+      .layout(text.to_owned(), font.clone(), Color32::WHITE, width)
+      .size()
+      .y
+  };
+  // `h1{line-height:.95; margin:6px 0 10px}`: the box is 0.95 of the font size per line.
+  let title_h = height(&hero.title, &title_font);
+  let lines = (title_h / title_font.size).round().max(1.0);
+  let title_box = lines * title_font.size * 0.95;
+  let used =
+    height(hero.kind, &kind_font) + 6.0 + title_box + 10.0 + height(&hero.line, &line_font);
+  ui.vertical(|ui| {
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space((side - used - 2.0).max(0.0));
+    ui.label(
+      RichText::new(hero.kind)
+        .font(kind_font)
+        .color(palette.text_2),
+    );
+    ui.add_space(6.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, title_box), Sense::hover());
+    let galley = ui
+      .painter()
+      .layout(hero.title.clone(), title_font, palette.text, width);
+    // The line box is shorter than the glyphs: centre the text in it.
+    let dy = (title_box - galley.size().y) / 2.0;
+    ui.painter()
+      .galley(rect.left_top() + vec2(0.0, dy), galley, palette.text);
+    ui.add_space(10.0);
+    ui.label(
+      RichText::new(&hero.line)
+        .font(line_font)
+        .color(palette.text_2),
+    );
+  });
+}
+
+/// A pill button of the hero's action row: 40 high, 20 of padding, an icon and a word.
+fn pill(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str, primary: bool) -> egui::Response {
+  let colour = if primary {
+    palette.on_accent
+  } else {
+    palette.text
+  };
+  let galley = ui
+    .painter()
+    .layout_no_wrap(label.to_owned(), style::semibold(14.0), colour);
+  let width = 20.0 + 18.0 + 8.0 + galley.size().x + 20.0;
+  let (rect, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+  let id = Id::unique(("collection-pill", label));
+  let response = ui.interact(rect, id, Sense::click());
+  let hover = ui
+    .ctx()
+    .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
+  let fill = if primary {
+    mix(palette.accent, Color32::WHITE, 0.1 * hover)
+  } else {
+    mix(palette.raised_hover, Color32::WHITE, 0.07 * hover)
+  };
+  ui.painter().rect_filled(rect, CornerRadius::same(99), fill);
+  icon.paint(
+    ui.painter(),
+    Rect::from_center_size(
+      pos2(rect.left() + 20.0 + 9.0, rect.center().y),
+      vec2(18.0, 18.0),
+    ),
+    colour,
+  );
+  ui.painter().galley(
+    pos2(
+      rect.left() + 20.0 + 18.0 + 8.0,
+      rect.center().y - galley.size().y / 2.0,
+    ),
+    galley,
+    colour,
+  );
+  response
+}
+
+/// `.acts`: Play, Shuffle, the keep-in-library button, the "more" menu, and the filter at the right.
+fn actions(
+  ui: &mut Ui,
+  palette: &Palette,
+  view: &Arc<CollectionView>,
+  pinned: Option<bool>,
+  state: &mut State,
+  commands: &mut Vec<Command>,
+) {
+  ui.add_space(18.0);
+  ui.horizontal_wrapped(|ui| {
+    ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+    if pill(ui, palette, Icon::Play, "Play", true).clicked() {
+      commands.extend(play_all(view, false));
+    }
+    if pill(ui, palette, Icon::Shuffle, "Shuffle", false).clicked() {
+      commands.extend(play_all(view, true));
+    }
+    match (view.kind, pinned) {
+      (Kind::Playlist, Some(pinned)) => {
+        let tone = if pinned { Tone::On } else { Tone::Plain };
+        let button = IconButton::new(Icon::Pin, 34.0, 20.0, tone)
+          .show(ui, palette, Id::unique("collection-pin"))
+          .on_hover_text(if pinned {
+            "Unpin"
+          } else {
+            "Pin to Home and Library"
+          });
+        if button.clicked() {
+          commands.push(Command::act(Action::SetPlaylistPinned {
+            uri: view.key.clone(),
+            pinned: !pinned,
+          }));
+        }
+      }
+      (Kind::Album | Kind::Artist | Kind::Podcast, _) => {
+        let tone = if view.saved { Tone::Liked } else { Tone::Plain };
+        let (icon, tip) = match (view.kind, view.saved) {
+          (Kind::Artist, true) => (Icon::HeartFilled, "Following · click to unfollow"),
+          (Kind::Artist, false) => (Icon::Heart, "Follow"),
+          (_, true) => (Icon::HeartFilled, "In your library · click to remove"),
+          (_, false) => (Icon::Heart, "Save to your library"),
+        };
+        let button = IconButton::new(icon, 34.0, 20.0, tone)
+          .show(ui, palette, Id::unique("collection-save"))
+          .on_hover_text(tip);
+        if button.clicked() {
+          commands.extend(save_command(view));
+        }
+      }
+      _ => {}
+    }
+    let more = IconButton::new(Icon::More, 34.0, 20.0, Tone::Plain)
+      .show(ui, palette, Id::unique("collection-more"))
+      .on_hover_text("More options");
+    if more.clicked() {
+      if state.swallow {
+        state.swallow = false;
+      } else if matches!(state.popup, Some(Popup::More(_))) {
+        state.popup = None;
+      } else {
+        state.popup = Some(Popup::More(more.rect));
+      }
+    }
+    // `.acts .field{margin-left:auto}`: the filter goes to the right edge when it fits.
+    let fits = ui.available_width() >= FILTER_WIDTH;
+    let field = |ui: &mut Ui, state: &mut State| {
+      let response = super::library::filter_field(
+        ui,
+        palette,
+        &mut state.filter,
+        match view.kind {
+          Kind::Playlist => "Filter in playlist",
+          Kind::Album => "Filter in album",
+          Kind::Podcast => "Filter episodes",
+          _ => "Filter songs",
+        },
+        FILTER_ID,
+        Some("Ctrl+F"),
+      );
+      if std::mem::take(&mut state.focus_filter) {
+        response.request_focus();
+      }
+    };
+    if fits {
+      ui.with_layout(Layout::right_to_left(Align::Center), |ui| field(ui, state));
+    } else {
+      field(ui, state);
+    }
+  });
+  if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
+    state.focus_filter = true;
+    ui.ctx().request_repaint();
+  }
+  ui.add_space(14.0);
+}
+
+const FILTER_ID: &str = "collection-filter";
+/// The room the filter pill needs to sit at the right edge of the action row.
+const FILTER_WIDTH: f32 = 250.0;
+
+/// The artist's albums and related artists as cards under the top tracks.
+fn artist_sections(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  view: &CollectionView,
+  picks: &mut Vec<Pick>,
+) {
+  for (title, cards) in [("Albums", &view.albums), ("Related artists", &view.related)] {
+    if cards.is_empty() {
+      continue;
+    }
+    heading(ui, palette, title, false);
+    cards_grid(ui, palette, covers, cards, picks);
+  }
+}
+
+fn cards_grid(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  cards: &[Card],
+  picks: &mut Vec<Pick>,
+) {
+  let grid = Grid::new(ui.available_width(), Tile::Grid);
+  for row in 0..grid.rows(cards.len()) {
+    grid.row(ui, row, cards.len(), |ui, index| {
+      let card = &cards[index];
+      push_pick(
+        card::tile(ui, palette, covers, card, grid.width, Tile::Grid),
+        card,
+        picks,
+      );
+    });
+  }
+}
+
+/// The open popup, drawn above the page: the "more" menu or the playlist picker.
+fn popups(
+  ui: &mut Ui,
+  palette: &Palette,
+  snapshot: &Snapshot,
+  view: &CollectionView,
+  state: &mut State,
+  commands: &mut Vec<Command>,
+) {
+  let Some(open) = state.popup else { return };
+  let ctx = ui.ctx().clone();
+  let (anchor, width) = match open {
+    Popup::More(anchor) => (anchor, 200.0),
+    Popup::Add(_, anchor) => (anchor, 280.0),
+  };
+  let frame = Frame::new()
+    .fill(palette.popup)
+    .stroke(Stroke::new(1.0, palette.hairline))
+    .corner_radius(10.0)
+    .inner_margin(Margin::same(6))
+    .shadow(Shadow {
+      offset: [0, 20],
+      blur: 40,
+      spread: 0,
+      color: Color32::from_black_alpha(190),
+    });
+  let mut close = false;
+  // The row picker hangs from the button's right end (its buttons sit at the page's right edge),
+  // above the button when the room below is short; the "more" menu hangs from its left.
+  let room = ctx.content_rect().bottom() - anchor.bottom();
+  let above = room < 340.0 && matches!(open, Popup::Add(..));
+  let (pivot, at) = match (open, above) {
+    (Popup::More(_), _) => (
+      egui::Align2::LEFT_TOP,
+      anchor.left_bottom() + vec2(0.0, 6.0),
+    ),
+    (_, false) => (
+      egui::Align2::RIGHT_TOP,
+      anchor.right_bottom() + vec2(0.0, 6.0),
+    ),
+    (_, true) => (
+      egui::Align2::RIGHT_BOTTOM,
+      anchor.right_top() - vec2(0.0, 6.0),
+    ),
+  };
+  let area = Area::new(Id::unique("collection-popup"))
+    .order(Order::Foreground)
+    .pivot(pivot)
+    .fixed_pos(at)
+    .constrain(true)
+    .show(&ctx, |ui| {
+      frame.show(ui, |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        match open {
+          Popup::More(_) => {
+            if menu_item(ui, palette, "Add all to queue") {
+              commands.extend(queue_all(view));
+              close = true;
+            }
+            if menu_item(ui, palette, "Copy link") {
+              ui.ctx().copy_text(link_of(view));
+              close = true;
+            }
+          }
+          Popup::Add(index, _) => {
+            if let Some(command) =
+              picker(ui, palette, snapshot, view, index, &mut state.picker_filter)
+            {
+              commands.push(command);
+              close = true;
+            }
+          }
+        }
+      })
+    });
+  let rect = area.response.rect;
+  let (pressed, at, escape) = ctx.input(|input| {
+    (
+      input.pointer.any_pressed(),
+      input.pointer.interact_pos(),
+      input.key_pressed(Key::Escape),
+    )
+  });
+  // A click opens a popup on its release, so the press of an opening click is long past.
+  if escape || (pressed && at.is_some_and(|p| !rect.contains(p))) {
+    close = true;
+    state.swallow = at.is_some_and(|p| anchor.contains(p));
+  }
+  if close {
+    state.popup = None;
+  }
+}
+
+/// The link Spotify shows for the page.
+pub fn link_of(view: &CollectionView) -> String {
+  let kind = match view.kind {
+    Kind::Playlist => "playlist",
+    Kind::Album => "album",
+    Kind::Artist => "artist",
+    Kind::Podcast => "show",
+    Kind::Liked => return "https://open.spotify.com/collection/tracks".to_owned(),
+  };
+  let id = view.key.rsplit(':').next().unwrap_or(&view.key);
+  format!("https://open.spotify.com/{kind}/{id}")
+}
+
+/// `.morem button`: a full width row that fills under the pointer.
+fn menu_item(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
+  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+  let response = ui.interact(rect, Id::unique(("collection-menu", label)), Sense::click());
+  if response.hovered() {
+    ui.painter()
+      .rect_filled(rect, CornerRadius::same(7), palette.raised);
+  }
+  ui.painter().text(
+    pos2(rect.left() + 10.0, rect.center().y),
+    egui::Align2::LEFT_CENTER,
+    label,
+    style::regular(13.5),
+    palette.text,
+  );
+  response.clicked()
+}
+
+/// The playlists a track may go to, filtered by what is typed; returns the add command for the
+/// one that was picked.
+fn picker(
+  ui: &mut Ui,
+  palette: &Palette,
+  snapshot: &Snapshot,
+  view: &CollectionView,
+  index: usize,
+  filter: &mut String,
+) -> Option<Command> {
+  let library = &snapshot.library;
+  let terms = filter.trim().to_lowercase();
+  let choices: Vec<&Card> = library
+    .playlist_cards()
+    .into_iter()
+    .filter(|card| library.editable.contains(&card.uri) && card.uri != view.key)
+    .filter(|card| terms.is_empty() || card.name.to_lowercase().contains(&terms))
+    .collect();
+  ui.label(
+    RichText::new("Add to playlist")
+      .font(style::medium(11.9))
+      .color(palette.text_2),
+  );
+  ui.add_space(4.0);
+  prefs::field(
+    ui,
+    palette,
+    filter,
+    "Find a playlist",
+    false,
+    true,
+    ui.available_width(),
+  );
+  ui.add_space(4.0);
+  if choices.is_empty() {
+    ui.label(
+      RichText::new(if terms.is_empty() {
+        "You have no playlist to add to."
+      } else {
+        "No playlist matches."
+      })
+      .font(style::regular(12.0))
+      .color(palette.text_2),
+    );
+    return None;
+  }
+  let mut picked = None;
+  egui::ScrollArea::vertical()
+    .max_height(260.0)
+    .auto_shrink([true, true])
+    .show(ui, |ui| {
+      ui.spacing_mut().item_spacing.y = 0.0;
+      for card in choices {
+        if menu_item(ui, palette, &card.name) {
+          picked = table::add_to_playlist(view, index, &card.uri);
+        }
+      }
+    });
+  picked
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::egui_ui::cache::PageKey;
+  use crate::egui_ui::demo;
+  use crate::egui_ui::model::{Cached, Collections};
   use crate::egui_ui::nav::Target;
 
-  #[test]
-  fn the_placeholder_hero_shows_what_the_card_that_opened_the_page_knew() {
-    let page = Page::Album(Target {
-      id: "a".into(),
-      title: "Night Drive".into(),
-      sub: "Oku · 2021".into(),
-      image_url: Some("https://example.org/n.jpg".into()),
-    });
-    let hero = hero(&page, &Snapshot::default());
-    assert_eq!(hero.kind, "Album");
-    assert_eq!(hero.title, "Night Drive");
-    assert_eq!(hero.line, "Oku · 2021");
-    assert_eq!(hero.image_url, Some("https://example.org/n.jpg"));
+  fn page(kind: &str, id: &str) -> Page {
+    let target = Target {
+      id: id.into(),
+      title: "From the card".into(),
+      sub: "12 tracks".into(),
+      image_url: Some("https://example.org/c.jpg".into()),
+    };
+    match kind {
+      "album" => Page::Album(target),
+      "artist" => Page::Artist(target),
+      "podcast" => Page::Podcast(target),
+      _ => Page::Playlist(target),
+    }
+  }
+
+  fn view_of(kind: Kind, key: &str, rows: usize) -> CollectionView {
+    CollectionView {
+      kind,
+      key: key.into(),
+      title: "Engine title".into(),
+      tracks: (0..rows)
+        .map(|n| demo::track(&format!("Song {n}"), "Artist", n as u32))
+        .collect(),
+      total: rows as u32,
+      ..CollectionView::default()
+    }
+  }
+
+  fn snapshot(live: Option<CollectionView>, cached: Option<(CollectionView, bool)>) -> Snapshot {
+    let mut snapshot = Snapshot::default();
+    if let Some(live) = live {
+      let kind = live.kind;
+      let mut slots = Collections::default();
+      *slots.slot_mut(kind) = Some(Arc::new(live));
+      snapshot.collections = Arc::new(slots);
+    }
+    if let Some((view, stale)) = cached {
+      snapshot.cached = Arc::new(Cached::push(&[], view, stale));
+    }
+    snapshot
   }
 
   #[test]
-  fn the_liked_songs_hero_counts_the_songs_from_the_library() {
-    let mut view = Snapshot::default();
-    view.library = std::sync::Arc::new(crate::egui_ui::model::LibraryView {
-      liked_total: 1,
-      ..Default::default()
-    });
-    assert_eq!(hero(&Page::LikedSongs, &view).line, "1 song");
+  fn a_page_shows_the_engines_content_for_its_key_and_otherwise_its_snapshot_then_nothing() {
+    let open = page("playlist", "spotify:playlist:a");
+    let live = view_of(Kind::Playlist, "spotify:playlist:a", 3);
+    let old = view_of(Kind::Playlist, "spotify:playlist:a", 2);
+    let both = snapshot(Some(live.clone()), Some((old.clone(), true)));
+    assert!(matches!(content_of(&open, &both), Content::Live(v) if v.len() == 3));
+    let only_cached = snapshot(None, Some((old.clone(), true)));
+    assert!(matches!(content_of(&open, &only_cached), Content::Cached(v) if v.len() == 2));
+    // Offline the snapshot is all there will be, so it is not stale.
+    let offline = snapshot(None, Some((old, false)));
+    assert!(matches!(content_of(&open, &offline), Content::Live(_)));
+    assert!(matches!(
+      content_of(&open, &Snapshot::default()),
+      Content::Empty
+    ));
+    // The engine's slot holds another playlist: this page has nothing of the engine's.
+    let other = snapshot(Some(view_of(Kind::Playlist, "spotify:playlist:b", 9)), None);
+    assert!(matches!(content_of(&open, &other), Content::Empty));
+  }
+
+  #[test]
+  fn an_engine_answer_with_no_rows_yet_does_not_hide_a_snapshot_that_has_them() {
+    let open = page("playlist", "spotify:playlist:a");
+    let empty = view_of(Kind::Playlist, "spotify:playlist:a", 0);
+    let old = view_of(Kind::Playlist, "spotify:playlist:a", 4);
+    let snapshot = snapshot(Some(empty), Some((old, true)));
+    assert!(matches!(content_of(&open, &snapshot), Content::Cached(v) if v.len() == 4));
+  }
+
+  #[test]
+  fn each_page_kind_looks_in_its_own_slot_and_the_liked_songs_have_a_fixed_key() {
+    let album = page("album", "alb");
+    let snapshot = snapshot(Some(view_of(Kind::Album, "alb", 2)), None);
+    assert!(matches!(content_of(&album, &snapshot), Content::Live(_)));
+    // The same id as a playlist is another page.
+    assert!(matches!(
+      content_of(&page("playlist", "alb"), &snapshot),
+      Content::Empty
+    ));
     assert_eq!(
-      hero(&Page::LikedSongs, &Snapshot::default()).line,
-      "Your saved tracks"
+      key_of(&Page::LikedSongs),
+      Some((Kind::Liked, "liked".to_owned()))
     );
+    assert_eq!(key_of(&Page::Home), None);
+  }
+
+  #[test]
+  fn opening_a_page_reads_its_snapshot_under_the_key_the_engines_view_is_saved_under() {
+    assert_eq!(
+      restore_command(&page("podcast", "show1")),
+      Some(Command::Restore(PageKey::Podcast("show1".into())))
+    );
+    assert_eq!(
+      restore_command(&Page::LikedSongs),
+      Some(Command::Restore(PageKey::Liked))
+    );
+    assert_eq!(restore_command(&Page::Library), None);
+  }
+
+  #[test]
+  fn the_hero_uses_the_engines_title_when_it_has_one_and_the_cards_until_then() {
+    let open = page("album", "alb");
+    let snap = Snapshot::default();
+    let before = hero(&open, &Content::Empty, &snap);
+    assert_eq!(
+      (before.title.as_str(), before.line.as_str()),
+      ("From the card", "12 tracks")
+    );
+    assert_eq!(
+      before.image_url.as_deref(),
+      Some("https://example.org/c.jpg")
+    );
+    let mut full = view_of(Kind::Album, "alb", 2);
+    full.owner = "Oku".into();
+    full.year = "2021".into();
+    let full = Arc::new(full);
+    let after = hero(&open, &Content::Live(&full), &snap);
+    assert_eq!(after.title, "Engine title");
+    assert_eq!(after.line, "2 tracks · 5 min · Oku · 2021");
+  }
+
+  #[test]
+  fn the_meta_line_counts_tracks_and_adds_the_time_only_once_every_row_is_loaded() {
+    let mut view = view_of(Kind::Playlist, "p", 24);
+    view.owner = "you".into();
+    for track in &mut view.tracks {
+      track.duration_ms = 230_000;
+    }
+    assert_eq!(meta_line(&view), "24 tracks · 1 h 32 min · by you");
+    view.has_more = true;
+    view.total = 300;
+    assert_eq!(meta_line(&view), "300 tracks · by you");
+    assert_eq!(long_duration(2_520_000), "42 min");
+  }
+
+  #[test]
+  fn play_starts_the_context_and_shuffle_switches_shuffle_on_first() {
+    let view = view_of(Kind::Album, "alb", 3);
+    assert_eq!(
+      play_all(&view, false),
+      vec![Command::act(Action::PlayContext {
+        uri: "spotify:album:alb".into(),
+        offset: None
+      })]
+    );
+    let shuffled = play_all(&view, true);
+    assert_eq!(shuffled[0], Command::act(Action::SetShuffle(true)));
+    assert_eq!(shuffled.len(), 2);
+    // The liked songs have no context: their URIs play.
+    let liked = view_of(Kind::Liked, "liked", 3);
+    assert!(matches!(
+      play_all(&liked, false).as_slice(),
+      [Command::Act(action)] if matches!(**action, Action::PlayUris { offset: Some(0), .. })
+    ));
+  }
+
+  #[test]
+  fn the_keep_button_saves_or_removes_an_album_follows_an_artist_and_saves_a_show() {
+    let mut album = view_of(Kind::Album, "alb", 1);
+    assert_eq!(
+      save_command(&album),
+      Some(Command::act(Action::SaveAlbum("alb".into())))
+    );
+    album.saved = true;
+    assert_eq!(
+      save_command(&album),
+      Some(Command::act(Action::UnsaveAlbum("alb".into())))
+    );
+    let artist = view_of(Kind::Artist, "art", 1);
+    assert_eq!(
+      save_command(&artist),
+      Some(Command::act(Action::FollowArtist("art".into())))
+    );
+    let show = CollectionView {
+      kind: Kind::Podcast,
+      key: "sh".into(),
+      saved: true,
+      ..CollectionView::default()
+    };
+    assert_eq!(
+      save_command(&show),
+      Some(Command::act(Action::UnsaveShow("sh".into())))
+    );
+    assert_eq!(save_command(&view_of(Kind::Playlist, "p", 1)), None);
+  }
+
+  #[test]
+  fn more_of_a_long_list_is_asked_once_per_length_when_the_last_rows_are_built() {
+    let mut view = view_of(Kind::Playlist, "p", 100);
+    view.has_more = true;
+    let mut asked = 0;
+    assert_eq!(next_page(&view, 20, 100, &mut asked), None);
+    assert_eq!(
+      next_page(&view, 95, 100, &mut asked),
+      Some(Command::act(Action::LoadMore(ListTarget::PlaylistTracks)))
+    );
+    assert_eq!(next_page(&view, 100, 100, &mut asked), None);
+    view.has_more = false;
+    view.tracks.push(demo::track("More", "A", 999));
+    assert_eq!(next_page(&view, 101, 101, &mut asked), None);
+    assert_eq!(next_page(&view_of(Kind::Album, "a", 3), 3, 3, &mut 0), None);
+  }
+
+  #[test]
+  fn the_link_of_a_page_is_the_spotify_web_address() {
+    assert_eq!(
+      link_of(&view_of(Kind::Playlist, "spotify:playlist:abc", 0)),
+      "https://open.spotify.com/playlist/abc"
+    );
+    assert_eq!(
+      link_of(&view_of(Kind::Album, "xyz", 0)),
+      "https://open.spotify.com/album/xyz"
+    );
+  }
+
+  #[test]
+  fn a_page_state_starts_over_on_another_page() {
+    let mut state = State::default();
+    state.sync(&page("playlist", "a"));
+    state.filter = "oku".into();
+    state.sync(&page("playlist", "a"));
+    assert_eq!(state.filter, "oku");
+    state.sync(&page("playlist", "b"));
+    assert!(state.filter.is_empty());
   }
 }

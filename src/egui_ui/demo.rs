@@ -6,10 +6,12 @@
 
 use super::cache::{PageKey, Pages};
 use super::model::{
-  Card, CardKind, HistoryView, HomeView, LibraryView, Node, NowPlaying, PlaybackView, QueueView,
-  Repeat, SavedPlayback, Shelf,
+  Card, CardKind, CollectionView, HistoryView, HomeView, Kind, LibraryView, Node, NowPlaying,
+  PlaybackView, QueueView, Repeat, SavedPlayback, Shelf,
 };
-use crate::core::plugin_api::{DeviceInfo, QueueItemSnapshot, QueueSnapshot, TrackInfo};
+use crate::core::plugin_api::{
+  DeviceInfo, EpisodeInfo, QueueItemSnapshot, QueueSnapshot, TrackInfo,
+};
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::time::Duration;
@@ -341,6 +343,133 @@ pub fn library() -> LibraryView {
       .collect(),
     podcasts_more: false,
     liked_total: 482,
+    // The demo user owns every playlist but the one made by "Marlowe".
+    editable: [
+      "pl0", "pl1", "pl2", "pl3", "pl4", "pl5", "pl6", "rt1", "rt2",
+    ]
+    .iter()
+    .map(|id| format!("spotify:playlist:{id}"))
+    .collect(),
+  }
+}
+
+fn tracks(count: u32, from: u32) -> Vec<TrackInfo> {
+  (from..from + count).map(nth).collect()
+}
+
+fn liked_ids_of(tracks: &[TrackInfo]) -> Vec<String> {
+  tracks
+    .iter()
+    .enumerate()
+    .filter(|(i, _)| i % 5 == 0)
+    .filter_map(|(_, track)| track.id.clone())
+    .collect()
+}
+
+/// A page of the collection `kind` for `key`, the rows filled in by the caller.
+fn page(kind: Kind, key: &str, title: &str, cover: Option<usize>) -> CollectionView {
+  CollectionView {
+    kind,
+    key: key.to_owned(),
+    title: title.to_owned(),
+    image_url: cover.map(cover_url),
+    ..CollectionView::default()
+  }
+}
+
+/// "Late Shift": 240 tracks, so the table has to scroll and virtualise.
+pub fn playlist_page() -> CollectionView {
+  let mut tracks = tracks(240, 0);
+  // The track that plays in the bar is the playlist's first row, so the page shows the playing mark.
+  let playing = playback().view.item.expect("the demo plays a track");
+  tracks[0].name = playing.title;
+  tracks[0].artists = playing.artists;
+  tracks[0].album = playing.album;
+  tracks[0].uri = playing.uri;
+  tracks[0].image_url = playing.image_url;
+  CollectionView {
+    owner: "you".into(),
+    positions: Some((0..tracks.len()).collect()),
+    total: tracks.len() as u32,
+    editable: true,
+    liked: liked_ids_of(&tracks),
+    tracks,
+    ..page(
+      Kind::Playlist,
+      "spotify:playlist:pl0",
+      "Late Shift",
+      Some(10),
+    )
+  }
+}
+
+/// "Glass Orchard" by The Marlowe Set.
+pub fn album_page() -> CollectionView {
+  let mut tracks = tracks(11, 40);
+  for (n, track) in tracks.iter_mut().enumerate() {
+    track.album = "Glass Orchard".into();
+    track.artists = vec!["The Marlowe Set".into()];
+    track.image_url = None;
+    track.track_number = n as u32 + 1;
+  }
+  CollectionView {
+    owner: "The Marlowe Set".into(),
+    year: "2021".into(),
+    total: tracks.len() as u32,
+    saved: true,
+    liked: liked_ids_of(&tracks),
+    tracks,
+    ..page(Kind::Album, "al0", "Glass Orchard", Some(3))
+  }
+}
+
+/// The artist "The Marlowe Set": top tracks, albums and related artists.
+pub fn artist_page() -> CollectionView {
+  let tracks = tracks(10, 60);
+  CollectionView {
+    total: tracks.len() as u32,
+    saved: true,
+    liked: liked_ids_of(&tracks),
+    tracks,
+    albums: albums().into_iter().take(6).collect(),
+    related: library().artists.into_iter().skip(1).take(6).collect(),
+    ..page(Kind::Artist, "ar0", "The Marlowe Set", Some(3))
+  }
+}
+
+/// The show "The Long Fade" with twelve episodes.
+pub fn podcast_page() -> CollectionView {
+  let episodes: Vec<EpisodeInfo> = (0..12u32)
+    .map(|n| EpisodeInfo {
+      id: Some(format!("ep{n:02}")),
+      uri: Some(format!("spotify:episode:ep{n:02}")),
+      name: format!("{}. {}", 12 - n, TITLES[n as usize % TITLES.len()]),
+      duration_ms: 1_500_000 + u64::from(n) * 130_000,
+      show_name: "The Long Fade".into(),
+      description: "A quiet hour about the things that wear down slowly.".into(),
+      release_date: format!("2024-0{}-1{}", 1 + n % 9, n % 9),
+      is_playable: true,
+      resume_point: None,
+      image_url: None,
+    })
+    .collect();
+  CollectionView {
+    owner: "Fen & Hollow".into(),
+    total: episodes.len() as u32,
+    episodes,
+    ..page(Kind::Podcast, "po0", "The Long Fade", Some(8))
+  }
+}
+
+/// The liked songs: sixty of the 482 loaded.
+pub fn liked_page() -> CollectionView {
+  let tracks = tracks(60, 100);
+  CollectionView {
+    total: 482,
+    has_more: true,
+    liked: tracks.iter().filter_map(|t| t.id.clone()).collect(),
+    tracks,
+    ..page(Kind::Liked, "liked", "Liked Songs", None)
   }
 }
 
@@ -353,6 +482,15 @@ pub fn write_pages(dir: &Path) -> Result<()> {
   pages.store(&PageKey::History, &history());
   pages.store(&PageKey::Home, &home());
   pages.store(&PageKey::Library, &library());
+  for view in [
+    playlist_page(),
+    album_page(),
+    artist_page(),
+    podcast_page(),
+    liked_page(),
+  ] {
+    pages.store(&super::collections::page_key(view.kind, &view.key), &view);
+  }
   pages.flush();
   Ok(())
 }
@@ -381,6 +519,23 @@ mod tests {
       pages.load::<LibraryView>(&PageKey::Library),
       Some(library())
     );
+  }
+
+  #[test]
+  fn the_demo_collections_load_back_under_their_keys_with_a_long_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    write_pages(dir.path()).unwrap();
+    let pages = Pages::open(dir.path().to_path_buf(), 64 << 20, Duration::from_millis(1));
+    let load = |key| pages.load::<CollectionView>(&key);
+    let playlist = load(PageKey::Playlist("spotify:playlist:pl0".into())).unwrap();
+    assert!(playlist.len() >= 200 && playlist.editable);
+    assert_eq!(load(PageKey::Album("al0".into())).unwrap().len(), 11);
+    assert!(!load(PageKey::Artist("ar0".into()))
+      .unwrap()
+      .albums
+      .is_empty());
+    assert_eq!(load(PageKey::Podcast("po0".into())).unwrap().len(), 12);
+    assert_eq!(load(PageKey::Liked).unwrap().total, 482);
   }
 
   #[test]

@@ -2,7 +2,7 @@
 //! a [`Snapshot`] out of it at the start of each frame. Commands go the other way, as
 //! [`Inbound`] values over an unbounded channel. Neither side ever waits for the other.
 
-use super::cache::Pages;
+use super::cache::{PageKey, Pages};
 use super::model::Snapshot;
 use super::onboarding::Questions;
 use crate::core::action::Action;
@@ -20,6 +20,9 @@ pub enum Command {
   Answer { seq: u64, yes: bool },
   /// Fetch a page's data again, in the background.
   Load(Load),
+  /// Read a collection page's saved snapshot from disk (the window does this itself, with no
+  /// engine) so the page shows at once while the engine's answer is on its way.
+  Restore(PageKey),
 }
 
 /// The pages whose data the engine refreshes when the window opens them.

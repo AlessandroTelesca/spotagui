@@ -6,7 +6,7 @@
 use super::demo;
 use super::engine_choice;
 use super::model::{
-  ChoiceOption, NowPlaying, Pairing, Phase, PlaybackEngine, Position, Question, RowButton,
+  ChoiceOption, Kind, NowPlaying, Pairing, Phase, PlaybackEngine, Position, Question, RowButton,
   RowValue, SettingRow, SettingsView, Snapshot, Stale,
 };
 use super::publish::soloist_texts;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Marks the restored pages as stale (dimmed) when set, to look at that state.
-const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
+pub(super) const STALE_ENV: &str = "SPOTAGUI_OFFLINE_STALE";
 
 /// Soloist scenarios, a comma separated list (an empty value or `1` means `offer,soloist`):
 /// `offer` the refused-keys notice, `soloist` the Soloist engine plays, `installed` the player is
@@ -263,6 +263,37 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
     Action::ToggleSaveCurrentItem => {
       let view = Arc::make_mut(&mut snapshot.playback);
       view.liked = !view.liked;
+    }
+    Action::ToggleSaveTrack(uri) => {
+      // A track's heart: the liked ids carry the track id, the last part of its URI.
+      let id = uri.rsplit(':').next().unwrap_or(uri).to_owned();
+      let liked = Arc::make_mut(&mut snapshot.liked);
+      if !liked.remove(&id) {
+        liked.insert(id);
+      }
+    }
+    Action::RemoveTrackFromPlaylist {
+      playlist, position, ..
+    } => {
+      // Offline the page is a snapshot read from disk, which has no engine to change it.
+      let cached = Arc::make_mut(&mut snapshot.cached);
+      for held in cached
+        .iter_mut()
+        .filter(|c| c.view.kind == Kind::Playlist && &c.view.key == playlist)
+      {
+        let view = Arc::make_mut(&mut held.view);
+        let at = view
+          .positions
+          .as_ref()
+          .and_then(|p| p.iter().position(|x| x == position));
+        if let Some(at) = at.filter(|&at| at < view.tracks.len()) {
+          view.tracks.remove(at);
+          if let Some(positions) = view.positions.as_mut() {
+            positions.remove(at);
+          }
+          view.total = view.total.saturating_sub(1);
+        }
+      }
     }
     Action::ToggleShuffle => {
       let view = Arc::make_mut(&mut snapshot.playback);
