@@ -7,8 +7,8 @@ use super::demo;
 use super::engine_choice;
 use super::model::{
   ChoiceOption, Kind, LyricsState, LyricsView, NowPlaying, Pairing, PartyPhase, PartyView, Phase,
-  PlaybackEngine, Position, Question, RowButton, RowValue, SettingRow, SettingsView, Snapshot,
-  Stale,
+  PlaybackEngine, Position, PrefsView, Question, RowButton, RowValue, SettingRow, SettingsView,
+  Snapshot, Stale,
 };
 use super::publish::soloist_texts;
 use super::viz::Synthetic;
@@ -168,6 +168,62 @@ pub fn wants_panel() -> bool {
   scenario().is_some_and(|flags| flags.iter().any(|flag| flag == "panel"))
 }
 
+/// `SPOTAGUI_OFFLINE_PREFS`: a comma separated list for the Preferences sheet. `librespot` or
+/// `soloist` picks the engine the quality and cache rows follow (else the Soloist scenario's:
+/// Soloist when it plays), `open` opens the sheet at the start.
+const PREFS_ENV: &str = "SPOTAGUI_OFFLINE_PREFS";
+
+fn prefs_words() -> Vec<String> {
+  std::env::var(PREFS_ENV)
+    .unwrap_or_default()
+    .split(',')
+    .map(|word| word.trim().to_owned())
+    .collect()
+}
+
+/// Whether the variable asks for the sheet to be open at the start.
+pub fn prefs_open() -> bool {
+  prefs_words().iter().any(|word| word == "open")
+}
+
+/// The engine the variable names, if it does.
+fn prefs_engine(words: &[String]) -> Option<&'static str> {
+  words.iter().find_map(|word| match word.as_str() {
+    "librespot" => Some(engine_choice::LIBRESPOT),
+    "soloist" => Some(engine_choice::SOLOIST),
+    _ => None,
+  })
+}
+
+/// The engine's own rows the sheet shows besides the Soloist setup, with the values a user
+/// who changed nothing would see (the audio cache off, the counter and Discord on).
+fn demo_prefs() -> PrefsView {
+  let settings = &crate::core::i18n::Language::En.strings().settings;
+  let switch = |id: &str, name: &str, description: &str, on: bool| {
+    Some(demo_row(id, name, description, RowValue::Bool(on)))
+  };
+  PrefsView {
+    audio_cache: switch(
+      super::publish::AUDIO_CACHE,
+      settings.behavior_streaming_audio_cache_name,
+      settings.behavior_streaming_audio_cache_description,
+      false,
+    ),
+    song_count: switch(
+      super::publish::SONG_COUNT,
+      settings.behavior_enable_global_song_count_name,
+      settings.behavior_enable_global_song_count_description,
+      true,
+    ),
+    discord: switch(
+      super::publish::DISCORD,
+      settings.behavior_enable_discord_rpc_name,
+      settings.behavior_enable_discord_rpc_description,
+      true,
+    ),
+  }
+}
+
 const DEMO_PATH: &str = "/home/demo/.local/state/spotatui/soloist-bin/soloist";
 
 fn demo_row(id: &str, name: &str, description: &str, value: RowValue) -> SettingRow {
@@ -300,7 +356,7 @@ pub fn seed(snapshot: &mut Snapshot) {
   snapshot.party = Arc::new(demo_party(party.trim()));
 }
 
-fn seed_with(snapshot: &mut Snapshot, flags: &[String]) {
+pub fn seed_with(snapshot: &mut Snapshot, flags: &[String]) {
   snapshot.phase = Arc::new(Phase::Running);
   if std::env::var_os(STALE_ENV).is_none() {
     snapshot.stale = Stale::default();
@@ -310,6 +366,14 @@ fn seed_with(snapshot: &mut Snapshot, flags: &[String]) {
   // are the demo's "nothing set up" ones, so the setup page can still be opened.
   let has = |flag: &str| flags.iter().any(|f| f == flag);
   snapshot.settings = Arc::new(demo_settings(flags));
+  snapshot.prefs = Arc::new(demo_prefs());
+  if let Some(engine) = prefs_engine(&prefs_words()) {
+    set_row(
+      snapshot,
+      super::soloist::ENGINE,
+      &SettingInput::Text(engine.to_owned()),
+    );
+  }
   if has("soloist") {
     Arc::make_mut(&mut snapshot.playback).engine = Some(PlaybackEngine::Soloist);
   }
@@ -470,7 +534,10 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
       }
     }
     Action::Search(query) => snapshot.search = Arc::new(demo::search(query)),
-    Action::SetSetting { id, value } => set_row(snapshot, id, value),
+    Action::SetSetting { id, value } => {
+      set_row(snapshot, id, value);
+      set_pref(snapshot, id, value);
+    }
     Action::PressSettingButton { id } if id == super::soloist::PATH => {
       let view = Arc::make_mut(&mut snapshot.settings);
       if let Some(button) = view
@@ -526,6 +593,25 @@ fn set_row(snapshot: &mut Snapshot, id: &str, input: &SettingInput) {
     (RowValue::Choice { value, .. }, SettingInput::Text(text)) => *value = text.clone(),
     (RowValue::Secret { set }, SettingInput::Text(text)) => *set = !text.trim().is_empty(),
     _ => {}
+  }
+}
+
+/// A switch of the Preferences sheet set in memory.
+fn set_pref(snapshot: &mut Snapshot, id: &str, input: &SettingInput) {
+  let SettingInput::Bool(on) = input else {
+    return;
+  };
+  let prefs = Arc::make_mut(&mut snapshot.prefs);
+  for row in [
+    &mut prefs.audio_cache,
+    &mut prefs.song_count,
+    &mut prefs.discord,
+  ]
+  .into_iter()
+  .flatten()
+  .filter(|row| row.id == id)
+  {
+    row.value = RowValue::Bool(*on);
   }
 }
 

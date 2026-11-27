@@ -40,8 +40,6 @@ pub enum Go {
   Back,
   Forward,
   Tab(Tab),
-  /// The "Playback engine…" link.
-  Engine,
   /// The search box opens a page.
   Open(Page),
   /// The search box asks the engine for something (play a track, search).
@@ -68,8 +66,6 @@ pub struct Props<'a> {
   pub busy: bool,
   /// The words next to the dot.
   pub sync_text: &'a str,
-  /// The engine page can be opened (Soloist exists for this system).
-  pub engine_link: bool,
 }
 
 pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) -> Vec<Go> {
@@ -99,7 +95,7 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
       }
       if !narrow {
         ui.add_space(12.0);
-        let width = omni_width(ui.available_width(), right_group(ui, props));
+        let width = omni_width(ui.available_width(), right_group());
         omni::show(
           ui,
           palette,
@@ -112,17 +108,18 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
       }
       ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = GAP;
+        // The mock's order, from the right: Preferences, then the keyboard shortcuts.
+        let prefs = IconButton::new(Icon::Gear, HELP, 20.0, Tone::Plain)
+          .show(ui, palette, ui.scope_id().with("prefs"))
+          .on_hover_text("Preferences");
+        if prefs.clicked() {
+          go.push(Go::Run(Cmd::Preferences));
+        }
         let help = IconButton::new(Icon::Help, HELP, 20.0, Tone::Plain)
           .show(ui, palette, ui.scope_id().with("help"))
           .on_hover_text("Keyboard shortcuts (?)");
         if help.clicked() {
           go.push(Go::Run(Cmd::Cheat));
-        }
-        if props.engine_link {
-          let link = ui.link(RichText::new("Playback engine…").font(style::regular(13.0)));
-          if link.clicked() {
-            go.push(Go::Engine);
-          }
         }
       });
     });
@@ -155,19 +152,9 @@ pub fn show(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) ->
   go
 }
 
-/// The width of what sits right of the box: the `?` button and, when there is one, the link.
-fn right_group(ui: &Ui, props: &Props) -> f32 {
-  let link = if props.engine_link {
-    let galley = ui.painter().layout_no_wrap(
-      "Playback engine…".to_owned(),
-      style::regular(13.0),
-      Color32::WHITE,
-    );
-    galley.size().x + GAP
-  } else {
-    0.0
-  };
-  HELP + link
+/// The width of what sits right of the box: the `?` and the gear button and the gap between.
+fn right_group() -> f32 {
+  2.0 * HELP + GAP
 }
 
 /// The box and an equal spacer share what the nav buttons and the right group leave (the mock's
@@ -293,10 +280,11 @@ mod tests {
 
   #[test]
   fn the_box_shares_the_free_width_with_an_equal_spacer_and_stays_between_300_and_460() {
-    // Free 800 beside the nav buttons, the link (about 120) and the help button.
-    let right = HELP + 120.0 + GAP;
+    // Free 800 beside the nav buttons and the two icon buttons.
+    let right = right_group();
+    // The mock has four icon buttons at the right and spotagui two, so its box is wider here.
     let at_1200 = omni_width(800.0, right);
-    assert!((at_1200 - 320.0).abs() < 15.0, "{at_1200}");
+    assert!((at_1200 - 354.0).abs() < 1.0, "{at_1200}");
     assert_eq!(omni_width(500.0, right), OMNI_MIN);
     assert_eq!(omni_width(2000.0, right), OMNI_MAX);
     assert!(omni_width(1000.0, right) > omni_width(800.0, right));
@@ -324,7 +312,6 @@ mod tests {
       history,
       busy: false,
       sync_text: "Up to date",
-      engine_link: false,
     };
     for events in frames {
       let input = egui::RawInput {

@@ -1,29 +1,27 @@
 //! The content area: the pages with their top strip once the engine runs; before that (and while
 //! boot asks a question) the connection state, whatever boot is saying or asking (the Spotify
-//! pairing link, a yes/no question) and the engine's status line. The Soloist setup panel
-//! replaces whichever is showing.
+//! pairing link, a yes/no question) and the engine's status line. The Preferences sheet, with the
+//! Soloist setup in it, is the shell's; this module only asks for it to open.
 
 use super::cache::Covers;
 use super::engine_choice;
 use super::link::Command;
 use super::model::{ConnectionView, OnboardingView, Phase, PlaybackEngine, Snapshot, StatusView};
 use super::pages;
-use super::soloist;
 use super::style::{self, Palette};
 use super::widgets::prefs::{self, Pill};
-use super::widgets::{Icon, IconButton, Tone};
 use crate::core::action::Action;
-use eframe::egui::{Frame, Id, Key, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{Frame, Margin, RichText, ScrollArea, Ui};
 use std::time::Instant;
 
 /// What the content area remembers between frames.
 #[derive(Default)]
 pub struct State {
-  /// The Soloist setup panel replaces the page.
-  pub soloist_open: bool,
-  pub soloist: soloist::State,
-  /// The panel has opened by itself in this run (it does so once, and the user can close it).
+  /// The Preferences sheet has opened by itself in this run (it does so once, and the user can
+  /// close it).
   pub auto_opened: bool,
+  /// A notice or the boot screen's link asked for the Preferences sheet; the shell takes it.
+  pub open_prefs: bool,
   /// The open page and the history behind it.
   pub pages: pages::State,
 }
@@ -51,16 +49,13 @@ pub fn show(
     && engine_choice::open_panel_now(&view.settings, state.auto_opened)
   {
     state.auto_opened = true;
-    state.soloist_open = true;
-  }
-  if state.soloist_open {
-    return padded(ui, |ui| soloist_page(ui, view, state, palette));
+    state.open_prefs = true;
   }
   if *view.phase != Phase::Running || view.onboarding.pending.is_some() {
     return padded(ui, |ui| boot_page(ui, view, state, palette));
   }
   let mut commands = Vec::new();
-  let mut soloist_open = state.soloist_open;
+  let mut open_prefs = false;
   let outcome = pages::show(
     ui,
     view,
@@ -72,12 +67,12 @@ pub fn show(
     at,
     &mut |ui| {
       padded(ui, |ui| {
-        show_soloist_notices(ui, &view.status, &mut soloist_open, palette, &mut commands);
+        show_soloist_notices(ui, &view.status, &mut open_prefs, palette, &mut commands);
         status(ui, palette, &view.status);
       });
     },
   );
-  state.soloist_open = soloist_open || outcome.open_engine;
+  state.open_prefs |= open_prefs;
   commands.extend(outcome.commands);
   commands
 }
@@ -110,10 +105,10 @@ fn boot_page(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette)
             if setup_link {
               // A quiet link, not a button: the setup is a page of its own.
               if ui
-                .link(RichText::new("Playback engine…").font(style::regular(13.0)))
+                .link(RichText::new("Preferences…").font(style::regular(13.0)))
                 .clicked()
               {
-                state.soloist_open = true;
+                state.open_prefs = true;
               }
             }
           });
@@ -127,7 +122,7 @@ fn boot_page(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette)
           show_soloist_notices(
             ui,
             &view.status,
-            &mut state.soloist_open,
+            &mut state.open_prefs,
             palette,
             &mut commands,
           );
@@ -144,40 +139,6 @@ pub fn device_line(device: &str, engine: Option<PlaybackEngine>) -> String {
     Some(engine) => format!("Playing on {device} · {}", engine.name()),
     None => format!("Playing on {device}"),
   }
-}
-
-/// The setup page: a close control and Escape (unless a text field is being edited) lead back.
-fn soloist_page(
-  ui: &mut Ui,
-  view: &Snapshot,
-  state: &mut State,
-  palette: &Palette,
-) -> Vec<Command> {
-  let mut close = !state.soloist.editing() && ui.input(|input| input.key_pressed(Key::Escape));
-  ui.horizontal(|ui| {
-    let button = IconButton::new(Icon::Close, 34.0, 20.0, Tone::Plain)
-      .show(ui, palette, Id::unique("soloist-close"))
-      .on_hover_text("Close (Esc)");
-    close |= button.clicked();
-    ui.label(
-      RichText::new("Close")
-        .font(style::regular(13.0))
-        .color(palette.text_2),
-    );
-  });
-  if close {
-    state.soloist_open = false;
-    // The typed key does not outlive the page.
-    state.soloist = soloist::State::default();
-    return Vec::new();
-  }
-  let mut commands = Vec::new();
-  ScrollArea::vertical()
-    .auto_shrink([false, false])
-    .show(ui, |ui| {
-      commands = soloist::show(ui, view, palette, &mut state.soloist);
-    });
-  commands
 }
 
 /// A quiet notice about Soloist, the one action its Dismiss button sends, and whether it offers
@@ -218,7 +179,7 @@ pub fn soloist_notices(status: &StatusView) -> Vec<Notice> {
 fn show_soloist_notices(
   ui: &mut Ui,
   status: &StatusView,
-  soloist_open: &mut bool,
+  open_prefs: &mut bool,
   palette: &Palette,
   commands: &mut Vec<Command>,
 ) {
@@ -235,7 +196,7 @@ fn show_soloist_notices(
         if notice.set_up
           && prefs::pill_button(ui, palette, "Set up Soloist", true, Pill::Primary).clicked()
         {
-          *soloist_open = true;
+          *open_prefs = true;
         }
         if prefs::pill_button(ui, palette, "Dismiss", true, Pill::Quiet).clicked() {
           commands.push(Command::act(notice.dismiss.clone()));
@@ -418,7 +379,6 @@ pub fn split_links(line: &str) -> Vec<Part<'_>> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::egui_ui::viz::VizSlot;
 
   #[test]
   fn an_address_in_a_pairing_line_becomes_a_link_between_two_texts() {
@@ -504,76 +464,6 @@ mod tests {
     assert!(notices[0].text.contains("“spotagui”"));
     assert_eq!(notices[0].dismiss, Action::DismissSoloistPairing);
     assert!(!notices[0].set_up);
-  }
-
-  fn run_page(state: &mut State, events: Vec<eframe::egui::Event>) {
-    use eframe::egui::{Context, Pos2, Rect};
-    let ctx = Context::default();
-    style::install(&ctx);
-    let input = eframe::egui::RawInput {
-      screen_rect: Some(Rect::from_min_size(
-        Pos2::ZERO,
-        eframe::egui::vec2(800.0, 600.0),
-      )),
-      events,
-      ..Default::default()
-    };
-    let view = Snapshot::default();
-    let mut output = ctx.run_ui(input, |ui| {
-      show(
-        ui,
-        &view,
-        state,
-        &Covers::off(),
-        &Palette::NEUTRAL,
-        &pages::LyricsEnv {
-          track: None,
-          offset_ms: 0,
-        },
-        &pages::VizEnv {
-          slot: &VizSlot::default(),
-          style: crate::egui_ui::settings::VizStyle::Bars,
-          synthetic: None,
-        },
-        Instant::now(),
-      );
-    });
-    output.textures_delta.clear();
-  }
-
-  fn escape() -> eframe::egui::Event {
-    eframe::egui::Event::Key {
-      key: Key::Escape,
-      physical_key: Some(Key::Escape),
-      pressed: true,
-      repeat: false,
-      modifiers: eframe::egui::Modifiers::NONE,
-    }
-  }
-
-  #[test]
-  fn escape_closes_the_soloist_page_and_drops_a_typed_key_but_not_while_the_key_field_is_edited() {
-    let mut state = State {
-      soloist_open: true,
-      soloist: soloist::State::typed("half-typed"),
-      auto_opened: true,
-      ..State::default()
-    };
-    run_page(&mut state, vec![escape()]);
-    assert!(!state.soloist_open);
-    assert!(
-      state.soloist.is_empty(),
-      "the typed key must not outlive the page"
-    );
-    // While the field has the focus, Escape only leaves the field.
-    let mut state = State {
-      soloist_open: true,
-      soloist: soloist::State::editing_with("x"),
-      auto_opened: true,
-      ..State::default()
-    };
-    run_page(&mut state, vec![escape()]);
-    assert!(state.soloist_open);
   }
 
   #[test]

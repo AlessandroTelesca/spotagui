@@ -10,8 +10,9 @@ use super::link::Shared;
 use super::model::{
   quality_label, ChoiceOption, CollectionView, Collections, ConnectionView, HistoryView, HomeView,
   Kind, LibraryView, LyricLine, LyricsState, LyricsView, NowPlaying, Pairing, PartyPhase,
-  PartyView, PlaybackEngine, PlaybackView, Position, QueueView, Repeat, RowButton, RowValue,
-  SavedPlayback, SearchView, SettingRow, SettingsView, Snapshot, SoloistTexts, StatusView,
+  PartyView, PlaybackEngine, PlaybackView, Position, PrefsView, QueueView, Repeat, RowButton,
+  RowValue, SavedPlayback, SearchView, SettingRow, SettingsView, Snapshot, SoloistTexts,
+  StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
@@ -195,6 +196,7 @@ pub struct Publisher {
   position: Option<Position>,
   playback: Option<Arc<PlaybackView>>,
   settings: Option<Arc<SettingsView>>,
+  prefs: Option<Arc<PrefsView>>,
 }
 
 impl Publisher {
@@ -206,6 +208,7 @@ impl Publisher {
       position: None,
       playback: None,
       settings: None,
+      prefs: None,
     }
   }
 
@@ -286,6 +289,13 @@ impl Publisher {
     if let Some(view) = &settings {
       self.settings = Some(Arc::clone(view));
     }
+    let prefs = (changes.settings || changes.connection)
+      .then(|| prefs_view(app))
+      .filter(|view| self.prefs.as_deref() != Some(view))
+      .map(Arc::new);
+    if let Some(view) = &prefs {
+      self.prefs = Some(Arc::clone(view));
+    }
     let connection = changes.connection.then(|| Arc::new(connection_view(app)));
     // The failure text lives in the status and the Spotify session in the connection; a rebuild
     // that came out the same publishes nothing.
@@ -337,6 +347,9 @@ impl Publisher {
       }
       if let Some(view) = settings {
         snapshot.settings = view;
+      }
+      if let Some(view) = prefs {
+        snapshot.prefs = view;
       }
       if let Some(view) = connection {
         snapshot.connection = view;
@@ -524,6 +537,31 @@ fn playback_view(app: &App) -> PlaybackView {
         snapshot.metadata.image_url.as_deref(),
       )
     }),
+    context_label: snapshot.as_ref().and_then(|snapshot| {
+      context_label(
+        snapshot.context_uri.as_deref(),
+        app.all_playlists(),
+        &snapshot.metadata.album,
+      )
+    }),
+  }
+}
+
+/// What the playing context is called: a playlist by its name in the library, an album by the
+/// playing track's album. `None` for a context the engine knows no name of.
+fn context_label(
+  uri: Option<&str>,
+  playlists: &[PlaylistInfo],
+  album: &str,
+) -> Option<(String, String)> {
+  let uri = uri?;
+  match uri.split(':').nth(1)? {
+    "playlist" => playlists
+      .iter()
+      .find(|playlist| playlist.uri == uri)
+      .map(|playlist| ("playlist".to_owned(), playlist.name.clone())),
+    "album" if !album.is_empty() => Some(("album".to_owned(), album.to_owned())),
+    _ => None,
   }
 }
 
@@ -647,6 +685,40 @@ pub fn soloist_texts(strings: &crate::core::i18n::Strings, device: &str) -> Solo
   }
 }
 
+/// The schema row `id` as a view row, with its option labels, the engine's hint when its
+/// requirement is not met and its button.
+fn row_of(app: &App, items: &[SettingItem], id: &str) -> Option<SettingRow> {
+  let item = items.iter().find(|item| item.id == id)?;
+  let strings = app.strings();
+  let hint = app
+    .availability(crate::core::app::setting_requirement(&item.id))
+    .localized_hint(strings);
+  let label_of = |id: &str, option: &str| strings.settings.option_label(id, option).to_owned();
+  Some(setting_row(
+    item,
+    label_of,
+    hint,
+    app
+      .setting_button_label(&item.id)
+      .map(|(label, busy)| (label.to_owned(), busy)),
+  ))
+}
+
+/// The engine settings of the Preferences page that the Soloist setup does not carry: the
+/// librespot audio cache, the global song counter and Discord Rich Presence.
+pub const AUDIO_CACHE: &str = "behavior.streaming_audio_cache";
+pub const SONG_COUNT: &str = "behavior.enable_global_song_count";
+pub const DISCORD: &str = "behavior.enable_discord_rpc";
+
+pub fn prefs_view(app: &App) -> PrefsView {
+  let items = app.behavior_setting_items();
+  PrefsView {
+    audio_cache: row_of(app, &items, AUDIO_CACHE),
+    song_count: row_of(app, &items, SONG_COUNT),
+    discord: row_of(app, &items, DISCORD),
+  }
+}
+
 /// The settings rows of the Soloist setup, with their option labels and availability from the
 /// engine's schema, and the Soloist state beside them.
 pub fn settings_view(app: &App) -> SettingsView {
@@ -654,21 +726,7 @@ pub fn settings_view(app: &App) -> SettingsView {
   let strings = app.strings();
   let rows: Vec<SettingRow> = SOLOIST_ROWS
     .iter()
-    .filter_map(|id| items.iter().find(|item| item.id == *id))
-    .map(|item| {
-      let hint = app
-        .availability(crate::core::app::setting_requirement(&item.id))
-        .localized_hint(strings);
-      let label_of = |id: &str, option: &str| strings.settings.option_label(id, option).to_owned();
-      setting_row(
-        item,
-        label_of,
-        hint,
-        app
-          .setting_button_label(&item.id)
-          .map(|(label, busy)| (label.to_owned(), busy)),
-      )
-    })
+    .filter_map(|id| row_of(app, &items, id))
     .collect();
   let device = app.user_config.behavior.streaming_device_name.clone();
   let installed = rows.iter().any(|row| {
@@ -1102,6 +1160,94 @@ mod tests {
     app.set_status_message("hello", 5);
     publisher.publish(&app, Instant::now());
     assert!(Arc::ptr_eq(&first, &shared.snapshot().settings));
+  }
+
+  #[test]
+  fn the_prefs_view_reflects_each_published_engine_setting() {
+    let mut app = App::default();
+    app.spotify_connected = true;
+    let view = prefs_view(&app);
+    let on = |row: &Option<SettingRow>| match row.as_ref().unwrap().value {
+      RowValue::Bool(on) => on,
+      ref other => panic!("not a switch: {other:?}"),
+    };
+    let behavior = &app.user_config.behavior;
+    assert_eq!(on(&view.audio_cache), behavior.streaming_audio_cache);
+    assert_eq!(on(&view.song_count), behavior.enable_global_song_count);
+    assert_eq!(on(&view.discord), behavior.enable_discord_rpc);
+    // Each one follows the config on its own.
+    let flipped = !behavior.streaming_audio_cache;
+    app.user_config.behavior.streaming_audio_cache = flipped;
+    let view = prefs_view(&app);
+    assert_eq!(on(&view.audio_cache), flipped);
+    assert_eq!(
+      on(&view.song_count),
+      app.user_config.behavior.enable_global_song_count
+    );
+    let flipped = !app.user_config.behavior.enable_global_song_count;
+    app.user_config.behavior.enable_global_song_count = flipped;
+    assert_eq!(on(&prefs_view(&app).song_count), flipped);
+    let flipped = !app.user_config.behavior.enable_discord_rpc;
+    app.user_config.behavior.enable_discord_rpc = flipped;
+    assert_eq!(on(&prefs_view(&app).discord), flipped);
+    let audio = prefs_view(&app).audio_cache.unwrap();
+    assert_eq!(audio.id, AUDIO_CACHE);
+    assert!(audio.enabled && audio.hint.is_none());
+  }
+
+  #[test]
+  fn the_audio_cache_row_is_off_with_the_engines_hint_until_there_is_a_session() {
+    let app = App::default();
+    let row = prefs_view(&app).audio_cache.unwrap();
+    assert!(!row.enabled);
+    assert!(row.hint.is_some());
+    // The counter and Discord need no session.
+    let view = prefs_view(&app);
+    assert!(view.song_count.unwrap().enabled);
+    assert!(view.discord.unwrap().enabled);
+  }
+
+  #[test]
+  fn a_changed_setting_publishes_a_new_prefs_view_and_an_unchanged_one_keeps_the_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    let shared = Shared::new(eframe::egui::Context::default());
+    let mut publisher = Publisher::new(Arc::clone(&shared), pages);
+    let mut app = App::default();
+    publisher.publish(&app, Instant::now());
+    let first = shared.snapshot().prefs;
+    assert!(first.discord.is_some());
+    app.set_status_message("hello", 5);
+    publisher.publish(&app, Instant::now());
+    assert!(Arc::ptr_eq(&first, &shared.snapshot().prefs));
+  }
+
+  #[test]
+  fn the_playing_contexts_name_is_a_playlists_library_name_or_the_albums_name() {
+    let playlists = vec![PlaylistInfo {
+      generated_name: None,
+      uri: "spotify:playlist:p1".into(),
+      name: "Road Trip".into(),
+      owner: "Me".into(),
+      track_count: 3,
+      id: Some("p1".into()),
+      owner_id: None,
+      collaborative: false,
+      public: None,
+      image_url: None,
+    }];
+    let label = |uri| context_label(uri, &playlists, "Blue Hour");
+    assert_eq!(
+      label(Some("spotify:playlist:p1")),
+      Some(("playlist".into(), "Road Trip".into()))
+    );
+    assert_eq!(
+      label(Some("spotify:album:a1")),
+      Some(("album".into(), "Blue Hour".into()))
+    );
+    assert_eq!(label(Some("spotify:playlist:other")), None);
+    assert_eq!(label(Some("spotify:artist:x")), None);
+    assert_eq!(label(None), None);
   }
 
   #[test]

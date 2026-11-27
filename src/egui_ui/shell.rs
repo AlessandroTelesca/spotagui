@@ -10,8 +10,9 @@ use super::model::{Phase, Snapshot};
 use super::nav::Page;
 use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
+use super::settings::Colouring;
 use super::theme::Theme;
-use super::{bar, cheat, content, now, style};
+use super::{bar, cheat, content, now, prefs, style};
 use crate::core::action::Action;
 use eframe::egui::{CentralPanel, Color32, Context, Panel, Popup, Stroke, Ui};
 use std::time::Instant;
@@ -41,6 +42,8 @@ pub struct State {
   pub fullscreen: Fullscreen,
   /// The key cheat sheet is open.
   pub cheat: bool,
+  /// The Preferences sheet (with the Soloist setup in it).
+  pub prefs: prefs::State,
   /// A text field had the keyboard when the last frame ended.
   typing: bool,
   /// The link and selection colours the context style carries now: popups take that style, so
@@ -49,10 +52,9 @@ pub struct State {
 }
 
 impl State {
-  /// The pages (and their search box) are what the content area shows, not the boot screen or
-  /// the Soloist setup.
+  /// The pages (and their search box) are what the content area shows, not the boot screen.
   fn pages_showing(&self, view: &Snapshot) -> bool {
-    !self.content.soloist_open && *view.phase == Phase::Running && view.onboarding.pending.is_none()
+    *view.phase == Phase::Running && view.onboarding.pending.is_none()
   }
 
   /// Runs what a key or the search box's command list asked for.
@@ -103,7 +105,8 @@ impl State {
     }
     let pages = self.pages_showing(view);
     let go = |this: &mut State, page: Page, out: &mut Vec<Command>| {
-      this.content.soloist_open = false;
+      // As in the mock, going to a page closes the sheet.
+      this.prefs.close(ctx);
       out.extend(this.content.pages.open(page, view, at));
     };
     match cmd {
@@ -113,6 +116,13 @@ impl State {
       Cmd::ShowHistory => self.now.tab = now::Tab::History,
       Cmd::Devices => bar::toggle_devices(ctx, out),
       Cmd::Cheat => self.cheat = true,
+      Cmd::Preferences if *view.phase == Phase::Running => self.prefs.toggle(ctx),
+      // Escape and Back close the sheet before anything else: it is the thing on top.
+      Cmd::Escape | Cmd::GoBack
+        if self.prefs.open && !self.prefs.editing() && !Popup::is_any_open(ctx) =>
+      {
+        self.prefs.close(ctx);
+      }
       Cmd::Lyrics => go(self, Page::Lyrics, out),
       Cmd::Visualizer => go(self, Page::Visualizer, out),
       Cmd::VizStyle => out.push(Command::ToggleVizStyle),
@@ -168,6 +178,7 @@ pub fn show(
   covers: &Covers,
   theme: &Theme,
   lyrics_offset_ms: i64,
+  colouring: Colouring,
   viz: &VizEnv,
   at: Instant,
 ) -> Vec<Command> {
@@ -239,6 +250,7 @@ pub fn show(
   let side = column.response.rect;
   ui.painter()
     .vline(side.right() - 0.5, side.y_range(), hairline);
+  let page_before = state.content.pages.nav.current().clone();
   CentralPanel::default()
     .frame(style::content_frame())
     .show(ui, |ui| {
@@ -266,6 +278,29 @@ pub fn show(
         at,
       ));
     });
+  // A page opened from the strip or a card closes the sheet too, as in the mock.
+  if std::mem::take(&mut state.content.open_prefs) {
+    state.prefs.open(ui.ctx());
+  } else if *state.content.pages.nav.current() != page_before {
+    state.prefs.close(ui.ctx());
+  }
+  if *view.phase == Phase::Running {
+    let env = prefs::Env {
+      colouring,
+      lyrics_offset_ms,
+      viz_style: viz.style,
+      page: state.content.pages.nav.current(),
+      resolved: theme.resolved,
+    };
+    let sheet = prefs::show(ui.ctx(), view, &mut state.prefs, palette, &env);
+    commands.extend(sheet.commands);
+    if sheet.close {
+      state.prefs.close(ui.ctx());
+    }
+    for cmd in sheet.asked {
+      state.run(cmd, view, at, ui.ctx(), &mut commands);
+    }
+  }
   for cmd in state
     .content
     .pages
@@ -420,13 +455,45 @@ mod tests {
   }
 
   #[test]
-  fn escape_leaves_the_page_alone_while_the_soloist_setup_is_open() {
+  fn the_preferences_command_opens_the_sheet_and_escape_or_back_close_it_before_leaving_a_page() {
     let mut state = State::default();
     let view = running();
     run(&mut state, &view, Cmd::Library);
-    state.content.soloist_open = true;
+    run(&mut state, &view, Cmd::Preferences);
+    assert!(state.prefs.open);
     run(&mut state, &view, Cmd::Escape);
+    assert!(!state.prefs.open);
     assert_eq!(*state.content.pages.nav.current(), Page::Library);
+    // The command toggles; Back leaves the sheet and not the page, too.
+    run(&mut state, &view, Cmd::Preferences);
+    run(&mut state, &view, Cmd::Preferences);
+    assert!(!state.prefs.open);
+    run(&mut state, &view, Cmd::Preferences);
+    run(&mut state, &view, Cmd::GoBack);
+    assert!(!state.prefs.open);
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
+    // Going to a page closes it, as in the mock.
+    run(&mut state, &view, Cmd::Preferences);
+    run(&mut state, &view, Cmd::Lyrics);
+    assert!(!state.prefs.open);
+    assert_eq!(*state.content.pages.nav.current(), Page::Lyrics);
+  }
+
+  #[test]
+  fn the_preferences_command_does_nothing_before_the_engine_runs() {
+    let mut state = State::default();
+    run(&mut state, &Snapshot::default(), Cmd::Preferences);
+    assert!(!state.prefs.open);
+  }
+
+  #[test]
+  fn escape_leaves_the_sheet_alone_while_the_soloist_key_is_being_edited() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Preferences);
+    state.prefs.soloist = crate::egui_ui::soloist::State::editing_with("x");
+    run(&mut state, &view, Cmd::Escape);
+    assert!(state.prefs.open);
   }
 
   #[test]
@@ -535,6 +602,7 @@ mod tests {
       app: Palette::NEUTRAL,
       page: Palette::NEUTRAL,
       track: None,
+      resolved: Default::default(),
     };
     let viz = VizEnv {
       slot,
@@ -543,7 +611,17 @@ mod tests {
     };
     let covers = Covers::off();
     let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
-      show(ui, &view, state, &covers, &theme, 0, &viz, Instant::now());
+      show(
+        ui,
+        &view,
+        state,
+        &covers,
+        &theme,
+        0,
+        Colouring::PlaylistFirst,
+        &viz,
+        Instant::now(),
+      );
     });
     output.textures_delta.clear();
   }

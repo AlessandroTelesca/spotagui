@@ -16,7 +16,7 @@ const ROW_PAD: f32 = 8.0;
 /// `.prow`: `gap:12px`.
 const ROW_GAP: f32 = 12.0;
 /// Under this width the control moves below its label instead of beside it.
-const STACK_BELOW: f32 = 460.0;
+const STACK_BELOW: f32 = 380.0;
 const PILL_HEIGHT: f32 = 30.0;
 
 /// How a note under a row's description reads.
@@ -61,7 +61,7 @@ pub fn control_width(row_width: f32) -> f32 {
 /// A description line: 14 px x .85 x 1.45 in the mock, about 17 px.
 const DESCRIPTION_LINE: f32 = 17.0;
 /// The label column keeps at least this much before the control moves below it.
-const LABEL_MIN: f32 = 220.0;
+const LABEL_MIN: f32 = 200.0;
 /// ...a row with only a name needs just room for the name.
 const NAME_MIN: f32 = 110.0;
 
@@ -539,8 +539,8 @@ mod tests {
   #[test]
   fn a_control_leaves_the_label_column_at_least_the_minimum_and_otherwise_drops_below() {
     assert!(!is_stacked(640.0, 300.0, false));
-    assert!(is_stacked(640.0, 420.0, false));
-    assert!(is_stacked(400.0, 100.0, false));
+    assert!(is_stacked(640.0, 440.0, false));
+    assert!(is_stacked(340.0, 100.0, false));
     assert!(!is_stacked(640.0, 448.0, true));
   }
 

@@ -520,6 +520,12 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
     Cmd::Colour(Colouring::Off),
   ),
   (
+    "Open preferences",
+    "Playback, cache, appearance",
+    Icon::Gear,
+    Cmd::Preferences,
+  ),
+  (
     "Show keyboard shortcuts",
     "The cheat sheet",
     Icon::Help,
@@ -1638,6 +1644,17 @@ mod tests {
         .iter()
         .any(|(_, _, _, cmd)| *cmd == Cmd::Colour(mode)));
     }
+  }
+
+  #[test]
+  fn the_preferences_command_is_listed_and_runs_the_windows_preferences_command() {
+    let view = Snapshot::default();
+    let found = build(&view, "> preferences");
+    assert_eq!(titles(&found.items), vec!["Open preferences"]);
+    assert_eq!(
+      activate(&found.items[0], How::Open),
+      vec![Go::Run(Cmd::Preferences)]
+    );
   }
 
   #[test]

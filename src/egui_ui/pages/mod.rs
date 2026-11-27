@@ -18,6 +18,7 @@ mod visualizer;
 pub use collection::content_of;
 pub use collection::Content;
 pub use lyrics::Env as LyricsEnv;
+pub use lyrics::{sync as lyrics_sync, timing as lyrics_timing};
 pub use visualizer::Env as VizEnv;
 
 use super::cache::Covers;
@@ -62,8 +63,6 @@ pub struct State {
 #[derive(Default)]
 pub struct Outcome {
   pub commands: Vec<Command>,
-  /// The "Playback engine…" link was clicked.
-  pub open_engine: bool,
 }
 
 /// A card that was clicked on a page.
@@ -280,7 +279,6 @@ pub fn show(
       history: &state.nav,
       busy,
       sync_text,
-      engine_link: view.settings.has_soloist,
     };
     egui::Frame::new()
       .inner_margin(Margin::symmetric(SIDE, 0))
@@ -296,7 +294,6 @@ pub fn show(
           out.commands.extend(state.open(page, view, at));
         }
       }
-      strip::Go::Engine => out.open_engine = true,
       strip::Go::Open(page) => out.commands.extend(state.open(page, view, at)),
       strip::Go::Command(command) => out.commands.push(command),
       strip::Go::Run(cmd) => state.asked.push(cmd),

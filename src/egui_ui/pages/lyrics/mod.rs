@@ -10,7 +10,7 @@
 pub mod backdrop;
 pub mod layout;
 pub mod stack;
-mod sync;
+pub mod sync;
 pub mod timing;
 
 use crate::core::action::Action;

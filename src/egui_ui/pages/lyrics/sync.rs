@@ -226,7 +226,7 @@ fn row(ui: &mut Ui, name: &str, palette: &Palette, controls: impl FnOnce(&mut Ui
 }
 
 /// `.sp-link`: the quiet "Reset" next to the value.
-fn reset_link(ui: &mut Ui, palette: &Palette, active: bool) -> bool {
+pub fn reset_link(ui: &mut Ui, palette: &Palette, active: bool) -> bool {
   let galley = ui.painter().layout_no_wrap(
     "Reset".to_owned(),
     style::regular(12.6),

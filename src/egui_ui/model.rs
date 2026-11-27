@@ -60,6 +60,10 @@ pub struct PlaybackView {
   /// mode). Absent for a context with no cover of its own (Liked Songs, an artist, a queue slot).
   #[serde(default)]
   pub context_image_url: Option<String>,
+  /// What the playing context is and what it is called (`playlist`, `album`), for the line that
+  /// says where the colours come from. Absent for a context with no name the engine knows.
+  #[serde(default)]
+  pub context_label: Option<(String, String)>,
 }
 
 /// The codec and quality shown after the artist: the engine's text, or nothing when it has none
@@ -641,6 +645,16 @@ impl SettingsView {
   }
 }
 
+/// The engine's settings the Preferences page shows besides the Soloist setup: the librespot
+/// audio cache, the global song counter and Discord. A row is absent when the engine has no
+/// such setting in this build.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrefsView {
+  pub audio_cache: Option<SettingRow>,
+  pub song_count: Option<SettingRow>,
+  pub discord: Option<SettingRow>,
+}
+
 /// What boot says while it waits for the user: its transcript and an open yes/no question.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OnboardingView {
@@ -769,6 +783,7 @@ pub struct Snapshot {
   pub party: Arc<PartyView>,
   pub status: Arc<StatusView>,
   pub settings: Arc<SettingsView>,
+  pub prefs: Arc<PrefsView>,
   pub connection: Arc<ConnectionView>,
   pub onboarding: Arc<OnboardingView>,
   pub position: Position,
@@ -793,6 +808,7 @@ impl Default for Snapshot {
       party: Arc::default(),
       status: Arc::default(),
       settings: Arc::default(),
+      prefs: Arc::default(),
       connection: Arc::default(),
       onboarding: Arc::default(),
       position: Position::new(0, Instant::now()),

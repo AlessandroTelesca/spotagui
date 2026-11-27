@@ -119,6 +119,7 @@ pub fn playback() -> SavedPlayback<PlaybackView> {
       engine: None,
       quality: None,
       context_image_url: None,
+      context_label: None,
       shuffle: false,
       repeat: Repeat::Off,
     },

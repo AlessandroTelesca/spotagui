@@ -22,6 +22,25 @@ pub const BITRATE: &str = "behavior.streaming_bitrate";
 /// The widest the panel's column gets.
 const COLUMN: f32 = 640.0;
 
+/// The quality row that applies to the engine the config names: Soloist's audio quality, or
+/// librespot's bitrate. Without the Soloist rows (no build for this system) it is librespot.
+pub fn quality_id(settings: &SettingsView) -> &'static str {
+  if engine_is_soloist(settings) {
+    QUALITY
+  } else {
+    BITRATE
+  }
+}
+
+/// The engine row names Soloist.
+pub fn engine_is_soloist(settings: &SettingsView) -> bool {
+  settings.has_soloist
+    && matches!(
+      settings.row(ENGINE).map(|row| &row.value),
+      Some(RowValue::Choice { value, .. }) if value == super::engine_choice::SOLOIST
+    )
+}
+
 /// What the panel remembers between frames: the text typed into the key field, only here and
 /// only until Save or Clear. Not `Debug`, so no log line or assertion can print it.
 #[derive(Default)]
@@ -140,11 +159,6 @@ pub fn show(ui: &mut Ui, view: &Snapshot, palette: &Palette, state: &mut State) 
   let settings = &*view.settings;
   ui.vertical(|ui| {
     ui.set_max_width(ui.available_width().min(COLUMN));
-    ui.label(
-      RichText::new("Soloist")
-        .font(style::serif(30.0))
-        .color(palette.text),
-    );
     explanation(ui, palette, settings);
     if !settings.has_soloist {
       ui.add_space(14.0);
@@ -350,7 +364,7 @@ fn key_section(
       }
     },
   );
-  let width = (ui.available_width().min(COLUMN) - 150.0).max(200.0);
+  let width = (ui.available_width().min(COLUMN) - 110.0).max(200.0);
   prefs::row(ui, palette, "Paste the key", "", &[], width, |ui| {
     // Right to left: Clear, Save, then the field takes the rest.
     if prefs::pill_button(ui, palette, "Clear", row.enabled && set, Pill::Quiet).clicked() {
@@ -406,29 +420,28 @@ pub fn pairing_ring(pairing: Pairing, download_busy: bool) -> bool {
   !download_busy && matches!(pairing, Pairing::Waiting | Pairing::Starting)
 }
 
-/// Step six: the streaming quality rows: Soloist's audio quality and librespot's bitrate.
-fn quality_section(
+/// Step six: the streaming quality row of the engine in use: Soloist's audio quality, or
+/// librespot's bitrate. The other engine's row is not shown.
+pub fn quality_section(
   ui: &mut Ui,
   palette: &Palette,
   settings: &SettingsView,
   commands: &mut Vec<Command>,
 ) {
+  let Some(row) = settings.row(quality_id(settings)) else {
+    return;
+  };
   prefs::heading(ui, palette, "Quality");
-  for id in [QUALITY, BITRATE] {
-    let Some(row) = settings.row(id) else {
-      continue;
-    };
-    let width = choice_width(ui, row, false);
-    prefs::row(
-      ui,
-      palette,
-      &row.name,
-      &row.description,
-      &hint_note(row),
-      width,
-      |ui| choice_control(ui, palette, row, false, commands),
-    );
-  }
+  let width = choice_width(ui, row, false);
+  prefs::row(
+    ui,
+    palette,
+    &row.name,
+    &row.description,
+    &hint_note(row),
+    width,
+    |ui| choice_control(ui, palette, row, false, commands),
+  );
 }
 
 /// Step seven: the live status: the active engine and the engine's last message.

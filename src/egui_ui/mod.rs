@@ -20,6 +20,7 @@ mod now;
 mod offline;
 mod onboarding;
 mod pages;
+mod prefs;
 pub mod publish;
 mod settings;
 mod shell;
@@ -134,7 +135,10 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
         Arc::clone(&services.pages),
       );
       window.offline = offline;
-      window.shell.content.soloist_open = offline && offline::wants_panel();
+      window.shell.prefs.demo = offline;
+      if offline && (offline::wants_panel() || offline::prefs_open()) {
+        window.shell.prefs.open(&cc.egui_ctx);
+      }
       // The offline scenarios keep their screens unless they ask to see the panel open itself.
       window.shell.content.auto_opened = offline && !offline::wants_auto_panel();
       Ok(Box::new(window))
@@ -406,6 +410,7 @@ impl eframe::App for Window {
       &self.covers,
       &theme,
       settings.lyrics_offset_ms,
+      settings.colouring,
       &viz,
       now,
     );

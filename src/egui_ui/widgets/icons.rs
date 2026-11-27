@@ -39,9 +39,10 @@ pub enum Icon {
   Clock,
   Users,
   Copy,
+  Check,
 }
 
-const ALL: [Icon; 32] = [
+const ALL: [Icon; 33] = [
   Icon::Play,
   Icon::Pause,
   Icon::Next,
@@ -74,6 +75,7 @@ const ALL: [Icon; 32] = [
   Icon::Clock,
   Icon::Users,
   Icon::Copy,
+  Icon::Check,
 ];
 
 const LINE: Option<f32> = Some(1.8);
@@ -150,6 +152,7 @@ impl Icon {
       Icon::Folder => vec![line("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")],
       Icon::Up => vec![line("M6 14l6-6 6 6")],
       Icon::Down => vec![line("M6 10l6 6 6-6")],
+      Icon::Check => vec![line("M5 12.5l4.5 4.5L19 7")],
       Icon::Plus => vec![line("M12 5v14M5 12h14")],
       Icon::Minus => vec![line("M5 12h14")],
       // The mock's `gear` (its circle written as an arc path), `help` and `cmd` (the prompt).

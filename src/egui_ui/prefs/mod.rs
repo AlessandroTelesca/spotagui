@@ -1,0 +1,474 @@
+//! Preferences: the mock's right-hand sheet (`.sheet#prefs`, opened by the gear button and the
+//! "Open preferences" command, closed by its X or Escape). It lays the settings out in the mock's
+//! sections: Playback (the Soloist setup with the engine and its quality), Cache, Appearance and
+//! Keys, plus the integrations the engine has switches for. Every control writes at once through
+//! the same commands the rest of the window uses; nothing here reads or holds engine state, it
+//! draws what the snapshot's views say.
+
+pub mod audio;
+pub mod colour;
+mod dropdown;
+
+use super::keys::Cmd;
+use super::link::Command;
+use super::model::{RowValue, SettingRow, Snapshot};
+use super::nav::Page;
+use super::pages::{lyrics_sync, lyrics_timing};
+use super::settings::{Colouring, VizStyle};
+use super::shell::BAR_HEIGHT;
+use super::soloist;
+use super::style::{self, Palette};
+use super::theme::Resolved;
+use super::widgets::prefs::{self, Note, Pill, Tone};
+use super::widgets::{Icon, IconButton, Tone as ButtonTone};
+use crate::core::action::{Action, SettingInput};
+use eframe::egui::epaint::Shadow;
+use eframe::egui::{
+  self, pos2, vec2, Align, Area, Color32, Context, Frame, Id, Layout, Margin, Order, RichText,
+  ScrollArea, Sense, Stroke, Ui,
+};
+
+/// `.sheet`: `width:min(440px,100%)`, padding 20 24 28, sliding in over 0.28 s.
+const WIDTH: f32 = 440.0;
+const PAD_X: f32 = 24.0;
+const PAD_TOP: f32 = 20.0;
+const PAD_BOTTOM: f32 = 28.0;
+const SLIDE_SECONDS: f32 = 0.28;
+
+/// What the sheet remembers between frames.
+#[derive(Default)]
+pub struct State {
+  pub open: bool,
+  /// What is typed into the Soloist key field; dropped when the sheet closes.
+  pub soloist: soloist::State,
+  /// No engine: the cache sizes are made up instead of measured.
+  pub demo: bool,
+  probe: audio::Probe,
+}
+
+impl State {
+  /// Opens the sheet and measures the cache folders (off this thread) for its Cache section.
+  pub fn open(&mut self, ctx: &Context) {
+    if self.open {
+      return;
+    }
+    self.open = true;
+    if self.demo {
+      self.probe.set(audio::Sizes {
+        librespot: Some(1_288_490_189),
+        soloist: Some(1_610_612_736),
+      });
+    } else {
+      self.probe.start(ctx, audio::Folders::engine());
+    }
+    ctx.request_repaint();
+  }
+
+  /// Closes the sheet; a key typed into the Soloist field does not outlive it.
+  pub fn close(&mut self, ctx: &Context) {
+    self.open = false;
+    self.soloist = soloist::State::default();
+    ctx.request_repaint();
+  }
+
+  pub fn toggle(&mut self, ctx: &Context) {
+    if self.open {
+      self.close(ctx);
+    } else {
+      self.open(ctx);
+    }
+  }
+
+  /// The Soloist key field is being edited, so Escape must only leave the field.
+  pub fn editing(&self) -> bool {
+    self.open && self.soloist.editing()
+  }
+}
+
+/// What the sheet reads besides the snapshot: spotagui's own settings and the open page (its
+/// cover is one of the colouring's sources).
+pub struct Env<'a> {
+  pub colouring: Colouring,
+  pub lyrics_offset_ms: i64,
+  pub viz_style: VizStyle,
+  pub page: &'a Page,
+  /// Which sources the theme had a palette for this frame.
+  pub resolved: Resolved,
+}
+
+/// What a frame of the sheet asked for.
+#[derive(Default)]
+pub struct Out {
+  pub commands: Vec<Command>,
+  /// Commands of the window itself (the cheat sheet).
+  pub asked: Vec<Cmd>,
+  /// The X was clicked.
+  pub close: bool,
+}
+
+/// `SetSetting` with a switch's new value: the engine writes `config.yml` itself.
+pub fn set_bool(id: &str, on: bool) -> Command {
+  Command::act(Action::SetSetting {
+    id: id.to_owned(),
+    value: SettingInput::Bool(on),
+  })
+}
+
+/// The command for the lyrics offset after a step of `delta_ms`.
+pub fn offset_step(offset_ms: i64, delta_ms: i64) -> Command {
+  Command::LyricsOffset(lyrics_timing::nudged(offset_ms, delta_ms))
+}
+
+/// The visualizer segment's raw values.
+const BARS: &str = "bars";
+const GLOW: &str = "glow";
+
+fn viz_value(style: VizStyle) -> &'static str {
+  match style {
+    VizStyle::Bars => BARS,
+    VizStyle::Glow => GLOW,
+  }
+}
+
+/// The command for a picked visualizer segment.
+pub fn viz_command(raw: &str) -> Command {
+  Command::VizStyle(if raw == GLOW {
+    VizStyle::Glow
+  } else {
+    VizStyle::Bars
+  })
+}
+
+/// The colouring's sources as the theme decided on them this frame (`resolved`: which had a
+/// palette), with the names the views carry: the opened page, the playing playlist or album, and
+/// the playing track.
+pub fn facts<'a>(view: &'a Snapshot, page: &'a Page, resolved: Resolved) -> colour::Facts<'a> {
+  let kind = match page {
+    Page::Playlist(_) => "playlist",
+    Page::Album(_) => "album",
+    Page::Artist(_) => "artist",
+    Page::Podcast(_) => "podcast",
+    _ => "page",
+  };
+  let playback = &view.playback;
+  let context = playback.context_label.as_ref().map_or(
+    colour::Named {
+      kind: "playlist",
+      name: "",
+    },
+    |(kind, name)| colour::Named { kind, name },
+  );
+  colour::Facts {
+    opened: page
+      .target()
+      .filter(|_| resolved.opened)
+      .map(|target| colour::Named {
+        kind,
+        name: &target.title,
+      }),
+    context: resolved.context.then_some(context),
+    track: playback
+      .item
+      .as_ref()
+      .filter(|_| resolved.track)
+      .map(|item| colour::Named {
+        kind: "track",
+        name: &item.title,
+      }),
+  }
+}
+
+/// Draws the sheet over the window while it is open or sliding out.
+pub fn show(
+  ctx: &Context,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+  env: &Env,
+) -> Out {
+  let mut out = Out::default();
+  let t = ctx.animate_bool_with_time_and_easing(
+    Id::unique("prefs-slide"),
+    state.open,
+    SLIDE_SECONDS,
+    egui::emath::easing::cubic_in_out,
+  );
+  if t <= 0.0 && !state.open {
+    return out;
+  }
+  let screen = ctx.content_rect();
+  let width = WIDTH.min(screen.width());
+  // The sheet fills the area above the bottom bar (`.sheet` sits in the mock's stage).
+  let height = screen.height() - BAR_HEIGHT;
+  // `transform: translateX(105%)` to `none`.
+  let x = screen.right() - width + (1.0 - t) * width * 1.05;
+  let frame = Frame::new().fill(palette.popup).shadow(Shadow {
+    offset: [-30, 0],
+    blur: 60,
+    spread: 0,
+    color: Color32::from_black_alpha(0xaa),
+  });
+  Area::new(Id::unique("prefs-sheet"))
+    .order(Order::Middle)
+    .fixed_pos(pos2(x, screen.top()))
+    .constrain(false)
+    .show(ctx, |ui| {
+      let shown = frame.show(ui, |ui| {
+        ui.set_width(width);
+        ui.set_min_height(height);
+        // The padding is inside the scrolling part, so the scroll bar sits at the sheet's edge.
+        ScrollArea::vertical()
+          .id_salt("prefs-scroll")
+          .max_height(height)
+          .auto_shrink([false, false])
+          .show(ui, |ui| {
+            let padding = Margin {
+              left: PAD_X as i8,
+              right: PAD_X as i8,
+              top: PAD_TOP as i8,
+              bottom: PAD_BOTTOM as i8,
+            };
+            Frame::new().inner_margin(padding).show(ui, |ui| {
+              ui.set_width(width - 2.0 * PAD_X);
+              content(ui, view, state, palette, env, &mut out);
+            });
+          });
+      });
+      let rect = shown.response.rect;
+      ui.painter().vline(
+        rect.left() + 0.5,
+        rect.y_range(),
+        Stroke::new(1.0, palette.hairline),
+      );
+    });
+  out
+}
+
+fn content(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+  env: &Env,
+  out: &mut Out,
+) {
+  // `h2` and the X at its right.
+  ui.horizontal(|ui| {
+    ui.label(
+      RichText::new("Preferences")
+        .font(style::serif(30.8))
+        .color(palette.text),
+    );
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+      let close = IconButton::new(Icon::Close, 34.0, 20.0, ButtonTone::Plain)
+        .show(ui, palette, Id::unique("prefs-close"))
+        .on_hover_text("Close preferences (Esc)");
+      out.close |= close.clicked();
+    });
+  });
+  prefs::heading(ui, palette, "Playback");
+  out
+    .commands
+    .extend(soloist::show(ui, view, palette, &mut state.soloist));
+  if !view.settings.has_soloist {
+    // No Soloist build for this system: the built-in player's bitrate is the only quality.
+    soloist::quality_section(ui, palette, &view.settings, &mut out.commands);
+  }
+  prefs::heading(ui, palette, "Cache");
+  cache_rows(ui, view, state, palette, &mut out.commands);
+  prefs::heading(ui, palette, "Appearance");
+  colour_rows(ui, view, palette, env, &mut out.commands);
+  viz_row(ui, palette, env, &mut out.commands);
+  lyrics_row(ui, palette, env, &mut out.commands);
+  if view.prefs.song_count.is_some() || view.prefs.discord.is_some() {
+    prefs::heading(ui, palette, "Sharing");
+    for row in [&view.prefs.song_count, &view.prefs.discord]
+      .into_iter()
+      .flatten()
+    {
+      switch_row(ui, palette, row, &[], &mut out.commands);
+    }
+  }
+  prefs::heading(ui, palette, "Keys");
+  let width = prefs::pill_width(ui, "Show cheat sheet");
+  prefs::row(
+    ui,
+    palette,
+    "Keyboard shortcuts",
+    "spotagui defaults",
+    &[],
+    width,
+    |ui| {
+      if prefs::pill_button(ui, palette, "Show cheat sheet", true, Pill::Quiet).clicked() {
+        out.asked.push(Cmd::Cheat);
+      }
+    },
+  );
+}
+
+/// A row with the engine's name and description, its hint when it is off, `extra` notes and the
+/// switch at the right.
+fn switch_row(
+  ui: &mut Ui,
+  palette: &Palette,
+  row: &SettingRow,
+  extra: &[Note],
+  commands: &mut Vec<Command>,
+) {
+  let on = matches!(row.value, RowValue::Bool(true));
+  let mut notes: Vec<Note> = row
+    .hint
+    .iter()
+    .map(|hint| Note::new(hint.clone(), Tone::Quiet))
+    .collect();
+  notes.extend(extra.iter().cloned());
+  prefs::row(
+    ui,
+    palette,
+    &row.name,
+    &row.description,
+    &notes,
+    40.0,
+    |ui| {
+      if let Some(next) = prefs::switch(
+        ui,
+        palette,
+        on,
+        row.enabled,
+        Id::unique(("prefs-switch", &row.id)),
+      ) {
+        commands.push(set_bool(&row.id, next));
+      }
+    },
+  );
+}
+
+/// The audio cache of the engine in use. librespot has a switch (off by default, read at the next
+/// start) and no size limit; Soloist has a cache that is always on with a fixed 2 GB cap. Neither
+/// gets a Clear button: a player is using the folder.
+fn cache_rows(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &State,
+  palette: &Palette,
+  commands: &mut Vec<Command>,
+) {
+  let sizes = state.probe.sizes();
+  if soloist::engine_is_soloist(&view.settings) {
+    let note = Note::new(audio::soloist_note(sizes.soloist), Tone::Quiet);
+    prefs::row(
+      ui,
+      palette,
+      "Audio cache",
+      "Soloist keeps the songs it plays in its own cache folder. It is always on.",
+      &[note],
+      0.0,
+      |_| {},
+    );
+  } else if let Some(row) = &view.prefs.audio_cache {
+    let note = Note::new(audio::librespot_note(sizes.librespot), Tone::Quiet);
+    switch_row(ui, palette, row, &[note], commands);
+  }
+}
+
+/// The colouring dropdown and, under it, where the colours come from right now.
+fn colour_rows(
+  ui: &mut Ui,
+  view: &Snapshot,
+  palette: &Palette,
+  env: &Env,
+  commands: &mut Vec<Command>,
+) {
+  let choices: Vec<dropdown::Choice> = colour::MODES
+    .iter()
+    .map(|(mode, name, detail)| dropdown::Choice {
+      name,
+      detail,
+      selected: *mode == env.colouring,
+    })
+    .collect();
+  let shown = colour::mode_name(env.colouring);
+  let width = dropdown::button_width(ui, shown);
+  prefs::row(ui, palette, "Dynamic colouring", "", &[], width, |ui| {
+    if let Some(index) = dropdown::show(ui, palette, Id::unique("prefs-colouring"), shown, &choices)
+    {
+      commands.push(Command::Colour(colour::MODES[index].0));
+    }
+  });
+  ui.add_space(6.0);
+  ui.label(
+    RichText::new(colour::status_line(
+      env.colouring,
+      &facts(view, env.page, env.resolved),
+    ))
+    .font(style::regular(12.0))
+    .color(palette.text_2),
+  );
+}
+
+fn viz_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command>) {
+  let options = [
+    (BARS.to_owned(), "Bars".to_owned()),
+    (GLOW.to_owned(), "Glow".to_owned()),
+  ];
+  let width = prefs::segmented_width(ui, &options);
+  prefs::row(ui, palette, "Default visualizer", "", &[], width, |ui| {
+    let picked = prefs::segmented(
+      ui,
+      palette,
+      &options,
+      viz_value(env.viz_style),
+      true,
+      Id::unique("prefs-viz"),
+    );
+    if let Some(raw) = picked {
+      commands.push(viz_command(&raw));
+    }
+  });
+}
+
+/// The lyrics timing offset, as on the Lyrics page's sync menu: earlier, the value, later, Reset.
+fn lyrics_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command>) {
+  prefs::row(
+    ui,
+    palette,
+    "Lyrics timing",
+    "Shows the words later (+) or earlier (\u{2212}) than the song.",
+    &[],
+    170.0,
+    |ui| {
+      ui.spacing_mut().item_spacing.x = 2.0;
+      if lyrics_sync::reset_link(ui, palette, env.lyrics_offset_ms != 0) {
+        commands.push(Command::LyricsOffset(0));
+      }
+      let step = |ui: &mut Ui, icon: Icon, name: &'static str, hint: &str| {
+        IconButton::new(icon, 28.0, 17.0, ButtonTone::Plain)
+          .show(ui, palette, Id::unique(("prefs-offset", name)))
+          .on_hover_text(hint)
+          .clicked()
+      };
+      if step(ui, Icon::Plus, "later", "Lyrics later by half a second") {
+        commands.push(offset_step(env.lyrics_offset_ms, lyrics_sync::STEP_MS));
+      }
+      let (value, _) = ui.allocate_exact_size(vec2(3.8 * 14.0, 28.0), Sense::hover());
+      ui.painter().text(
+        value.center(),
+        egui::Align2::CENTER_CENTER,
+        lyrics_timing::offset_text(env.lyrics_offset_ms),
+        style::semibold(14.0),
+        palette.text,
+      );
+      if step(
+        ui,
+        Icon::Minus,
+        "earlier",
+        "Lyrics earlier by half a second",
+      ) {
+        commands.push(offset_step(env.lyrics_offset_ms, -lyrics_sync::STEP_MS));
+      }
+    },
+  );
+}
+
+#[cfg(test)]
+mod tests;

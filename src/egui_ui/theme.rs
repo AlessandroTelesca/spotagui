@@ -270,12 +270,56 @@ pub fn decide(
   context: Option<Palette>,
   track: Option<Palette>,
 ) -> (Palette, Option<Palette>) {
-  let neutral = Palette::NEUTRAL;
+  let pick = |source| match source {
+    Source::Opened => opened,
+    Source::Context => context,
+    Source::Track => track,
+    Source::Neutral => None,
+  };
+  let (app, page) = choose(mode, opened.is_some(), context.is_some(), track.is_some());
+  (pick(app).unwrap_or(Palette::NEUTRAL), page.and_then(pick))
+}
+
+/// Whose cover colours something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+  /// The opened playlist, album or artist page.
+  Opened,
+  /// The playing playlist or album.
+  Context,
+  /// The playing track.
+  Track,
+  /// No cover: the neutral dark theme.
+  Neutral,
+}
+
+/// The rule behind [`decide`] and the Preferences status line, on which sources have a cover:
+/// the source the whole window takes, and the source the opened page takes for itself (only in
+/// Playlist + Track mode). A source the mode wants but has no cover for is neutral.
+pub fn choose(
+  mode: Colouring,
+  opened: bool,
+  context: bool,
+  track: bool,
+) -> (Source, Option<Source>) {
+  let or_neutral = |has: bool, source| if has { source } else { Source::Neutral };
   match mode {
-    Colouring::Off => (neutral, None),
-    Colouring::Track => (track.unwrap_or(neutral), None),
-    Colouring::PlaylistAndTrack => (track.unwrap_or(neutral), opened),
-    Colouring::PlaylistFirst => (opened.or(context).or(track).unwrap_or(neutral), None),
+    Colouring::Off => (Source::Neutral, None),
+    Colouring::Track => (or_neutral(track, Source::Track), None),
+    Colouring::PlaylistAndTrack => (
+      or_neutral(track, Source::Track),
+      opened.then_some(Source::Opened),
+    ),
+    Colouring::PlaylistFirst => (
+      if opened {
+        Source::Opened
+      } else if context {
+        Source::Context
+      } else {
+        or_neutral(track, Source::Track)
+      },
+      None,
+    ),
   }
 }
 
@@ -356,6 +400,17 @@ pub struct Theme {
   /// The playing track's palette, whatever the mode but Off: what the lyrics and the visualizer
   /// backgrounds use. Not faded.
   pub track: Option<Palette>,
+  /// Which sources had a palette to decide on this frame: what Preferences says the colours come
+  /// from is [`choose`] on exactly these.
+  pub resolved: Resolved,
+}
+
+/// Which of the three sources had a palette when the theme was decided.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Resolved {
+  pub opened: bool,
+  pub context: bool,
+  pub track: bool,
 }
 
 /// The cover URLs the palettes come from.
@@ -476,6 +531,11 @@ impl Themer {
       app: self.app.shown(now),
       page: self.page.shown(now),
       track: (mode != Colouring::Off).then_some(track).flatten(),
+      resolved: Resolved {
+        opened: opened.is_some(),
+        context: context.is_some(),
+        track: track.is_some(),
+      },
     }
   }
 }

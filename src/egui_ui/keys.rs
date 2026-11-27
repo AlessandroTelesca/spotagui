@@ -55,6 +55,8 @@ pub enum Cmd {
   Devices,
   /// Open or close the cheat sheet.
   Cheat,
+  /// Open or close the Preferences sheet.
+  Preferences,
   /// Escape: back one page when nothing else is open to close.
   Escape,
   Home,

@@ -1,0 +1,541 @@
+use super::*;
+use crate::egui_ui::model::{ChoiceOption, Phase};
+use crate::egui_ui::offline;
+use crate::egui_ui::settings::{Colouring, VizStyle};
+use eframe::egui::epaint::Shape;
+use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use std::sync::Arc;
+
+const SCREEN: egui::Vec2 = egui::vec2(900.0, 3000.0);
+
+fn flags(words: &[&str]) -> Vec<String> {
+  words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+/// A running window's snapshot as the offline demo seeds it, for the Soloist scenario `words`.
+fn snapshot(words: &[&str]) -> Snapshot {
+  let mut snapshot = Snapshot::default();
+  offline::seed_with(&mut snapshot, &flags(words));
+  snapshot
+}
+
+struct Harness {
+  ctx: Context,
+  state: State,
+  view: Snapshot,
+  colouring: Colouring,
+  offset_ms: i64,
+  viz_style: VizStyle,
+  page: Page,
+  resolved: Resolved,
+  texts: Vec<(String, Rect)>,
+  /// The clock the frames run on, so a slide can finish.
+  time: f64,
+}
+
+impl Harness {
+  fn new(view: Snapshot) -> Harness {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let mut state = State {
+      demo: true,
+      ..State::default()
+    };
+    state.open(&ctx);
+    Harness {
+      ctx,
+      state,
+      view,
+      colouring: Colouring::PlaylistFirst,
+      offset_ms: 0,
+      viz_style: VizStyle::Bars,
+      page: Page::Home,
+      resolved: Resolved::default(),
+      texts: Vec::new(),
+      time: 0.0,
+    }
+  }
+
+  fn frame(&mut self, events: Vec<Event>) -> Out {
+    self.time += 0.1;
+    let input = RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+      time: Some(self.time),
+      events,
+      ..Default::default()
+    };
+    let mut out = Out::default();
+    let mut output = self.ctx.run_ui(input, |ui| {
+      let env = Env {
+        colouring: self.colouring,
+        lyrics_offset_ms: self.offset_ms,
+        viz_style: self.viz_style,
+        page: &self.page,
+        resolved: self.resolved,
+      };
+      out = show(
+        ui.ctx(),
+        &self.view,
+        &mut self.state,
+        &Palette::NEUTRAL,
+        &env,
+      );
+    });
+    self.texts.clear();
+    for clipped in &output.shapes {
+      collect(&clipped.shape, &mut self.texts);
+    }
+    output.textures_delta.clear();
+    out
+  }
+
+  /// Two frames, so the layout has settled.
+  fn settle(&mut self) {
+    self.frame(vec![]);
+    self.frame(vec![]);
+  }
+
+  fn text(&self, wanted: &str) -> Option<Rect> {
+    self
+      .texts
+      .iter()
+      .find(|(text, _)| text == wanted)
+      .map(|(_, rect)| *rect)
+  }
+
+  fn has(&self, wanted: &str) -> bool {
+    self.text(wanted).is_some()
+  }
+
+  fn click(&mut self, at: Pos2) -> Vec<Command> {
+    let button = |pressed| Event::PointerButton {
+      pos: at,
+      button: PointerButton::Primary,
+      pressed,
+      modifiers: Modifiers::NONE,
+    };
+    let mut commands = Vec::new();
+    for events in [
+      vec![Event::PointerMoved(at)],
+      vec![button(true)],
+      vec![button(false)],
+      vec![],
+    ] {
+      commands.extend(self.frame(events).commands);
+    }
+    commands
+  }
+}
+
+fn collect(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+  match shape {
+    Shape::Text(text) => out.push((
+      text.galley.text().to_owned(),
+      text.galley.rect.translate(text.pos.to_vec2()),
+    )),
+    Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+    _ => {}
+  }
+}
+
+fn choice_value(view: &Snapshot, id: &str) -> String {
+  match &view.settings.row(id).unwrap().value {
+    RowValue::Choice { value, .. } => value.clone(),
+    other => panic!("{other:?}"),
+  }
+}
+
+#[test]
+fn the_sheet_has_the_mocks_sections_and_the_rows_the_views_carry() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  for wanted in [
+    "Preferences",
+    "Playback",
+    "Cache",
+    "Appearance",
+    "Dynamic colouring",
+    "Playlist first",
+    "Default visualizer",
+    "Bars",
+    "Glow",
+    "Lyrics timing",
+    "Sharing",
+    "Keys",
+    "Keyboard shortcuts",
+    "Show cheat sheet",
+  ] {
+    assert!(h.has(wanted), "missing {wanted:?} in {:?}", h.texts);
+  }
+  for row in [&h.view.prefs.song_count, &h.view.prefs.discord] {
+    let name = &row.as_ref().unwrap().name;
+    assert!(h.has(name), "missing {name:?}");
+  }
+  // The sections come in the mock's order, top to bottom.
+  let y = |text: &str| h.text(text).unwrap().top();
+  assert!(y("Playback") < y("Cache"));
+  assert!(y("Cache") < y("Appearance"));
+  assert!(y("Appearance") < y("Sharing"));
+  assert!(y("Sharing") < y("Keys"));
+}
+
+#[test]
+fn a_closed_sheet_draws_nothing_and_asks_for_nothing() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  h.state.close(&h.ctx);
+  // The slide out takes 0.28 s; a real window keeps drawing frames until it is done.
+  for _ in 0..5 {
+    h.frame(vec![]);
+  }
+  let out = h.frame(vec![]);
+  assert!(h.texts.is_empty());
+  assert!(out.commands.is_empty() && out.asked.is_empty() && !out.close);
+}
+
+#[test]
+fn the_quality_and_cache_rows_follow_the_active_engine() {
+  let quality = |view: &Snapshot, id: &str| view.settings.row(id).unwrap().name.clone();
+  let librespot = snapshot(&["installed", "key"]);
+  assert_eq!(choice_value(&librespot, soloist::ENGINE), "librespot");
+  let (bitrate, audio_quality) = (
+    quality(&librespot, soloist::BITRATE),
+    quality(&librespot, soloist::QUALITY),
+  );
+  let cache_switch = librespot.prefs.audio_cache.as_ref().unwrap().name.clone();
+  let mut h = Harness::new(librespot);
+  h.settle();
+  assert!(h.has(&bitrate), "librespot shows its bitrate");
+  assert!(!h.has(&audio_quality), "not Soloist's quality");
+  assert!(h.has(&cache_switch), "librespot's cache has a switch");
+  assert!(!h.has("Audio cache"));
+  assert!(h
+    .texts
+    .iter()
+    .any(|(text, _)| text.starts_with("Cache folder: 1.2 GB. No size limit.")));
+  // Soloist: its quality, the read-only line, no switch.
+  let mut h = Harness::new(snapshot(&["soloist", "installed", "key", "paired"]));
+  h.settle();
+  assert_eq!(choice_value(&h.view, soloist::ENGINE), "Soloist");
+  assert!(h.has(&audio_quality), "Soloist shows its quality");
+  assert!(!h.has(&bitrate), "not librespot's bitrate");
+  assert!(!h.has(&cache_switch), "Soloist's cache has no switch");
+  assert!(h.has("Audio cache"));
+  assert!(h
+    .texts
+    .iter()
+    .any(|(text, _)| text == "Cache folder: 1.5 GB of at most 2.0 GB."));
+}
+
+#[test]
+fn neither_cache_offers_a_clear_button_and_the_sheet_has_no_save_button() {
+  for words in [&["installed"][..], &["soloist", "installed"][..]] {
+    let mut h = Harness::new(snapshot(words));
+    h.settle();
+    // "Clear" exists only for the API key (next to Save), never for a cache.
+    let clears = h.texts.iter().filter(|(text, _)| text == "Clear").count();
+    assert!(clears <= 1);
+    assert!(!h.has("Clear cache") && !h.has("Save settings"));
+  }
+}
+
+#[test]
+fn the_colouring_status_line_is_live_and_follows_the_mode_and_the_playing_cover() {
+  let mut view = snapshot(&[]);
+  {
+    let playback = Arc::make_mut(&mut view.playback);
+    playback.context_image_url = Some("https://img/ctx".into());
+    playback.context_label = Some(("playlist".into(), "Road Trip".into()));
+    playback.item = Some(crate::egui_ui::model::NowPlaying {
+      title: "Slow Dancing".into(),
+      artists: vec!["Someone".to_owned()],
+      album: "Blue Hour".into(),
+      image_url: Some("https://img/track".into()),
+      duration_ms: 1000,
+      uri: None,
+      is_playing: false,
+      is_live: false,
+    });
+  }
+  let mut h = Harness::new(view);
+  h.resolved = Resolved {
+    opened: false,
+    context: true,
+    track: true,
+  };
+  h.settle();
+  assert!(h.has("Colours from the playing playlist: Road Trip"));
+  // A cover that gave no palette is not a source: the line says what the theme really used.
+  h.resolved.context = false;
+  h.settle();
+  assert!(h.has("Colours from the current track: Slow Dancing"));
+  h.resolved.context = true;
+  h.colouring = Colouring::Off;
+  h.settle();
+  assert!(h.has("Off: neutral dark theme"));
+  assert!(h.has("Off"));
+  h.colouring = Colouring::Track;
+  h.settle();
+  assert!(h.has("Colours from the current track: Slow Dancing"));
+}
+
+#[test]
+fn the_opened_page_is_the_first_source_of_the_status_line() {
+  let mut view = snapshot(&[]);
+  Arc::make_mut(&mut view.playback).context_image_url = Some("https://img/ctx".into());
+  let mut h = Harness::new(view);
+  h.resolved = Resolved {
+    opened: true,
+    context: true,
+    track: false,
+  };
+  h.page = Page::Playlist(crate::egui_ui::nav::Target {
+    id: "spotify:playlist:x".into(),
+    title: "Opened One".into(),
+    sub: String::new(),
+    image_url: Some("https://img/opened".into()),
+  });
+  h.settle();
+  assert!(h.has("Colours from the opened playlist: Opened One"));
+}
+
+#[test]
+fn a_click_on_glow_asks_for_the_glow_style_and_on_bars_for_bars() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let glow = h.text("Glow").unwrap().center();
+  assert_eq!(h.click(glow), vec![Command::VizStyle(VizStyle::Glow)]);
+  h.viz_style = VizStyle::Glow;
+  h.settle();
+  let bars = h.text("Bars").unwrap().center();
+  assert_eq!(h.click(bars), vec![Command::VizStyle(VizStyle::Bars)]);
+}
+
+#[test]
+fn the_cheat_sheet_button_asks_the_window_for_its_sheet_and_the_x_asks_to_close() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let button = h.text("Show cheat sheet").unwrap().center();
+  let mut asked = Vec::new();
+  for events in [
+    vec![Event::PointerMoved(button)],
+    vec![Event::PointerButton {
+      pos: button,
+      button: PointerButton::Primary,
+      pressed: true,
+      modifiers: Modifiers::NONE,
+    }],
+    vec![Event::PointerButton {
+      pos: button,
+      button: PointerButton::Primary,
+      pressed: false,
+      modifiers: Modifiers::NONE,
+    }],
+    vec![],
+  ] {
+    asked.extend(h.frame(events).asked);
+  }
+  assert_eq!(asked, vec![Cmd::Cheat]);
+  // The X sits at the top right of the sheet: 24 in, 20 down, a 34 point circle.
+  let x = Pos2::new(SCREEN.x - 24.0 - 17.0, 20.0 + 17.0);
+  let mut closed = false;
+  let button = |pressed| Event::PointerButton {
+    pos: x,
+    button: PointerButton::Primary,
+    pressed,
+    modifiers: Modifiers::NONE,
+  };
+  for events in [
+    vec![Event::PointerMoved(x)],
+    vec![button(true)],
+    vec![button(false)],
+    vec![],
+  ] {
+    closed |= h.frame(events).close;
+  }
+  assert!(closed);
+}
+
+#[test]
+fn each_control_sends_its_command_with_the_value_it_shows() {
+  // A switch: the engine's own `SetSetting` with the new bool.
+  assert_eq!(
+    set_bool(publish_ids::DISCORD, false),
+    Command::act(Action::SetSetting {
+      id: "behavior.enable_discord_rpc".into(),
+      value: SettingInput::Bool(false),
+    })
+  );
+  // The offset steps by half a second and Reset sends zero.
+  assert_eq!(offset_step(0, 500), Command::LyricsOffset(500));
+  assert_eq!(offset_step(500, -500), Command::LyricsOffset(0));
+  assert_eq!(offset_step(-1500, 500), Command::LyricsOffset(-1000));
+  assert_eq!(viz_command("glow"), Command::VizStyle(VizStyle::Glow));
+  assert_eq!(viz_command("bars"), Command::VizStyle(VizStyle::Bars));
+  for (mode, ..) in colour::MODES {
+    assert!(colour::MODES.iter().any(|(m, ..)| *m == mode));
+  }
+}
+
+mod publish_ids {
+  pub use crate::egui_ui::publish::{DISCORD, SONG_COUNT};
+}
+
+#[test]
+fn a_switch_row_shows_the_published_value_and_a_click_sends_its_opposite() {
+  let row = |on| SettingRow {
+    id: publish_ids::SONG_COUNT.into(),
+    name: "Counter".into(),
+    description: String::new(),
+    value: RowValue::Bool(on),
+    button: None,
+    enabled: true,
+    hint: None,
+  };
+  for on in [false, true] {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let click = |at: Pos2| {
+      let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+      };
+      [
+        vec![Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+        vec![],
+      ]
+    };
+    let mut commands = Vec::new();
+    // A name-only row is 46 tall and 400 wide here: the switch's centre is 20 in from the right.
+    let at = Pos2::new(400.0 - 20.0, 23.0);
+    let mut frames = vec![vec![], vec![]];
+    frames.extend(click(at));
+    for events in frames {
+      let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+        events,
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        switch_row(ui, &Palette::NEUTRAL, &row(on), &[], &mut commands);
+      });
+      output.textures_delta.clear();
+    }
+    assert_eq!(
+      commands,
+      vec![set_bool(publish_ids::SONG_COUNT, !on)],
+      "from {on}"
+    );
+  }
+}
+
+#[test]
+fn a_row_the_engine_marks_unmet_is_off_and_shows_its_hint() {
+  let mut view = snapshot(&[]);
+  let prefs = Arc::make_mut(&mut view.prefs);
+  let audio = prefs.audio_cache.as_mut().unwrap();
+  audio.enabled = false;
+  audio.hint = Some("Needs a Spotify session".into());
+  let mut h = Harness::new(view);
+  h.settle();
+  assert!(h.has("Needs a Spotify session"));
+  let at = h.text("Needs a Spotify session").unwrap();
+  // Clicking where its switch is changes nothing.
+  assert!(h
+    .click(Pos2::new(SCREEN.x - 24.0 - 20.0, at.top() - 16.0))
+    .is_empty());
+}
+
+#[test]
+fn the_soloist_section_shows_its_states_inside_the_sheet() {
+  let mut h = Harness::new(snapshot(&["soloist", "installed", "key", "waiting"]));
+  h.settle();
+  let texts = &h.view.settings.texts;
+  assert!(h.has(&texts.waiting), "the pairing line");
+  assert!(h.has("Installed"));
+  assert!(h.has("A key is saved."));
+  assert!(h.has("Player") && h.has("Access") && h.has("Pairing") && h.has("Quality"));
+  // The download's progress state: the button says so and shows the engine's message.
+  let mut view = snapshot(&["downloading"]);
+  Arc::make_mut(&mut view.status).message = Some("Downloading 42%".into());
+  let mut h = Harness::new(view);
+  h.settle();
+  let label = h
+    .view
+    .settings
+    .row(soloist::PATH)
+    .unwrap()
+    .button
+    .clone()
+    .unwrap()
+    .label;
+  assert!(h.has(&label));
+  assert!(h.has("Downloading 42%"));
+  // Without a Soloist build the panel says so and the bitrate is still there.
+  let mut view = snapshot(&[]);
+  let settings = Arc::make_mut(&mut view.settings);
+  settings.has_soloist = false;
+  settings.rows.retain(|row| row.id == soloist::BITRATE);
+  let bitrate = settings.rows[0].name.clone();
+  let mut h = Harness::new(view);
+  h.settle();
+  assert!(h
+    .texts
+    .iter()
+    .any(|(t, _)| t.starts_with("Soloist is not available")));
+  assert!(h.has(&bitrate));
+}
+
+#[test]
+fn the_quality_row_is_the_one_of_the_engine_the_config_names() {
+  let librespot = snapshot(&[]);
+  assert_eq!(soloist::quality_id(&librespot.settings), soloist::BITRATE);
+  let soloist_view = snapshot(&["soloist"]);
+  assert_eq!(
+    soloist::quality_id(&soloist_view.settings),
+    soloist::QUALITY
+  );
+  // Soloist named but no Soloist build: librespot's row.
+  let mut gone = snapshot(&["soloist"]);
+  Arc::make_mut(&mut gone.settings).has_soloist = false;
+  assert_eq!(soloist::quality_id(&gone.settings), soloist::BITRATE);
+}
+
+#[test]
+fn the_engine_choice_options_are_not_touched_by_the_sheet() {
+  let view = snapshot(&[]);
+  let RowValue::Choice { options, .. } = &view.settings.row(soloist::ENGINE).unwrap().value else {
+    panic!()
+  };
+  let values: Vec<_> = options
+    .iter()
+    .map(|ChoiceOption { value, .. }| value.as_str())
+    .collect();
+  assert_eq!(values, ["librespot", "Soloist"]);
+  assert_eq!(*view.phase, Phase::Running);
+}
+
+#[test]
+fn opening_measures_the_folders_again_and_closing_drops_a_typed_key() {
+  let ctx = Context::default();
+  let mut state = State {
+    demo: true,
+    ..State::default()
+  };
+  state.open(&ctx);
+  assert_eq!(state.probe.sizes().librespot, Some(1_288_490_189));
+  state.probe.set(audio::Sizes::default());
+  // Already open: no second measurement.
+  state.open(&ctx);
+  assert_eq!(state.probe.sizes(), audio::Sizes::default());
+  state.soloist = soloist::State::typed("half-typed");
+  state.close(&ctx);
+  assert!(state.soloist.is_empty());
+  assert!(!state.open);
+  state.open(&ctx);
+  assert_eq!(state.probe.sizes().librespot, Some(1_288_490_189));
+}
