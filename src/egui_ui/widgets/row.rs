@@ -1,0 +1,172 @@
+//! The track row every list shares (the mock's `.qrow`): a small cover, the title and artists,
+//! and one button that appears under the pointer. A middle click queues the track here, once,
+//! so every list that uses this row gets it.
+
+use super::button::{IconButton, Tone};
+use super::cover::cover;
+use super::icons::Icon;
+use crate::core::action::Action;
+use crate::egui_ui::cache::{Covers, Size};
+use crate::egui_ui::link::Command;
+use crate::egui_ui::model::TrackRow;
+use crate::egui_ui::style::{self, Palette};
+use eframe::egui::{self, vec2, Id, Layout, Response, RichText, Sense, Ui, UiBuilder};
+
+/// A row's height.
+pub const HEIGHT: f32 = 44.0;
+const COVER: f32 = 34.0;
+const GAP: f32 = 8.0;
+const PAD: f32 = 4.0;
+const BUTTON: f32 = 28.0;
+
+/// The button that shows when the pointer is on the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trailing {
+  None,
+  /// Take the item out of the queue.
+  Remove,
+  /// Add the track to the queue.
+  AddToQueue,
+}
+
+pub struct RowOut {
+  pub response: Response,
+  pub clicked: bool,
+  pub middle_clicked: bool,
+  pub trailing_clicked: bool,
+}
+
+/// What a middle click on `row` asks the engine for: the native queue takes a whole track, a
+/// bare URI goes to the Spotify queue.
+pub fn middle_click_command(row: &TrackRow) -> Option<Command> {
+  match (&row.track, &row.uri) {
+    (Some(track), Some(_)) => Some(Command::act(Action::QueueTrack(track.clone()))),
+    (None, Some(uri)) => Some(Command::act(Action::AddToQueue(uri.clone()))),
+    _ => None,
+  }
+}
+
+pub fn track_row(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  id: Id,
+  row: &TrackRow,
+  trailing: Trailing,
+  tip: &str,
+) -> RowOut {
+  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+  let response = ui.interact(rect, id, Sense::click());
+  let hovered = ui.rect_contains_pointer(rect);
+  let t = ui
+    .ctx()
+    .animate_bool_with_time(id.with("hover"), hovered, 0.12);
+  if t > 0.0 {
+    let fill = style::mix(egui::Color32::TRANSPARENT, palette.raised, t);
+    ui.painter().rect_filled(rect, 10.0, fill);
+  }
+  let mut trailing_clicked = false;
+  let mut inner = ui.new_child(
+    UiBuilder::new()
+      .max_rect(rect.shrink2(vec2(PAD, 0.0)))
+      .layout(Layout::left_to_right(egui::Align::Center)),
+  );
+  inner.spacing_mut().item_spacing = vec2(GAP, 0.0);
+  cover(
+    &mut inner,
+    palette,
+    covers,
+    row.image_url.as_deref(),
+    Size::Thumb,
+    COVER,
+    7.0,
+    false,
+  );
+  let reserved = if trailing == Trailing::None {
+    0.0
+  } else {
+    BUTTON + GAP
+  };
+  let text_width = (inner.available_width() - reserved).max(0.0);
+  inner.allocate_ui_with_layout(
+    vec2(text_width, HEIGHT),
+    Layout::top_down(egui::Align::Min),
+    |ui| {
+      ui.spacing_mut().item_spacing.y = 1.0;
+      ui.set_width(text_width);
+      ui.add_space(6.0);
+      ui.add(
+        egui::Label::new(
+          RichText::new(&row.title)
+            .font(style::medium(13.3))
+            .color(palette.text),
+        )
+        .truncate(),
+      );
+      ui.add(
+        egui::Label::new(
+          RichText::new(&row.artists)
+            .font(style::regular(11.9))
+            .color(palette.text_2),
+        )
+        .truncate(),
+      );
+    },
+  );
+  if trailing != Trailing::None {
+    let (icon, label) = match trailing {
+      Trailing::Remove => (Icon::Close, "Remove from queue"),
+      _ => (Icon::AddToQueue, "Add to queue · middle click"),
+    };
+    if t > 0.0 {
+      inner.scope(|ui| {
+        ui.set_opacity(t);
+        let button =
+          IconButton::new(icon, BUTTON, 17.0, Tone::Plain).show(ui, palette, id.with("trailing"));
+        trailing_clicked = button.on_hover_text(label).clicked();
+      });
+    } else {
+      inner.allocate_space(vec2(BUTTON, BUTTON));
+    }
+  }
+  let response = response.on_hover_text(tip);
+  RowOut {
+    clicked: response.clicked() && !trailing_clicked,
+    middle_clicked: response.middle_clicked(),
+    trailing_clicked,
+    response,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::egui_ui::demo;
+
+  #[test]
+  fn a_middle_click_on_a_track_row_queues_the_track() {
+    let track = demo::track("Song", "Artist", 1);
+    let row = TrackRow::of_track(&track);
+    assert_eq!(
+      middle_click_command(&row),
+      Some(Command::act(Action::QueueTrack(track)))
+    );
+  }
+
+  #[test]
+  fn a_middle_click_on_a_row_with_only_a_uri_adds_that_uri_to_the_queue() {
+    let row = TrackRow {
+      uri: Some("spotify:episode:1".into()),
+      ..TrackRow::default()
+    };
+    assert_eq!(
+      middle_click_command(&row),
+      Some(Command::act(Action::AddToQueue("spotify:episode:1".into())))
+    );
+  }
+
+  #[test]
+  fn a_row_without_a_uri_cannot_be_queued() {
+    assert_eq!(middle_click_command(&TrackRow::default()), None);
+  }
+}

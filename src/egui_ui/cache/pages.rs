@@ -28,6 +28,7 @@ pub const DEBOUNCE: Duration = Duration::from_secs(1);
 pub enum PageKey {
   Playback,
   Queue,
+  History,
   Home,
   Library,
   Search,
@@ -43,6 +44,7 @@ impl PageKey {
     match self {
       PageKey::Playback => "playback.json".into(),
       PageKey::Queue => "queue.json".into(),
+      PageKey::History => "history.json".into(),
       PageKey::Home => "home.json".into(),
       PageKey::Library => "library.json".into(),
       PageKey::Search => "search.json".into(),

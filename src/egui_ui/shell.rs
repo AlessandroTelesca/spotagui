@@ -1,13 +1,14 @@
 //! The window's three regions as nested panes: a bottom bar across the whole window, a left
 //! column above it, and the content area filling the rest. Each region lives in its own file
-//! behind one entry function that takes the `Ui` and the snapshot and returns commands, so a
-//! later step replaces one region's body without touching the others.
+//! behind one entry function that takes the `Ui`, the snapshot and the palette and returns
+//! commands, so a later step replaces one region's body without touching the others.
 
 use super::cache::Covers;
 use super::link::Command;
 use super::model::Snapshot;
+use super::style::Palette;
 use super::{bar, content, now, style};
-use eframe::egui::{CentralPanel, Panel, Ui};
+use eframe::egui::{CentralPanel, Panel, Stroke, Ui};
 use std::time::Instant;
 
 /// The bottom bar's height and the left column's width, in points.
@@ -18,6 +19,7 @@ pub const LEFT_WIDTH: f32 = 280.0;
 #[derive(Default)]
 pub struct State {
   pub bar: bar::State,
+  pub now: now::State,
 }
 
 pub fn show(
@@ -25,27 +27,34 @@ pub fn show(
   view: &Snapshot,
   state: &mut State,
   covers: &Covers,
-  now: Instant,
+  palette: &Palette,
+  at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
+  let hairline = Stroke::new(1.0, palette.hairline);
   // Panels take their space from the parent in the order they are shown: the bar first, so it
   // spans the window; then the column above it; the content area gets what is left.
-  Panel::bottom("bar")
+  let bar = Panel::bottom("bar")
     .exact_size(BAR_HEIGHT)
     .resizable(false)
     .show_separator_line(false)
-    .frame(style::bar_frame())
+    .frame(style::bar_frame(palette))
     .show(ui, |ui| {
-      commands.extend(bar::show(ui, view, &mut state.bar, covers, now));
+      commands.extend(bar::show(ui, view, &mut state.bar, covers, palette, at));
     });
-  Panel::left("now")
+  let top = bar.response.rect;
+  ui.painter().hline(top.x_range(), top.top() + 0.5, hairline);
+  let column = Panel::left("now")
     .exact_size(LEFT_WIDTH)
     .resizable(false)
     .show_separator_line(false)
-    .frame(style::side_frame())
+    .frame(style::side_frame(palette))
     .show(ui, |ui| {
-      commands.extend(now::show(ui, view, covers));
+      commands.extend(now::show(ui, view, &mut state.now, covers, palette));
     });
+  let side = column.response.rect;
+  ui.painter()
+    .vline(side.right() - 0.5, side.y_range(), hairline);
   CentralPanel::default()
     .frame(style::content_frame())
     .show(ui, |ui| {

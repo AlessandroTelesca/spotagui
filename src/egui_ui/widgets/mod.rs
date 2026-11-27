@@ -1,0 +1,15 @@
+//! The widgets the regions share: icon buttons, sliders, covers and the track row, all painted
+//! from the mock's own icon paths and colours (passed in as a `Palette`).
+
+mod button;
+mod cover;
+pub mod icons;
+mod row;
+mod slider;
+mod svg;
+
+pub use button::{IconButton, Tone};
+pub use cover::cover;
+pub use icons::Icon;
+pub use row::{middle_click_command, track_row, Trailing, HEIGHT as ROW_HEIGHT};
+pub use slider::{Slide, Slider, TRACK_HEIGHT};

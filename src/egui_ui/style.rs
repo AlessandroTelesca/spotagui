@@ -121,16 +121,81 @@ pub fn install(ctx: &egui::Context) {
   });
 }
 
-/// The frame of the bottom bar.
-pub fn bar_frame() -> egui::Frame {
-  egui::Frame::new()
-    .fill(BAR)
-    .inner_margin(Margin::symmetric(16, 10))
+/// Every colour the bar and the left column use. The regions take it as a parameter and own no
+/// colour literal; the theming step builds one from the cover and passes it down instead of
+/// [`Palette::NEUTRAL`], the mock's neutral values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+  /// The bar's background.
+  pub bar: Color32,
+  /// The left column's background.
+  pub side: Color32,
+  /// A raised surface (the tab pill, a placeholder cover, a row on hover).
+  pub raised: Color32,
+  /// A raised surface under the pointer or selected.
+  pub raised_hover: Color32,
+  /// Primary text and the glyph under the pointer.
+  pub text: Color32,
+  /// Secondary text and resting glyphs.
+  pub text_2: Color32,
+  /// Quiet text.
+  pub text_3: Color32,
+  /// An empty slider track.
+  pub track: Color32,
+  /// The play button, the filled part of a slider.
+  pub accent: Color32,
+  /// Glyphs and text on the accent colour.
+  pub on_accent: Color32,
+  /// A switched-on glyph, the liked heart.
+  pub highlight: Color32,
+  /// Text in the highlight family (the mock's `--hlt`).
+  pub highlight_text: Color32,
+  /// Hairlines and outlines.
+  pub hairline: Color32,
+  /// The popup's background.
+  pub popup: Color32,
+  /// The slider knob.
+  pub knob: Color32,
 }
 
-/// The frame of the left column.
-pub fn side_frame() -> egui::Frame {
-  egui::Frame::new().fill(SIDE).inner_margin(Margin::same(16))
+impl Palette {
+  pub const NEUTRAL: Palette = Palette {
+    bar: BAR,
+    side: SIDE,
+    raised: FILL,
+    raised_hover: FILL_2,
+    text: TEXT,
+    text_2: TEXT_2,
+    text_3: TEXT_3,
+    track: TRACK,
+    accent: ACCENT,
+    on_accent: ON_ACCENT,
+    highlight: Color32::from_rgb(0xee, 0x8a, 0x54),
+    highlight_text: Color32::from_rgb(0xf2, 0xa4, 0x7f),
+    hairline: LINE,
+    popup: Color32::from_rgb(0x0e, 0x0f, 0x12),
+    knob: Color32::WHITE,
+  };
+}
+
+/// `from` moved `t` (0 to 1) of the way to `to`, in premultiplied space.
+pub fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
+  from.lerp_to_gamma(to, t.clamp(0.0, 1.0))
+}
+
+/// The frame of the bottom bar: no margin, the columns pad themselves.
+pub fn bar_frame(palette: &Palette) -> egui::Frame {
+  egui::Frame::new().fill(palette.bar)
+}
+
+/// The frame of the left column: 16 points either side, the cover's 18 below the top edge.
+pub fn side_frame(palette: &Palette) -> egui::Frame {
+  egui::Frame::new().fill(palette.side).inner_margin(Margin {
+    left: 16,
+    right: 16,
+    top: 18,
+    bottom: 0,
+  })
 }
 
 /// The frame of the content area.

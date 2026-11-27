@@ -1,0 +1,163 @@
+//! The icons of `design/mockup.html`, as its own path data (24 by 24 viewBox, 1.8 stroke,
+//! round caps). Painted by `svg`; parsed once per icon.
+
+use super::svg::{self, Parsed, Part};
+use eframe::egui::{Color32, Painter, Rect};
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+  Play,
+  Pause,
+  Next,
+  Previous,
+  Shuffle,
+  Repeat,
+  Heart,
+  HeartFilled,
+  Device,
+  Speaker,
+  Mute,
+  Lyrics,
+  Expand,
+  AddToQueue,
+  Close,
+}
+
+const ALL: [Icon; 15] = [
+  Icon::Play,
+  Icon::Pause,
+  Icon::Next,
+  Icon::Previous,
+  Icon::Shuffle,
+  Icon::Repeat,
+  Icon::Heart,
+  Icon::HeartFilled,
+  Icon::Device,
+  Icon::Speaker,
+  Icon::Mute,
+  Icon::Lyrics,
+  Icon::Expand,
+  Icon::AddToQueue,
+  Icon::Close,
+];
+
+const LINE: Option<f32> = Some(1.8);
+
+const fn line(d: &'static str) -> Part {
+  Part {
+    d,
+    fill: false,
+    stroke: LINE,
+  }
+}
+
+const fn solid(d: &'static str) -> Part {
+  Part {
+    d,
+    fill: true,
+    stroke: LINE,
+  }
+}
+
+/// A filled dot with no outline (the mock's `class="f"` with `stroke:none`).
+const fn dot(d: &'static str) -> Part {
+  Part {
+    d,
+    fill: true,
+    stroke: None,
+  }
+}
+
+const HEART: &str = "M12 20s-7.5-4.6-9-9.2C2 7.6 4 5 6.8 5c1.8 0 3.2 1 5.2 3 2-2 3.4-3 5.2-3C20 5 22 7.6 21 10.8 19.5 15.4 12 20 12 20z";
+
+impl Icon {
+  fn parts(self) -> Vec<Part> {
+    match self {
+      Icon::Play => vec![solid(
+        "M7.5 5.2v13.6a.6.6 0 0 0 .9.5l11-6.8a.6.6 0 0 0 0-1l-11-6.8a.6.6 0 0 0-.9.5z",
+      )],
+      Icon::Pause => vec![Part {
+        d: "M8 5.5v13M16 5.5v13",
+        fill: false,
+        stroke: Some(3.4),
+      }],
+      Icon::Next => vec![solid("M6 6v12l9.5-6z"), line("M18.5 5.5v13")],
+      Icon::Previous => vec![solid("M18 6v12l-9.5-6z"), line("M5.5 5.5v13")],
+      Icon::Shuffle => vec![line(
+        "M3 7h3.2c5 0 5.6 10 11 10H21M3 17h3.2c1.6 0 2.8-.7 3.8-1.8M13.4 8.6C14.4 7.5 15.6 7 17 7h4M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5",
+      )],
+      Icon::Repeat => vec![line(
+        "M4 11V9.5A2.5 2.5 0 0 1 6.5 7H20M17 4l3 3-3 3M20 13v1.5a2.5 2.5 0 0 1-2.5 2.5H4M7 20l-3-3 3-3",
+      )],
+      Icon::Heart => vec![line(HEART)],
+      Icon::HeartFilled => vec![solid(HEART)],
+      // The cabinet speaker: a body, a tweeter dot and a woofer ring with a centre dot.
+      Icon::Device => vec![
+        line("M8.5 3h7A2.5 2.5 0 0 1 18 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 18.5v-13A2.5 2.5 0 0 1 8.5 3z"),
+        dot("M13 7.2a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"),
+        line("M15.2 14.2a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0z"),
+        dot("M12.8 14.2a.8.8 0 1 1-1.6 0 .8.8 0 0 1 1.6 0z"),
+      ],
+      Icon::Speaker => vec![
+        line("M4 9.5v5h3.5L12 18V6L7.5 9.5z"),
+        line("M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"),
+      ],
+      Icon::Mute => vec![line("M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5")],
+      Icon::Lyrics => vec![line("M5 7h14M5 12h14M5 17h8")],
+      Icon::Expand => vec![line("M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")],
+      Icon::AddToQueue => vec![line("M4 6h11M4 11h11M4 16h6M17 13v7M13.5 16.5h7")],
+      Icon::Close => vec![line("M6 6l12 12M18 6L6 18")],
+    }
+  }
+
+  fn parsed(self) -> &'static [Parsed] {
+    static CACHE: OnceLock<Vec<Vec<Parsed>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+      ALL
+        .iter()
+        .map(|icon| icon.parts().iter().map(svg::prepare).collect())
+        .collect()
+    });
+    let index = ALL.iter().position(|icon| *icon == self).unwrap_or(0);
+    &cache[index]
+  }
+
+  /// Paints the icon into the square `rect` (the mock sets its size by CSS, e.g. 20 px).
+  pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+    for part in self.parsed() {
+      svg::paint(painter, rect, part, color);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_filled_icons_have_triangles() {
+    for icon in [Icon::Play, Icon::HeartFilled, Icon::Next] {
+      assert!(icon.parsed().iter().any(|part| part.triangles.iter().any(|t| !t.is_empty())), "{icon:?}");
+    }
+  }
+
+  #[test]
+  fn every_icon_parses_into_shapes_inside_its_viewbox() {
+    for icon in ALL {
+      let parsed = icon.parsed();
+      assert!(!parsed.is_empty(), "{icon:?}");
+      for part in parsed {
+        assert!(!part.subs.is_empty(), "{icon:?} has no path");
+        for sub in &part.subs {
+          for p in &sub.points {
+            assert!(
+              (-0.5..=24.5).contains(&p.x) && (-0.5..=24.5).contains(&p.y),
+              "{icon:?} leaves the viewBox at {p:?}"
+            );
+          }
+        }
+      }
+    }
+  }
+}

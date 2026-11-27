@@ -12,6 +12,7 @@ use crate::core::driver::{Driver, TickEnv};
 use crate::core::i18n::system_language;
 use crate::egui_ui::publish::Publisher;
 use crate::egui_ui::{self, Engine, EngineLink, Inbound, Mode, Phase};
+use crate::infra::network::IoEvent;
 use anyhow::Result;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -21,6 +22,10 @@ use tokio::sync::Mutex;
 
 /// The same stack the other windowed shim gives its engine thread.
 const ENGINE_STACK: usize = 16 * 1024 * 1024;
+
+/// How often the History list asks the engine for the listen log again (a listen only counts
+/// after 30 seconds, so there is nothing to see sooner than this after a track change).
+const HISTORY_EVERY: Duration = Duration::from_secs(60);
 
 /// How long the runtime may take to wind down once the engine has saved and stopped.
 const RUNTIME_WIND_DOWN: Duration = Duration::from_secs(2);
@@ -35,9 +40,26 @@ pub fn run_spotagui() -> Result<()> {
     // Safe at any time: no log file, no instance lock, no login, no network.
     return egui_ui::run_window(Mode::Probe, began);
   }
+  // Development flags, hidden from `--help`: no engine, no lock, no login, no network through it.
+  if let Some(dir) = flag_value(&args, "--write-demo-pages") {
+    return egui_ui::demo::write_pages(std::path::Path::new(&dir));
+  }
+  if has("--offline") {
+    let dir = flag_value(&args, "--offline").map(std::path::PathBuf::from);
+    return egui_ui::run_window(Mode::Offline(dir), began);
+  }
   super::start_logging(has("--debug"))?;
   log::info!("spotagui {} starting up", env!("CARGO_PKG_VERSION"));
   egui_ui::run_window(Mode::Engine(Box::new(spawn_engine)), began)
+}
+
+/// The value after `flag`, when there is one that is not another flag.
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+  let at = args.iter().position(|arg| arg == flag)?;
+  args
+    .get(at + 1)
+    .filter(|next| !next.starts_with("--"))
+    .cloned()
 }
 
 /// Starts the engine thread. The window is already up, so nothing here delays the first frame.
@@ -147,6 +169,10 @@ async fn serve_until_quit(
   publisher: &mut Publisher,
 ) -> Stop {
   driver.dispatch_startup(&mut *app.lock().await);
+  // Nothing in the startup route loads the history the left column shows, so ask for it here;
+  // the silent event does not navigate anywhere.
+  request_history(&mut *app.lock().await);
+  let mut history_asked = Instant::now();
   let mut ticks = tokio::time::interval(tick_rate);
   ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut last_tick = Instant::now();
@@ -165,6 +191,10 @@ async fn serve_until_quit(
         let mut app = app.lock().await;
         driver.tick(&mut app, now - last_tick, tick_env(now));
         last_tick = now;
+        if now.duration_since(history_asked) >= HISTORY_EVERY {
+          history_asked = now;
+          request_history(&mut app);
+        }
         publisher.publish(&app, now);
       }
       // A command or a request that the pump has answered shows at once, not at the next tick.
@@ -184,6 +214,13 @@ async fn serve_until_quit(
       },
       () = &mut ctrl_c => return Stop::Signal,
     }
+  }
+}
+
+/// Loads the recently played tracks (the engine's local listen log) for the History list.
+fn request_history(app: &mut App) {
+  if app.spotify_connected {
+    app.dispatch(IoEvent::GetRecentlyPlayedSilent);
   }
 }
 

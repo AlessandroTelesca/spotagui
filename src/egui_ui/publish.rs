@@ -6,11 +6,12 @@
 use super::cache::{PageKey, Pages};
 use super::link::Shared;
 use super::model::{
-  ConnectionView, NowPlaying, PlaybackView, Position, QueueView, SavedPlayback, Snapshot,
-  StatusView,
+  ConnectionView, HistoryView, NowPlaying, PlaybackView, Position, QueueView, Repeat,
+  SavedPlayback, Snapshot, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions};
-use crate::core::plugin_api::{device_list, queue_snapshot};
+use crate::core::plugin_api::{device_list, queue_snapshot, recently_played_snapshot};
+use rspotify::model::RepeatState;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,6 +20,7 @@ use std::time::Instant;
 pub struct Seen {
   playback: u64,
   queue: u64,
+  history: u64,
   devices: u64,
   status: u64,
   connection: u64,
@@ -30,6 +32,7 @@ impl Seen {
     Seen {
       playback: get(DisplayDomain::Playback),
       queue: get(DisplayDomain::Queue),
+      history: get(DisplayDomain::RecentlyPlayed),
       devices: get(DisplayDomain::Devices),
       status: get(DisplayDomain::Status),
       // The user loads with the library, and a login finishing bumps the settings.
@@ -45,6 +48,7 @@ impl Seen {
 pub struct Changes {
   pub playback: bool,
   pub queue: bool,
+  pub history: bool,
   pub devices: bool,
   pub status: bool,
   pub connection: bool,
@@ -57,6 +61,7 @@ impl Changes {
       return Changes {
         playback: true,
         queue: true,
+        history: true,
         devices: true,
         status: true,
         connection: true,
@@ -65,6 +70,7 @@ impl Changes {
     Changes {
       playback: before.playback != after.playback,
       queue: before.queue != after.queue,
+      history: before.history != after.history,
       devices: before.devices != after.devices,
       status: before.status != after.status,
       connection: before.connection != after.connection,
@@ -91,6 +97,10 @@ pub fn restore(snapshot: &mut Snapshot, pages: &Pages, now: Instant) {
   if let Some(view) = pages.load::<QueueView>(&PageKey::Queue) {
     snapshot.queue = Arc::new(view);
     snapshot.stale.queue = true;
+  }
+  if let Some(view) = pages.load::<HistoryView>(&PageKey::History) {
+    snapshot.history = Arc::new(view);
+    snapshot.stale.history = true;
   }
 }
 
@@ -151,6 +161,10 @@ impl Publisher {
     if let Some(view) = &queue {
       self.pages.store(&PageKey::Queue, &**view);
     }
+    let history = changes.history.then(|| Arc::new(history_view(app)));
+    if let Some(view) = &history {
+      self.pages.store(&PageKey::History, &**view);
+    }
     let devices = changes.devices.then(|| Arc::new(device_list(app)));
     let status = changes.status.then(|| Arc::new(status_view(app)));
     let connection = changes.connection.then(|| Arc::new(connection_view(app)));
@@ -162,6 +176,10 @@ impl Publisher {
       if let Some(view) = queue {
         snapshot.queue = view;
         snapshot.stale.queue = false;
+      }
+      if let Some(view) = history {
+        snapshot.history = view;
+        snapshot.stale.history = false;
       }
       if let Some(view) = devices {
         snapshot.devices = view;
@@ -217,6 +235,18 @@ fn playback_view(app: &App) -> PlaybackView {
     volume_percent: (*volume).min(100) as u8,
     device: device.clone(),
     liked: *liked,
+    shuffle: snapshot.as_ref().is_some_and(|snapshot| snapshot.shuffle),
+    repeat: match snapshot.as_ref().and_then(|snapshot| snapshot.repeat) {
+      Some(RepeatState::Context) => Repeat::Context,
+      Some(RepeatState::Track) => Repeat::Track,
+      _ => Repeat::Off,
+    },
+  }
+}
+
+fn history_view(app: &App) -> HistoryView {
+  HistoryView {
+    tracks: recently_played_snapshot(app),
   }
 }
 
@@ -253,6 +283,7 @@ mod tests {
     Seen {
       playback: 1,
       queue: 1,
+      history: 1,
       devices: 1,
       status: 1,
       connection: 1,
@@ -320,6 +351,32 @@ mod tests {
   }
 
   #[test]
+  fn the_queue_and_history_views_survive_a_restart_through_the_page_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = saved_pages(dir.path());
+    let track = |name: &str| crate::core::plugin_api::TrackInfo {
+      name: name.into(),
+      uri: Some(format!("spotify:track:{name}")),
+      ..crate::egui_ui::demo::track(name, "Someone", 1)
+    };
+    let queue = QueueView {
+      spotify: Default::default(),
+      native: vec![track("queued")],
+    };
+    let history = HistoryView {
+      tracks: vec![track("heard"), track("heard before")],
+    };
+    pages.store(&PageKey::Queue, &queue);
+    pages.store(&PageKey::History, &history);
+    pages.flush();
+    let mut snapshot = Snapshot::default();
+    restore(&mut snapshot, &saved_pages(dir.path()), Instant::now());
+    assert_eq!(*snapshot.queue, queue);
+    assert_eq!(*snapshot.history, history);
+    assert!(snapshot.stale.queue && snapshot.stale.history);
+  }
+
+  #[test]
   fn a_restored_playback_is_paused_at_the_saved_position_and_marked_stale() {
     let dir = tempfile::tempdir().unwrap();
     let pages = saved_pages(dir.path());
@@ -352,6 +409,7 @@ mod tests {
       snapshot.stale = crate::egui_ui::model::Stale {
         playback: true,
         queue: true,
+        history: true,
       };
     });
     let mut publisher = Publisher::new(Arc::clone(&shared), pages);

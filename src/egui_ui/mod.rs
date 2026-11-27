@@ -6,10 +6,12 @@
 mod bar;
 pub mod cache;
 mod content;
+pub mod demo;
 mod dirs;
 pub mod link;
 pub mod model;
 mod now;
+mod offline;
 mod onboarding;
 pub mod publish;
 mod settings;
@@ -46,11 +48,15 @@ pub enum Mode {
   Probe,
   /// The real window: `start` runs once the window exists and gets the engine's half of the link.
   Engine(Box<dyn FnOnce(EngineLink) -> Engine>),
+  /// A development window with no engine: the views come from the page files in the folder (or
+  /// the normal page cache), and [`offline::echo`] answers the controls in memory.
+  Offline(Option<std::path::PathBuf>),
 }
 
 /// Opens the window and runs it until it is closed, then waits (bounded) for the engine to stop.
 pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
   let probe = matches!(mode, Mode::Probe);
+  let offline = matches!(mode, Mode::Offline(_));
   let engine_slot: EngineSlot = Arc::default();
   let slot = Arc::clone(&engine_slot);
   let mut mode = Some(mode);
@@ -79,7 +85,14 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
         .map_or_else(settings::Settings::default, |dirs| {
           settings::load(&dirs.config)
         });
-      let services = cache::Services::open(dirs.as_ref(), &loaded, &cc.egui_ctx, !probe);
+      let mut services = cache::Services::open(dirs.as_ref(), &loaded, &cc.egui_ctx, !probe);
+      if let Some(Mode::Offline(Some(folder))) = &mode {
+        services.pages = Arc::new(cache::Pages::open(
+          folder.clone(),
+          64 << 20,
+          Duration::from_secs(1),
+        ));
+      }
       let settings =
         settings::SettingsHandle::new(dirs.map(|dirs| dirs.config).unwrap_or_default(), loaded);
       let (ui_link, engine_link) = pair(cc.egui_ctx.clone(), language, Arc::clone(&services.pages));
@@ -87,17 +100,16 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
       engine_link
         .shared
         .update_quietly(|snapshot| publish::restore(snapshot, &services.pages, restored));
+      if offline {
+        engine_link.shared.update_quietly(offline::seed);
+      }
       if let Some(Mode::Engine(start)) = mode.take() {
         let shared = Arc::clone(&engine_link.shared);
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((start(engine_link), shared));
       }
-      Ok(Box::new(Window::new(
-        ui_link,
-        services.covers,
-        settings,
-        probe,
-        began,
-      )))
+      let mut window = Window::new(ui_link, services.covers, settings, probe, began);
+      window.offline = offline;
+      Ok(Box::new(window))
     }),
   )
   .map_err(|e| anyhow!("the window failed: {e}"))?;
@@ -127,6 +139,10 @@ struct Window {
   #[allow(dead_code)]
   settings: Arc<settings::SettingsHandle>,
   shell: shell::State,
+  /// The colours the regions draw with; the theming step replaces the neutral ones.
+  palette: style::Palette,
+  /// No engine: commands go to the in-memory echo.
+  offline: bool,
   first_frame: FirstFrame,
 }
 
@@ -143,6 +159,8 @@ impl Window {
       covers,
       settings,
       shell: shell::State::default(),
+      palette: style::Palette::NEUTRAL,
+      offline: false,
       first_frame: FirstFrame {
         probe,
         began,
@@ -155,6 +173,13 @@ impl Window {
   fn dispatch(&self, commands: Vec<Command>) {
     for command in commands {
       match command {
+        Command::Act(action) if self.offline => {
+          let now = Instant::now();
+          self
+            .link
+            .shared
+            .update(|snapshot| offline::echo(snapshot, &action, now));
+        }
         Command::Act(action) => {
           let _ = self.link.inbox.send(Inbound::Action(action));
         }
@@ -172,7 +197,7 @@ impl eframe::App for Window {
   fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
     let now = Instant::now();
     let view = self.link.shared.snapshot();
-    let commands = shell::show(ui, &view, &mut self.shell, &self.covers, now);
+    let commands = shell::show(ui, &view, &mut self.shell, &self.covers, &self.palette, now);
     self.dispatch(commands);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {

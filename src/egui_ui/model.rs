@@ -42,6 +42,70 @@ pub struct PlaybackView {
   pub volume_percent: u8,
   pub device: Option<String>,
   pub liked: bool,
+  #[serde(default)]
+  pub shuffle: bool,
+  #[serde(default)]
+  pub repeat: Repeat,
+}
+
+/// The repeat mode as the transport shows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repeat {
+  #[default]
+  Off,
+  Context,
+  Track,
+}
+
+impl Repeat {
+  /// What one press of the repeat button leads to (the engine's `CycleRepeat` order).
+  pub fn next(self) -> Repeat {
+    match self {
+      Repeat::Off => Repeat::Context,
+      Repeat::Context => Repeat::Track,
+      Repeat::Track => Repeat::Off,
+    }
+  }
+}
+
+/// One line of the Queue or History list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrackRow {
+  pub title: String,
+  pub artists: String,
+  pub image_url: Option<String>,
+  pub uri: Option<String>,
+  /// The track itself when the row is one (an episode has none): what `QueueTrack` needs.
+  pub track: Option<TrackInfo>,
+}
+
+impl TrackRow {
+  pub fn of_track(track: &TrackInfo) -> TrackRow {
+    TrackRow {
+      title: track.name.clone(),
+      artists: track.artists.join(", "),
+      image_url: track.image_url.clone(),
+      uri: track.uri.clone(),
+      track: Some(track.clone()),
+    }
+  }
+}
+
+/// Recently played tracks, newest first (the engine's local listen log, hydrated).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistoryView {
+  pub tracks: Vec<TrackInfo>,
+}
+
+impl HistoryView {
+  pub fn len(&self) -> usize {
+    self.tracks.len()
+  }
+
+  /// Row `index`, built on demand: a list of hundreds only builds what is on screen.
+  pub fn row(&self, index: usize) -> Option<TrackRow> {
+    self.tracks.get(index).map(TrackRow::of_track)
+  }
 }
 
 /// What is saved for the playback page: the view and where the playhead was.
@@ -59,20 +123,34 @@ pub struct QueueView {
 }
 
 impl QueueView {
-  /// The titles to show under "Up next", the native queue first.
+  /// How many rows there are: the native queue first, then the Spotify queue.
+  pub fn len(&self) -> usize {
+    self.native.len() + self.spotify.items.len()
+  }
+
+  /// Row `index`, built on demand (a queue of hundreds only builds what is on screen).
+  pub fn row(&self, index: usize) -> Option<TrackRow> {
+    if let Some(track) = self.native.get(index) {
+      return Some(TrackRow::of_track(track));
+    }
+    let item = self.spotify.items.get(index - self.native.len())?;
+    item.track.as_ref().map(TrackRow::of_track).or_else(|| {
+      item.episode.as_ref().map(|episode| TrackRow {
+        title: episode.name.clone(),
+        artists: episode.show_name.clone(),
+        image_url: None,
+        uri: episode.uri.clone(),
+        track: None,
+      })
+    })
+  }
+
+  /// The titles of the rows.
+  #[cfg(test)]
   pub fn titles(&self) -> Vec<String> {
-    let spotify = self.spotify.items.iter().filter_map(|item| {
-      item
-        .track
-        .as_ref()
-        .map(|track| track.name.clone())
-        .or_else(|| item.episode.as_ref().map(|episode| episode.name.clone()))
-    });
-    self
-      .native
-      .iter()
-      .map(|track| track.name.clone())
-      .chain(spotify)
+    (0..self.len())
+      .filter_map(|index| self.row(index))
+      .map(|row| row.title)
       .collect()
   }
 }
@@ -153,11 +231,12 @@ const JUMP_MS: u64 = 1500;
 pub struct Stale {
   pub playback: bool,
   pub queue: bool,
+  pub history: bool,
 }
 
 impl Stale {
   pub fn any(&self) -> bool {
-    self.playback || self.queue
+    self.playback || self.queue || self.history
   }
 }
 
@@ -167,6 +246,7 @@ pub struct Snapshot {
   pub phase: Arc<Phase>,
   pub playback: Arc<PlaybackView>,
   pub queue: Arc<QueueView>,
+  pub history: Arc<HistoryView>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub status: Arc<StatusView>,
   pub connection: Arc<ConnectionView>,
@@ -181,6 +261,7 @@ impl Default for Snapshot {
       phase: Arc::default(),
       playback: Arc::default(),
       queue: Arc::default(),
+      history: Arc::default(),
       devices: Arc::default(),
       status: Arc::default(),
       connection: Arc::default(),
