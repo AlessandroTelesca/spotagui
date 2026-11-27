@@ -1,0 +1,666 @@
+//! Colours from covers. `extract` and `derive` port the mock's `extractPalette` / `derive`
+//! (itself the quickshell widget's `buildPalette`): a 72x72 sample, 12 hue bins of 30 degrees,
+//! the most frequent hues at least 45 degrees apart, the most saturated real pixel of each bin.
+//! [`decide`] picks which cover colours the window and the open page take; [`Themer`] fades
+//! from one palette to the next per frame, 0.6 s for navigation and 2 s for playback (the
+//! mock's `.tt` and `.app` transitions, CSS `ease`).
+
+use super::cache::Covers;
+use super::settings::Colouring;
+use super::style::{self, contrast_ratio, mix, Palette, MIN_TEXT_CONTRAST};
+use eframe::egui::{self, Color32};
+use std::time::{Duration, Instant};
+
+/// The side of the square a cover is sampled at.
+pub const SAMPLE: u32 = 72;
+const BINS: usize = 12;
+const MIN_HUE_GAP: f32 = 45.0;
+/// A change caused by navigation (a page opens or closes, the mode changes).
+pub const NAVIGATION_FADE: Duration = Duration::from_millis(600);
+/// A change caused by playback (a new track or playing context).
+pub const PLAYBACK_FADE: Duration = Duration::from_millis(2000);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hsl {
+  /// Degrees, 0 to 360.
+  h: f32,
+  s: f32,
+  l: f32,
+  /// The stand-in for a cover without colour: kept as it is, never tinted.
+  grey: bool,
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> Hsl {
+  let (r, g, b) = (
+    f32::from(r) / 255.0,
+    f32::from(g) / 255.0,
+    f32::from(b) / 255.0,
+  );
+  let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+  let (d, l) = (mx - mn, (mx + mn) / 2.0);
+  let (mut h, mut s) = (0.0, 0.0);
+  if d > 0.0 {
+    s = if l > 0.5 {
+      d / (2.0 - mx - mn)
+    } else {
+      d / (mx + mn)
+    };
+    h = if mx == r {
+      (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if mx == g {
+      (b - r) / d + 2.0
+    } else {
+      (r - g) / d + 4.0
+    } * 60.0;
+  }
+  Hsl {
+    h,
+    s,
+    l,
+    grey: false,
+  }
+}
+
+fn hsl_to_color(c: Hsl) -> Color32 {
+  let k = (1.0 - (2.0 * c.l - 1.0).abs()) * c.s;
+  let x = k * (1.0 - ((c.h / 60.0) % 2.0 - 1.0).abs());
+  let m = c.l - k / 2.0;
+  let (r, g, b) = match (c.h / 60.0) as u32 {
+    0 => (k, x, 0.0),
+    1 => (x, k, 0.0),
+    2 => (0.0, k, x),
+    3 => (0.0, x, k),
+    4 => (x, 0.0, k),
+    _ => (k, 0.0, x),
+  };
+  let byte = |v: f32| ((v + m) * 255.0).clamp(0.0, 255.0) as u8;
+  Color32::from_rgb(byte(r), byte(g), byte(b))
+}
+
+fn hue_gap(a: f32, b: f32) -> f32 {
+  let d = (a - b).abs() % 360.0;
+  d.min(360.0 - d)
+}
+
+/// The cover's colours, most frequent hue first. `rgba` is the 72x72 sample. A cover with no
+/// colour gives one grey: dark for a light cover and light for a dark one.
+pub fn extract(rgba: &[u8]) -> Vec<Hsl> {
+  #[derive(Clone, Copy)]
+  struct Bin {
+    n: u32,
+    best: f32,
+    c: Option<Hsl>,
+  }
+  let mut bins = [Bin {
+    n: 0,
+    best: -1.0,
+    c: None,
+  }; BINS];
+  let (mut total, mut light) = (0u32, 0.0f32);
+  for px in rgba.as_chunks::<4>().0.iter().filter(|px| px[3] >= 128) {
+    let c = rgb_to_hsl(px[0], px[1], px[2]);
+    total += 1;
+    light += c.l;
+    if c.s < 0.18 || c.l < 0.08 || c.l > 0.92 {
+      continue;
+    }
+    let bin = &mut bins[(c.h / 30.0) as usize % BINS];
+    bin.n += 1;
+    if c.s > bin.best {
+      bin.best = c.s;
+      bin.c = Some(c);
+    }
+  }
+  let mut sorted: Vec<Bin> = bins.into_iter().filter(|b| b.n > 0).collect();
+  sorted.sort_by_key(|b| std::cmp::Reverse(b.n));
+  let mut pal: Vec<Hsl> = Vec::new();
+  for c in sorted.iter().filter_map(|b| b.c) {
+    if pal.iter().all(|p| hue_gap(p.h, c.h) >= MIN_HUE_GAP) {
+      pal.push(c);
+    }
+  }
+  for c in sorted.iter().filter_map(|b| b.c) {
+    if !pal.contains(&c) {
+      pal.push(c);
+    }
+  }
+  if pal.is_empty() {
+    let l = if total > 0 && light / total as f32 > 0.5 {
+      0.08
+    } else {
+      0.92
+    };
+    pal.push(Hsl {
+      h: 0.0,
+      s: 0.0,
+      l,
+      grey: true,
+    });
+  }
+  pal
+}
+
+/// Raises `fg` (white at some alpha, or an opaque colour) until it has the guard's contrast
+/// on every background in `backgrounds`. Raising only ever helps, so one pass per background
+/// keeps the earlier ones met.
+fn legible(mut fg: Color32, backgrounds: &[Color32]) -> Color32 {
+  for bg in backgrounds {
+    for _ in 0..64 {
+      if contrast_ratio(fg, *bg) >= MIN_TEXT_CONTRAST {
+        break;
+      }
+      fg = if fg.a() < 255 {
+        Color32::from_white_alpha(fg.a().saturating_add(6))
+      } else {
+        mix(fg, Color32::WHITE, 0.1)
+      };
+    }
+  }
+  fg
+}
+
+/// The window's palette from a cover's colours (the mock's `derive`). Text keeps 4.5:1 on the
+/// lightest surface it can sit on (the window's top and bottom under a raised fill).
+pub fn derive(colours: &[Hsl]) -> Palette {
+  let first = colours[0];
+  let at = |i: usize| {
+    let c = colours[i % colours.len()];
+    if c.grey {
+      c
+    } else {
+      Hsl {
+        l: c.l.clamp(0.4, 0.72),
+        ..c
+      }
+    }
+  };
+  let dim = |c: Hsl, l: f32| {
+    if c.grey {
+      Hsl { l, ..c }
+    } else {
+      Hsl {
+        s: c.s.clamp(0.35, 0.6),
+        l,
+        ..c
+      }
+    }
+  };
+  let accent = at(0);
+  let accent = if accent.grey {
+    Hsl {
+      l: accent.l.max(0.62),
+      ..accent
+    }
+  } else {
+    accent
+  };
+  let mut hl = if first.grey {
+    Hsl {
+      l: first.l.max(0.62),
+      ..first
+    }
+  } else {
+    Hsl { l: 0.6, ..first }
+  };
+  let top = hsl_to_color(dim(at(1), 0.17));
+  let bottom = hsl_to_color(dim(at(0), 0.11));
+  let highlight = hsl_to_color(hl);
+  while contrast_ratio(hsl_to_color(hl), top) < 5.0 && hl.l < 0.97 {
+    hl.l += 0.02;
+  }
+  let accent = hsl_to_color(accent);
+  let on_accent = if contrast_ratio(accent, Color32::BLACK) > contrast_ratio(accent, Color32::WHITE)
+  {
+    Color32::BLACK
+  } else {
+    Color32::WHITE
+  };
+  let neutral = Palette::NEUTRAL;
+  let worst = [
+    style::over(style::FILL_2, top),
+    style::over(style::FILL_2, bottom),
+  ];
+  Palette {
+    window_top: top,
+    window_bottom: bottom,
+    header: Color32::from_rgb(
+      (f32::from(bottom.r()) * 0.65) as u8,
+      (f32::from(bottom.g()) * 0.65) as u8,
+      (f32::from(bottom.b()) * 0.65) as u8,
+    ),
+    text_2: legible(neutral.text_2, &worst),
+    text_3: legible(neutral.text_3, &worst),
+    accent,
+    on_accent,
+    highlight,
+    highlight_text: legible(hsl_to_color(hl), &worst),
+    error: legible(neutral.error, &worst),
+    ..neutral
+  }
+}
+
+/// A cover's palette from its 72x72 RGBA sample.
+pub fn palette_of(rgba: &[u8]) -> Palette {
+  derive(&extract(rgba))
+}
+
+/// Which palettes the window and the open page take. Plain data in and out: each input is the
+/// palette of that source's cover, `None` when there is none (or it has no cover).
+/// Returns `(app, page)`; a page of `None` has no palette of its own and takes the app's.
+///
+/// - Playlist + Track: the app takes the track; an opened page takes its own.
+/// - Playlist first: the whole window takes the opened page, else the playing context, else the track.
+/// - Track: the whole window takes the track.
+/// - Off: neutral.
+///
+/// Whatever the mode finds nothing for is neutral.
+pub fn decide(
+  mode: Colouring,
+  opened: Option<Palette>,
+  context: Option<Palette>,
+  track: Option<Palette>,
+) -> (Palette, Option<Palette>) {
+  let neutral = Palette::NEUTRAL;
+  match mode {
+    Colouring::Off => (neutral, None),
+    Colouring::Track => (track.unwrap_or(neutral), None),
+    Colouring::PlaylistAndTrack => (track.unwrap_or(neutral), opened),
+    Colouring::PlaylistFirst => (opened.or(context).or(track).unwrap_or(neutral), None),
+  }
+}
+
+/// CSS `ease`, `cubic-bezier(.25, .1, .25, 1)`: the eased progress for `t` (0 to 1).
+pub fn ease(t: f32) -> f32 {
+  let t = t.clamp(0.0, 1.0);
+  let bez = |a: f32, b: f32, u: f32| {
+    3.0 * a * u * (1.0 - u).powi(2) + 3.0 * b * u * u * (1.0 - u) + u.powi(3)
+  };
+  let (mut lo, mut hi) = (0.0f32, 1.0f32);
+  for _ in 0..24 {
+    let mid = (lo + hi) / 2.0;
+    if bez(0.25, 0.25, mid) < t {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  bez(0.1, 1.0, (lo + hi) / 2.0)
+}
+
+/// `from` faded `t` (0 to 1) of the way to `to`, eased.
+pub fn fade(from: &Palette, to: &Palette, t: f32) -> Palette {
+  Palette::lerp(from, to, ease(t))
+}
+
+/// One palette that moves to its next target over a duration.
+struct Fader {
+  from: Palette,
+  to: Palette,
+  since: Instant,
+  length: Duration,
+}
+
+impl Fader {
+  fn new(palette: Palette, now: Instant) -> Fader {
+    Fader {
+      from: palette,
+      to: palette,
+      since: now,
+      length: Duration::ZERO,
+    }
+  }
+
+  fn progress(&self, now: Instant) -> f32 {
+    if self.length.is_zero() {
+      return 1.0;
+    }
+    (now.saturating_duration_since(self.since).as_secs_f32() / self.length.as_secs_f32()).min(1.0)
+  }
+
+  fn shown(&self, now: Instant) -> Palette {
+    fade(&self.from, &self.to, self.progress(now))
+  }
+
+  fn running(&self, now: Instant) -> bool {
+    self.progress(now) < 1.0
+  }
+
+  /// A new target starts a fade from what is on screen now; the same one changes nothing.
+  fn retarget(&mut self, to: Palette, length: Duration, now: Instant) {
+    if to != self.to {
+      self.from = self.shown(now);
+      self.to = to;
+      self.since = now;
+      self.length = length;
+    }
+  }
+}
+
+/// The palettes the regions draw with this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+  /// The bar, the left column and the chrome.
+  pub app: Palette,
+  /// The open collection page: its own palette in Playlist + Track mode, else the app's.
+  pub page: Palette,
+  /// The playing track's palette, whatever the mode but Off: what the lyrics and the visualizer
+  /// backgrounds use. Not faded.
+  #[allow(dead_code)] // the lyrics and visualizer phase
+  pub track: Option<Palette>,
+}
+
+/// The cover URLs the palettes come from.
+#[derive(Debug, Clone, Copy)]
+pub struct Sources<'a> {
+  pub mode: Colouring,
+  /// The cover of the opened album, artist or playlist page. The page screens fill it in.
+  pub opened: Option<&'a str>,
+  /// The cover of the playing playlist or album.
+  pub context: Option<&'a str>,
+  /// The playing track's cover.
+  pub track: Option<&'a str>,
+}
+
+/// A source's palette: the cover's once it is extracted, the previous one while it is, none
+/// when there is no cover. Holding keeps a new track from flashing neutral on its way in.
+#[derive(Default)]
+struct Held(Option<Palette>);
+
+impl Held {
+  fn get(&mut self, covers: &Covers, url: Option<&str>) -> Option<Palette> {
+    match url {
+      None => self.0 = None,
+      Some(url) => {
+        if let Some(palette) = covers.palette(url) {
+          self.0 = Some(palette);
+        }
+      }
+    }
+    self.0
+  }
+}
+
+/// Decides and fades the window's palettes, once per frame.
+pub struct Themer {
+  app: Fader,
+  page: Fader,
+  opened: Held,
+  context: Held,
+  track: Held,
+  /// What the last frame's navigation looked like: a change in it fades fast.
+  nav: Option<(Colouring, Option<String>)>,
+}
+
+impl Themer {
+  pub fn new(now: Instant) -> Themer {
+    Themer {
+      app: Fader::new(Palette::NEUTRAL, now),
+      page: Fader::new(Palette::NEUTRAL, now),
+      opened: Held::default(),
+      context: Held::default(),
+      track: Held::default(),
+      nav: None,
+    }
+  }
+
+  /// The theme for this frame; wakes the window while a fade runs and not otherwise.
+  pub fn frame(
+    &mut self,
+    ctx: &egui::Context,
+    covers: &Covers,
+    sources: Sources,
+    now: Instant,
+  ) -> Theme {
+    let opened = self.opened.get(covers, sources.opened);
+    let context = self.context.get(covers, sources.context);
+    let track = self.track.get(covers, sources.track);
+    let (app, page) = decide(sources.mode, opened, context, track);
+    let nav = (sources.mode, sources.opened);
+    let navigated = self.nav.as_ref().map(|(m, u)| (*m, u.as_deref())) != Some(nav);
+    if navigated {
+      self.nav = Some((nav.0, nav.1.map(str::to_owned)));
+    }
+    let length = if navigated {
+      NAVIGATION_FADE
+    } else {
+      PLAYBACK_FADE
+    };
+    self.app.retarget(app, length, now);
+    self.page.retarget(page.unwrap_or(app), length, now);
+    if self.app.running(now) || self.page.running(now) {
+      ctx.request_repaint();
+    }
+    Theme {
+      app: self.app.shown(now),
+      page: self.page.shown(now),
+      track: (sources.mode != Colouring::Off).then_some(track).flatten(),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A 72x72 sample of one flat colour.
+  fn flat(r: u8, g: u8, b: u8) -> Vec<u8> {
+    [r, g, b, 255].repeat((SAMPLE * SAMPLE) as usize)
+  }
+
+  /// Every text tone of the palette on every surface it is drawn on.
+  fn assert_legible(p: &Palette, what: &str) {
+    let mut surfaces = Vec::new();
+    for end in [p.window_top, p.window_bottom] {
+      surfaces.push(("window", end));
+      surfaces.push(("side", style::over(p.side, end)));
+      surfaces.push(("bar", style::over(p.bar, end)));
+      surfaces.push(("raised", style::over(p.raised, end)));
+      surfaces.push(("raised_hover", style::over(p.raised_hover, end)));
+    }
+    surfaces.push(("header", p.header));
+    surfaces.push(("popup", p.popup));
+    for (surface, bg) in surfaces {
+      for (tone, fg) in [
+        ("text", p.text),
+        ("text_2", p.text_2),
+        ("text_3", p.text_3),
+        ("highlight_text", p.highlight_text),
+        ("error", p.error),
+      ] {
+        let ratio = contrast_ratio(fg, bg);
+        assert!(
+          ratio >= MIN_TEXT_CONTRAST,
+          "{what}: {tone} on {surface} is {ratio:.2}:1"
+        );
+      }
+    }
+    for (tone, fg, bg) in [("on_accent", p.on_accent, p.accent)] {
+      let ratio = contrast_ratio(fg, bg);
+      assert!(ratio >= MIN_TEXT_CONTRAST, "{what}: {tone} is {ratio:.2}:1");
+    }
+  }
+
+  #[test]
+  fn an_all_grey_cover_gives_a_grey_palette_with_readable_text() {
+    for level in [0, 40, 128, 200, 255] {
+      let colours = extract(&flat(level, level, level));
+      assert_eq!(colours.len(), 1);
+      assert!(colours[0].grey);
+      // A light cover gets a dark background and the other way round.
+      assert_eq!(colours[0].l < 0.5, level > 127);
+      assert_legible(&derive(&colours), &format!("grey {level}"));
+    }
+  }
+
+  #[test]
+  fn a_bright_yellow_cover_keeps_text_readable() {
+    for rgb in [(255, 255, 0), (255, 230, 0), (240, 240, 60), (255, 200, 0)] {
+      let colours = extract(&flat(rgb.0, rgb.1, rgb.2));
+      assert!(!colours[0].grey);
+      let p = derive(&colours);
+      assert_legible(&p, &format!("yellow {rgb:?}"));
+      assert!(contrast_ratio(p.on_accent, p.accent) >= MIN_TEXT_CONTRAST);
+    }
+  }
+
+  #[test]
+  fn every_hue_at_every_lightness_keeps_text_readable() {
+    for hue in (0..360).step_by(10) {
+      for l in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        for s in [0.2, 0.6, 1.0] {
+          let c = hsl_to_color(Hsl {
+            h: hue as f32,
+            s,
+            l,
+            grey: false,
+          });
+          assert_legible(
+            &derive(&extract(&flat(c.r(), c.g(), c.b()))),
+            &format!("{c:?}"),
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn the_most_frequent_hues_that_are_45_degrees_apart_come_first() {
+    // Half red, a quarter orange (30 degrees from red), a quarter blue.
+    let mut rgba = Vec::new();
+    for i in 0..(SAMPLE * SAMPLE) {
+      let px = match i % 4 {
+        0 | 1 => [230, 20, 20, 255],
+        2 => [230, 130, 20, 255],
+        _ => [20, 60, 230, 255],
+      };
+      rgba.extend_from_slice(&px);
+    }
+    let pal = extract(&rgba);
+    assert_eq!(pal.len(), 3);
+    assert!(hue_gap(pal[0].h, 0.0) < 5.0, "red leads");
+    assert!(
+      hue_gap(pal[1].h, 225.0) < 10.0,
+      "blue is the next one 45 degrees away"
+    );
+    assert!(
+      hue_gap(pal[2].h, 30.0) < 10.0,
+      "orange is only filled in after"
+    );
+  }
+
+  #[test]
+  fn transparent_pixels_do_not_count() {
+    let mut rgba = [20u8, 60, 230, 255].repeat(100);
+    rgba.extend([230, 20, 20, 0].repeat(900));
+    let pal = extract(&rgba);
+    assert_eq!(pal.len(), 1);
+    assert!(hue_gap(pal[0].h, 225.0) < 10.0);
+  }
+
+  fn marker(r: u8) -> Palette {
+    Palette {
+      accent: Color32::from_rgb(r, 0, 0),
+      ..Palette::NEUTRAL
+    }
+  }
+
+  #[test]
+  fn every_mode_picks_the_right_palette_for_every_combination_of_inputs() {
+    let (o, c, t) = (marker(1), marker(2), marker(3));
+    let n = Palette::NEUTRAL;
+    for opened in [None, Some(o)] {
+      for context in [None, Some(c)] {
+        for track in [None, Some(t)] {
+          let got = |mode| decide(mode, opened, context, track);
+          assert_eq!(got(Colouring::Off), (n, None));
+          assert_eq!(got(Colouring::Track), (track.unwrap_or(n), None));
+          assert_eq!(
+            got(Colouring::PlaylistAndTrack),
+            (track.unwrap_or(n), opened)
+          );
+          assert_eq!(
+            got(Colouring::PlaylistFirst),
+            (opened.or(context).or(track).unwrap_or(n), None)
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn playlist_first_goes_opened_page_then_playing_playlist_then_track() {
+    let (o, c, t) = (marker(1), marker(2), marker(3));
+    let first = |o, c, t| decide(Colouring::PlaylistFirst, o, c, t).0;
+    assert_eq!(first(Some(o), Some(c), Some(t)), o);
+    assert_eq!(first(None, Some(c), Some(t)), c);
+    assert_eq!(first(None, None, Some(t)), t);
+    assert_eq!(first(None, None, None), Palette::NEUTRAL);
+  }
+
+  #[test]
+  fn the_default_mode_is_playlist_first() {
+    assert_eq!(
+      super::super::settings::Settings::default().colouring,
+      Colouring::PlaylistFirst
+    );
+  }
+
+  #[test]
+  fn a_fade_starts_at_the_old_palette_ends_at_the_new_one_and_moves_steadily_between() {
+    let (a, b) = (marker(0), marker(200));
+    assert_eq!(fade(&a, &b, 0.0), a);
+    assert_eq!(fade(&a, &b, 1.0), b);
+    assert_eq!(fade(&a, &b, 7.0), b, "past the end stays at the end");
+    assert_eq!(fade(&a, &b, -1.0), a);
+    let mut last = 0;
+    for step in 0..=20 {
+      let r = fade(&a, &b, step as f32 / 20.0).accent.r();
+      assert!(r >= last, "not monotone at {step}");
+      last = r;
+    }
+    let mid = fade(&a, &b, 0.5).accent.r();
+    assert!(
+      mid > 100 && mid < 200,
+      "ease is past the middle at half time: {mid}"
+    );
+  }
+
+  #[test]
+  fn the_ease_matches_css_ease() {
+    assert!((ease(0.0)).abs() < 1e-3);
+    assert!((ease(1.0) - 1.0).abs() < 1e-3);
+    // cubic-bezier(.25,.1,.25,1) at t = 0.5 is about 0.8.
+    assert!((ease(0.5) - 0.8).abs() < 0.03, "{}", ease(0.5));
+  }
+
+  #[test]
+  fn a_fader_runs_for_its_length_restarts_from_what_is_shown_and_ignores_the_same_target() {
+    let t0 = Instant::now();
+    let mut f = Fader::new(marker(0), t0);
+    assert!(!f.running(t0));
+    f.retarget(marker(200), PLAYBACK_FADE, t0);
+    assert!(f.running(t0 + Duration::from_millis(1999)));
+    assert!(!f.running(t0 + PLAYBACK_FADE));
+    assert_eq!(f.shown(t0 + PLAYBACK_FADE), marker(200));
+    // The same target mid-fade changes nothing.
+    let half = t0 + Duration::from_millis(1000);
+    let before = f.shown(half);
+    f.retarget(marker(200), NAVIGATION_FADE, half);
+    assert_eq!(f.shown(half), before);
+    assert!(f.running(half + Duration::from_millis(900)));
+    // A new target starts from the colour on screen, with the new length.
+    f.retarget(marker(50), NAVIGATION_FADE, half);
+    assert_eq!(f.shown(half), before);
+    assert!(!f.running(half + NAVIGATION_FADE));
+    assert_eq!(f.shown(half + NAVIGATION_FADE), marker(50));
+  }
+
+  #[test]
+  fn a_cover_palette_is_not_the_neutral_one_and_the_neutral_fade_ends_are_exact() {
+    let p = palette_of(&flat(200, 40, 40));
+    assert_ne!(p.window_top, Palette::NEUTRAL.window_top);
+    assert!(p.window_top.r() > p.window_top.g());
+    assert_eq!(Palette::lerp(&p, &Palette::NEUTRAL, 0.0), p);
+    assert_eq!(Palette::lerp(&p, &Palette::NEUTRAL, 1.0), Palette::NEUTRAL);
+  }
+}

@@ -1,5 +1,5 @@
-//! Fonts, base colours and the frames every region uses. Colours follow the neutral palette of
-//! `design/mockup.html`; the accent is its default and a later step can colour it from the cover.
+//! Fonts, base colours and the frames every region uses. [`Palette::NEUTRAL`] follows the neutral
+//! palette of `design/mockup.html`; `theme` builds the others from covers.
 
 use eframe::egui;
 use eframe::egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, TextStyle};
@@ -11,7 +11,6 @@ const fn white(alpha: u8) -> Color32 {
 }
 
 pub const WINDOW: Color32 = Color32::from_rgb(28, 28, 28);
-pub const SIDE: Color32 = Color32::from_rgb(22, 22, 22);
 pub const BAR: Color32 = Color32::from_rgb(18, 18, 18);
 /// Text at 100%, 70% and about 49% white (the mock's 40% is only 3.8:1 on the window).
 pub const TEXT: Color32 = Color32::WHITE;
@@ -126,9 +125,14 @@ pub fn install(ctx: &egui::Context) {
 /// [`Palette::NEUTRAL`], the mock's neutral values.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
-  /// The bar's background.
+  /// The window's gradient, from the top edge to the bottom one (the mock's `--mt` and `--mb`).
+  pub window_top: Color32,
+  pub window_bottom: Color32,
+  /// The table header's background.
+  pub header: Color32,
+  /// The bar's background: a translucent black over the gradient.
   pub bar: Color32,
-  /// The left column's background.
+  /// The left column's background: a translucent black over the gradient.
   pub side: Color32,
   /// A raised surface (the tab pill, a placeholder cover, a row on hover).
   pub raised: Color32,
@@ -162,8 +166,11 @@ pub struct Palette {
 
 impl Palette {
   pub const NEUTRAL: Palette = Palette {
-    bar: BAR,
-    side: SIDE,
+    window_top: WINDOW,
+    window_bottom: WINDOW,
+    header: Color32::from_rgb(18, 18, 18),
+    bar: Color32::from_black_alpha(87),
+    side: Color32::from_black_alpha(56),
     raised: FILL,
     raised_hover: FILL_2,
     text: TEXT,
@@ -186,6 +193,34 @@ pub fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
   from.lerp_to_gamma(to, t.clamp(0.0, 1.0))
 }
 
+impl Palette {
+  /// `from` moved `t` (0 to 1) of the way to `to`, every colour on its own.
+  pub fn lerp(from: &Palette, to: &Palette, t: f32) -> Palette {
+    let m = |f: fn(&Palette) -> Color32| mix(f(from), f(to), t);
+    Palette {
+      window_top: m(|p| p.window_top),
+      window_bottom: m(|p| p.window_bottom),
+      header: m(|p| p.header),
+      bar: m(|p| p.bar),
+      side: m(|p| p.side),
+      raised: m(|p| p.raised),
+      raised_hover: m(|p| p.raised_hover),
+      text: m(|p| p.text),
+      text_2: m(|p| p.text_2),
+      text_3: m(|p| p.text_3),
+      track: m(|p| p.track),
+      accent: m(|p| p.accent),
+      on_accent: m(|p| p.on_accent),
+      highlight: m(|p| p.highlight),
+      highlight_text: m(|p| p.highlight_text),
+      hairline: m(|p| p.hairline),
+      popup: m(|p| p.popup),
+      knob: m(|p| p.knob),
+      error: m(|p| p.error),
+    }
+  }
+}
+
 /// The frame of the bottom bar: no margin, the columns pad themselves.
 pub fn bar_frame(palette: &Palette) -> egui::Frame {
   egui::Frame::new().fill(palette.bar)
@@ -201,16 +236,29 @@ pub fn side_frame(palette: &Palette) -> egui::Frame {
   })
 }
 
-/// The frame of the content area.
+/// The frame of the content area: the gradient is painted under it.
 pub fn content_frame() -> egui::Frame {
-  egui::Frame::new()
-    .fill(WINDOW)
-    .inner_margin(Margin::symmetric(24, 20))
+  egui::Frame::new().inner_margin(Margin::symmetric(24, 20))
+}
+
+/// A vertical gradient from `top` to `bottom` over `rect`.
+pub fn gradient(painter: &egui::Painter, rect: egui::Rect, top: Color32, bottom: Color32) {
+  let mut mesh = egui::Mesh::default();
+  for (pos, colour) in [
+    (rect.left_top(), top),
+    (rect.right_top(), top),
+    (rect.right_bottom(), bottom),
+    (rect.left_bottom(), bottom),
+  ] {
+    mesh.colored_vertex(pos, colour);
+  }
+  mesh.add_triangle(0, 1, 2);
+  mesh.add_triangle(0, 2, 3);
+  painter.add(egui::Shape::mesh(mesh));
 }
 
 /// `fg` composited over the opaque `bg`.
-#[allow(dead_code)] // the theming step
-fn over(fg: Color32, bg: Color32) -> Color32 {
+pub fn over(fg: Color32, bg: Color32) -> Color32 {
   let keep = 1.0 - f32::from(fg.a()) / 255.0;
   let channel = |f: u8, b: u8| (f32::from(f) + f32::from(b) * keep).round().min(255.0) as u8;
   Color32::from_rgb(
@@ -221,7 +269,6 @@ fn over(fg: Color32, bg: Color32) -> Color32 {
 }
 
 /// WCAG 2 relative luminance of an opaque colour.
-#[allow(dead_code)]
 fn luminance(colour: Color32) -> f32 {
   let linear = |value: u8| {
     let v = f32::from(value) / 255.0;
@@ -236,7 +283,6 @@ fn luminance(colour: Color32) -> f32 {
 
 /// The WCAG 2 contrast ratio (1 to 21) of text `fg` on the opaque background `bg`; a
 /// translucent `fg` is composited over `bg` first. The colour-theming step reuses it.
-#[allow(dead_code)]
 pub fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
   let (a, b) = (luminance(over(fg, bg)), luminance(bg));
   let (light, dark) = if a > b { (a, b) } else { (b, a) };
@@ -244,7 +290,6 @@ pub fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
 }
 
 /// The smallest ratio body text may have (WCAG AA).
-#[allow(dead_code)]
 pub const MIN_TEXT_CONTRAST: f32 = 4.5;
 
 #[cfg(test)]
@@ -262,10 +307,10 @@ mod tests {
     let p = Palette::NEUTRAL;
     let surfaces = [
       ("window", WINDOW),
-      ("side", p.side),
-      ("bar", p.bar),
+      ("side", over(p.side, WINDOW)),
+      ("bar", over(p.bar, WINDOW)),
       ("raised", over(p.raised, WINDOW)),
-      ("raised on the side", over(p.raised, p.side)),
+      ("raised on the side", over(p.raised, over(p.side, WINDOW))),
     ];
     let mut checks = Vec::new();
     for (surface, bg) in surfaces {
@@ -301,7 +346,8 @@ mod tests {
   #[test]
   fn the_quiet_tone_stays_clearly_dimmer_than_the_secondary_one() {
     let p = Palette::NEUTRAL;
-    let (second, third) = (over(p.text_2, p.bar), over(p.text_3, p.bar));
+    let bar = over(p.bar, WINDOW);
+    let (second, third) = (over(p.text_2, bar), over(p.text_3, bar));
     assert!(second.r() > third.r() + 40);
   }
 

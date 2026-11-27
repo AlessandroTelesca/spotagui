@@ -19,6 +19,7 @@ mod settings;
 mod shell;
 mod soloist;
 mod style;
+mod theme;
 mod trace;
 mod widgets;
 
@@ -208,8 +209,8 @@ struct Window {
   /// The loaded settings and their setter.
   settings: Arc<settings::SettingsHandle>,
   shell: shell::State,
-  /// The colours the regions draw with; the theming step replaces the neutral ones.
-  palette: style::Palette,
+  /// Decides and fades the colours the regions draw with.
+  themer: theme::Themer,
   /// No engine: commands go to the in-memory echo.
   offline: bool,
   first_frame: FirstFrame,
@@ -228,7 +229,7 @@ impl Window {
       covers,
       settings,
       shell: shell::State::default(),
-      palette: style::Palette::NEUTRAL,
+      themer: theme::Themer::new(Instant::now()),
       offline: false,
       first_frame: FirstFrame {
         probe,
@@ -285,7 +286,19 @@ impl eframe::App for Window {
   fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
     let now = Instant::now();
     let view = self.link.shared.snapshot();
-    let commands = shell::show(ui, &view, &mut self.shell, &self.covers, &self.palette, now);
+    let sources = theme::Sources {
+      mode: self.settings.get().colouring,
+      // The page screens give the opened album, artist or playlist's cover here.
+      opened: None,
+      context: view.playback.context_image_url.as_deref(),
+      track: view
+        .playback
+        .item
+        .as_ref()
+        .and_then(|item| item.image_url.as_deref()),
+    };
+    let theme = self.themer.frame(ui.ctx(), &self.covers, sources, now);
+    let commands = shell::show(ui, &view, &mut self.shell, &self.covers, &theme, now);
     self.dispatch(commands);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {

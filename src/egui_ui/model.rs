@@ -53,6 +53,10 @@ pub struct PlaybackView {
   /// one: only Soloist reports it. Absent in pages saved by older builds.
   #[serde(default)]
   pub quality: Option<String>,
+  /// The cover of the playlist or album that plays (what the colouring takes in Playlist first
+  /// mode). Absent for a context with no cover of its own (Liked Songs, an artist, a queue slot).
+  #[serde(default)]
+  pub context_image_url: Option<String>,
 }
 
 /// The codec and quality shown after the artist: the engine's text, or nothing when it has none

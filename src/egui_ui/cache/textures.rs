@@ -7,6 +7,8 @@
 
 use super::covers::Fetcher;
 use super::fnv1a;
+use crate::egui_ui::style::Palette;
+use crate::egui_ui::theme;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -127,10 +129,21 @@ struct Job {
   url: String,
   size: Size,
   key: Key,
+  /// Extract the cover's palette instead of making a texture.
+  palette: bool,
+}
+
+/// At most this many palettes are kept (a palette is a few hundred bytes).
+const PALETTE_CAP: usize = 64;
+
+/// Keeps a palette's job and result apart from the texture's of the same URL.
+fn palette_key(url: &str) -> Key {
+  fnv1a(url.as_bytes()) ^ 0x7061_6c65_7474_6521
 }
 
 struct State {
   store: TextureStore<Key, egui::TextureHandle>,
+  palettes: HashMap<Key, Palette>,
   inflight: HashSet<Key>,
   failed: HashMap<Key, Instant>,
 }
@@ -157,6 +170,7 @@ impl Covers {
       ctx,
       state: Mutex::new(State {
         store: TextureStore::new(texture_cap),
+        palettes: HashMap::new(),
         inflight: HashSet::new(),
         failed: HashMap::new(),
       }),
@@ -196,6 +210,32 @@ impl Covers {
         url: url.to_owned(),
         size,
         key,
+        palette: false,
+      });
+    }
+    None
+  }
+
+  /// The palette of the cover at `url` when it is extracted. Otherwise `None`, and the work
+  /// (fetch, decode to 72x72, extract) starts on a worker; the window is repainted when it is
+  /// done. Cached by URL, so a frame never decodes an image.
+  pub fn palette(&self, url: &str) -> Option<Palette> {
+    let (inner, tx) = self.0.as_ref()?;
+    let key = palette_key(url);
+    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(palette) = state.palettes.get(&key) {
+      return Some(*palette);
+    }
+    let backing_off = state
+      .failed
+      .get(&key)
+      .is_some_and(|at| at.elapsed() < RETRY_AFTER);
+    if !backing_off && state.inflight.insert(key) {
+      let _ = tx.send(Job {
+        url: url.to_owned(),
+        size: Size::Thumb,
+        key,
+        palette: true,
       });
     }
     None
@@ -207,6 +247,28 @@ fn work(inner: &Inner, jobs: &Mutex<Receiver<Job>>) {
     // The pool ends when the last `Covers` (the sender) is gone.
     let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
     let Ok(job) = job else { return };
+    if job.palette {
+      let loaded = load_palette(inner, &job);
+      let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+      state.inflight.remove(&job.key);
+      match loaded {
+        Ok(palette) => {
+          if state.palettes.len() >= PALETTE_CAP {
+            if let Some(victim) = state.palettes.keys().next().copied() {
+              state.palettes.remove(&victim);
+            }
+          }
+          state.palettes.insert(job.key, palette);
+          drop(state);
+          inner.ctx.request_repaint();
+        }
+        Err(e) => {
+          log::debug!("[cache] palette of {} not made: {e}", job.url);
+          state.failed.insert(job.key, Instant::now());
+        }
+      }
+      continue;
+    }
     let loaded = load(inner, &job);
     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
     state.inflight.remove(&job.key);
@@ -224,6 +286,22 @@ fn work(inner: &Inner, jobs: &Mutex<Receiver<Job>>) {
       }
     }
   }
+}
+
+fn load_palette(inner: &Inner, job: &Job) -> Result<Palette, String> {
+  let bytes = inner
+    .fetcher
+    .bytes(&job.url)
+    .map_err(|e| format!("{e:?}"))?;
+  let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+  let sample = image
+    .resize_exact(
+      theme::SAMPLE,
+      theme::SAMPLE,
+      image::imageops::FilterType::Triangle,
+    )
+    .to_rgba8();
+  Ok(theme::palette_of(sample.as_raw()))
 }
 
 fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {

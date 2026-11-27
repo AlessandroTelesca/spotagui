@@ -41,7 +41,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
           RichText::new(connection_text(&view.phase, &view.connection)).font(style::serif(32.0)),
         );
         if view.stale.any() {
-          quiet(ui, "Last session");
+          quiet(ui, palette, "Last session");
         }
         let device = view
           .playback
@@ -53,7 +53,7 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
           // One line: where it plays, then the way to the engine's page.
           ui.horizontal(|ui| {
             if let Some(device) = device {
-              quiet(ui, &device_line(device, view.playback.engine));
+              quiet(ui, palette, &device_line(device, view.playback.engine));
             }
             if setup_link {
               // A quiet link, not a button: the setup is a page of its own.
@@ -68,13 +68,13 @@ pub fn show(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette) 
         }
         if let Phase::Refused(text) | Phase::Failed(text) = &*view.phase {
           ui.add_space(8.0);
-          ui.label(RichText::new(text).color(style::TEXT_2));
+          ui.label(RichText::new(text).color(palette.text_2));
         }
         onboarding(ui, &view.onboarding, palette, &mut commands);
         if *view.phase == Phase::Running {
           show_soloist_notices(ui, &view.status, state, palette, &mut commands);
         }
-        status(ui, &view.status);
+        status(ui, palette, &view.status);
       });
     });
   commands
@@ -201,11 +201,11 @@ pub fn connection_text(phase: &Phase, connection: &ConnectionView) -> String {
   }
 }
 
-fn quiet(ui: &mut Ui, text: &str) {
+fn quiet(ui: &mut Ui, palette: &Palette, text: &str) {
   ui.label(
     RichText::new(text)
       .font(style::regular(13.0))
-      .color(style::TEXT_2),
+      .color(palette.text_2),
   );
 }
 
@@ -215,7 +215,7 @@ fn onboarding(ui: &mut Ui, view: &OnboardingView, palette: &Palette, commands: &
   }
   ui.add_space(16.0);
   for line in view.transcript.lines() {
-    transcript_line(ui, line);
+    transcript_line(ui, palette, line);
   }
   if let Some(question) = &view.pending {
     ui.add_space(12.0);
@@ -252,7 +252,7 @@ fn onboarding(ui: &mut Ui, view: &OnboardingView, palette: &Palette, commands: &
       return;
     }
     ui.label(RichText::new(&question.title).font(style::semibold(16.0)));
-    ui.label(RichText::new(&question.body).color(style::TEXT_2));
+    ui.label(RichText::new(&question.body).color(palette.text_2));
     ui.add_space(4.0);
     ui.label(RichText::new(&question.question).font(style::medium(14.0)));
     ui.horizontal(|ui| {
@@ -273,13 +273,13 @@ fn onboarding(ui: &mut Ui, view: &OnboardingView, palette: &Palette, commands: &
 }
 
 /// One transcript line; a web address in it is a link to the browser, and the text stays selectable.
-fn transcript_line(ui: &mut Ui, line: &str) {
+fn transcript_line(ui: &mut Ui, palette: &Palette, line: &str) {
   ui.horizontal_wrapped(|ui| {
     ui.spacing_mut().item_spacing.x = 0.0;
     for part in split_links(line) {
       match part {
         Part::Text(text) => {
-          ui.label(RichText::new(text).color(style::TEXT_2));
+          ui.label(RichText::new(text).color(palette.text_2));
         }
         Part::Link(url) => {
           let response = ui.link(url).on_hover_text("Open in the browser");
@@ -300,16 +300,16 @@ fn transcript_line(ui: &mut Ui, line: &str) {
   });
 }
 
-fn status(ui: &mut Ui, status: &StatusView) {
+fn status(ui: &mut Ui, palette: &Palette, status: &StatusView) {
   if status.message.is_none() && status.api_error.is_empty() {
     return;
   }
   ui.add_space(16.0);
   if let Some(message) = &status.message {
     let color = if status.is_error {
-      style::ERROR
+      palette.error
     } else {
-      style::TEXT_2
+      palette.text_2
     };
     ui.label(
       RichText::new(message)
@@ -321,7 +321,7 @@ fn status(ui: &mut Ui, status: &StatusView) {
     ui.label(
       RichText::new(&status.api_error)
         .font(style::regular(13.0))
-        .color(style::ERROR),
+        .color(palette.error),
     );
   }
 }

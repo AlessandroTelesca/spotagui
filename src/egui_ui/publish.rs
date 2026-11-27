@@ -11,7 +11,9 @@ use super::model::{
   SettingsView, Snapshot, SoloistTexts, StatusView,
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
-use crate::core::plugin_api::{device_list, queue_snapshot, recently_played_snapshot};
+use crate::core::plugin_api::{
+  device_list, queue_snapshot, recently_played_snapshot, PlaylistInfo,
+};
 use rspotify::model::RepeatState;
 use std::sync::Arc;
 use std::time::Instant;
@@ -159,7 +161,12 @@ impl Publisher {
     if !changes.any() {
       return;
     }
-    let playback = changes.playback.then(|| Arc::new(playback_view(app)));
+    // The library moves the playing playlist's cover in, so it rebuilds this view too; one that
+    // came out the same publishes nothing.
+    let playback = (changes.playback || changes.connection)
+      .then(|| playback_view(app))
+      .filter(|view| self.playback.as_deref() != Some(view))
+      .map(Arc::new);
     let queue = changes.queue.then(|| Arc::new(queue_view(app)));
     // Off the shared lock: the writer thread does the disk work.
     if let Some(view) = &playback {
@@ -268,6 +275,31 @@ fn playback_view(app: &App) -> PlaybackView {
       &app.user_config.behavior.streaming_device_name,
     ),
     quality: quality_label(quality.as_deref()).map(str::to_owned),
+    context_image_url: snapshot.as_ref().and_then(|snapshot| {
+      context_image(
+        snapshot.context_uri.as_deref(),
+        app.all_playlists(),
+        snapshot.metadata.image_url.as_deref(),
+      )
+    }),
+  }
+}
+
+/// The cover of the playing context: a playlist's own from the library, an album's is the
+/// playing track's. Other contexts (Liked Songs, an artist) have none the engine knows cheaply.
+fn context_image(
+  uri: Option<&str>,
+  playlists: &[PlaylistInfo],
+  track_image: Option<&str>,
+) -> Option<String> {
+  let uri = uri?;
+  match uri.split(':').nth(1)? {
+    "playlist" => playlists
+      .iter()
+      .find(|playlist| playlist.uri == uri)
+      .and_then(|playlist| playlist.image_url.clone()),
+    "album" => track_image.map(str::to_owned),
+    _ => None,
   }
 }
 
@@ -456,6 +488,24 @@ fn connection_view(app: &App) -> ConnectionView {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_playing_contexts_cover_is_the_playlists_own_or_the_albums_track_cover() {
+    let mut playlist = crate::core::test_helpers::playlist_info("p1", "Mix", "me", false);
+    playlist.image_url = Some("https://i.scdn.co/image/playlist".into());
+    let lists = [playlist];
+    let track = Some("https://i.scdn.co/image/track");
+    let of = |uri| context_image(uri, &lists, track);
+    assert_eq!(
+      of(Some("spotify:playlist:p1")).as_deref(),
+      Some("https://i.scdn.co/image/playlist")
+    );
+    assert_eq!(of(Some("spotify:playlist:other")), None);
+    assert_eq!(of(Some("spotify:album:a1")).as_deref(), track);
+    assert_eq!(of(Some("spotify:artist:a1")), None);
+    assert_eq!(of(Some("spotify:user:me:collection")), None);
+    assert_eq!(of(None), None);
+  }
 
   fn seen() -> Seen {
     Seen {

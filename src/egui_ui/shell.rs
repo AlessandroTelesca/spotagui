@@ -6,7 +6,7 @@
 use super::cache::Covers;
 use super::link::Command;
 use super::model::Snapshot;
-use super::style::Palette;
+use super::theme::Theme;
 use super::{bar, content, now, style};
 use eframe::egui::{CentralPanel, Panel, Stroke, Ui};
 use std::time::Instant;
@@ -39,11 +39,26 @@ pub fn show(
   view: &Snapshot,
   state: &mut State,
   covers: &Covers,
-  palette: &Palette,
+  theme: &Theme,
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
+  let palette = &theme.app;
+  {
+    // Links and selections are egui's own widgets: they take the accent too.
+    let visuals = &mut ui.style_mut().visuals;
+    visuals.hyperlink_color = palette.highlight_text;
+    visuals.selection.bg_fill = palette.accent.gamma_multiply(0.45);
+  }
   let hairline = Stroke::new(1.0, palette.hairline);
+  // The window's gradient goes under everything; the bar and the column are translucent on it.
+  let window = ui.max_rect();
+  style::gradient(
+    ui.painter(),
+    window,
+    palette.window_top,
+    palette.window_bottom,
+  );
   // Panels take their space from the parent in the order they are shown: the bar first, so it
   // spans the window; then the column above it; the content area gets what is left.
   let bar = Panel::bottom("bar")
@@ -70,6 +85,16 @@ pub fn show(
   CentralPanel::default()
     .frame(style::content_frame())
     .show(ui, |ui| {
+      // An open page with a palette of its own paints its gradient over the content area; as in
+      // the mock it runs on under the bar, so the area ends short of the gradient's bottom.
+      let page = &theme.page;
+      if page != palette {
+        let area = ui.max_rect();
+        let rise = area.height() / (area.height() + BAR_HEIGHT);
+        let bottom = style::mix(page.window_top, page.window_bottom, rise);
+        style::gradient(ui.painter(), area, page.window_top, bottom);
+      }
+      // The pages (a later step) draw with `theme.page`; this screen is the app's.
       commands.extend(content::show(ui, view, &mut state.content, palette));
     });
   commands
