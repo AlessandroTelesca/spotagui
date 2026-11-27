@@ -8,7 +8,7 @@ use super::Pick;
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::model::{Card, CollectionView};
 use crate::egui_ui::style::{self, Palette};
-use eframe::egui::{Align, CursorIcon, Label, Layout, RichText, Sense, Ui};
+use eframe::egui::{Align, CursorIcon, Layout, RichText, Sense, Ui};
 
 /// Popular shows this many top tracks, and this many after "See more".
 pub const POPULAR: usize = 5;
@@ -95,14 +95,16 @@ pub fn shelves(view: &CollectionView) -> Vec<Shelf<'_>> {
 }
 
 fn link(ui: &mut Ui, palette: &Palette, text: &str) -> bool {
-  let response = ui.add(
-    Label::new(
-      RichText::new(text)
-        .font(style::semibold(13.0))
-        .color(palette.text_2),
-    )
-    .sense(Sense::click()),
-  );
+  let galley = ui
+    .painter()
+    .layout_no_wrap(text.to_owned(), style::semibold(13.0), palette.text_2);
+  let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
+  let colour = if response.hovered() {
+    palette.text
+  } else {
+    palette.text_2
+  };
+  ui.painter().galley(rect.min, galley, colour);
   response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
