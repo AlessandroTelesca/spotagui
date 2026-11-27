@@ -55,9 +55,15 @@ pub fn queue(
   view: &Snapshot,
   covers: &Covers,
   palette: &Palette,
+  always_remove: bool,
   out: &mut Vec<Command>,
 ) {
   let queue = &view.queue;
+  let remove = if always_remove {
+    Trailing::RemoveShown
+  } else {
+    Trailing::Remove
+  };
   list(
     ui,
     "now-queue",
@@ -68,7 +74,7 @@ pub fn queue(
       let Some(row) = queue.row(i) else { return };
       let id = Id::unique(("now-queue-row", i));
       let tip = format!("{}\n{}", row.title, row.artists);
-      let result = track_row(ui, palette, covers, id, &row, Trailing::Remove, &tip);
+      let result = track_row(ui, palette, covers, id, &row, remove, &tip);
       if result.clicked {
         out.extend(play_queue_item(&row, i));
       }

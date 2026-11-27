@@ -77,7 +77,7 @@ pub fn show(
     head::title(ui, view, palette);
   });
   ui.add_space(TABS_GAP);
-  queue_and_history(ui, view, state, covers, palette, &mut commands);
+  queue_and_history(ui, view, state, covers, palette, false, &mut commands);
   commands
 }
 
@@ -91,6 +91,7 @@ pub fn queue_and_history(
   state: &mut State,
   covers: &Covers,
   palette: &Palette,
+  always_remove: bool,
   commands: &mut Vec<Command>,
 ) {
   let stale = match state.tab {
@@ -104,7 +105,7 @@ pub fn queue_and_history(
     commands.push(command);
   }
   match state.tab {
-    Tab::Queue => lists::queue(ui, view, covers, palette, commands),
+    Tab::Queue => lists::queue(ui, view, covers, palette, always_remove, commands),
     Tab::History => lists::history(ui, view, covers, palette, commands),
   }
 }

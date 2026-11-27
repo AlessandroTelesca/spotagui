@@ -65,6 +65,7 @@ pub fn show(
     &mut state.volume,
     palette,
     now,
+    34.0,
     commands,
   );
 }

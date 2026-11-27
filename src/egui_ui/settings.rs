@@ -191,6 +191,14 @@ impl SettingsHandle {
     });
   }
 
+  /// Waits for saves in flight, at most `limit` (shutdown must not hang on a stuck disk).
+  pub fn wait_saved_for(&self, limit: std::time::Duration) {
+    let end = std::time::Instant::now() + limit;
+    while self.pending.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < end {
+      std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+  }
+
   /// Waits for saves in flight (tests, shutdown).
   pub fn wait_saved(&self) {
     while self.pending.load(Ordering::SeqCst) > 0 {

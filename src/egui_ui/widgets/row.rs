@@ -25,6 +25,8 @@ pub enum Trailing {
   None,
   /// Take the item out of the queue.
   Remove,
+  /// The same, shown without the pointer on the row (the small layout's queue, as in the mock).
+  RemoveShown,
   /// Add the track to the queue.
   AddToQueue,
 }
@@ -115,8 +117,13 @@ pub fn track_row(
   );
   if trailing != Trailing::None {
     let (icon, label) = match trailing {
-      Trailing::Remove => (Icon::Close, "Remove from queue"),
+      Trailing::Remove | Trailing::RemoveShown => (Icon::Close, "Remove from queue"),
       _ => (Icon::AddToQueue, "Add to queue · middle click"),
+    };
+    let t = if trailing == Trailing::RemoveShown {
+      1.0
+    } else {
+      t
     };
     if t > 0.0 {
       inner.scope(|ui| {

@@ -246,6 +246,10 @@ struct Window {
   pages: Arc<cache::Pages>,
   /// What opening the remembered page asks of the engine, held until the engine runs.
   startup: Vec<Command>,
+  /// The page `startup` is for: the user leaving it first cancels the commands.
+  restored: Option<nav::Page>,
+  /// The saved snapshots to read once the window runs (offline mode is known by then).
+  restores: Vec<cache::PageKey>,
   /// The inner size of the window while it was last a normal one.
   normal_size: Option<[u32; 2]>,
   /// When the size and the page are written to the settings.
@@ -275,9 +279,11 @@ impl Window {
     // The last session's page opens instead of Home; the history holds just it.
     let mut startup = Vec::new();
     let mut restores = Vec::new();
+    let mut restored = None;
     let page = saved.last_page.clone().filter(|_| !probe);
     if let Some(page) = page.clone().filter(|page| *page != nav::Page::Home) {
       let view = link.shared.snapshot();
+      restored = Some(page.clone());
       for command in shell.content.pages.start_at(page, &view, Instant::now()) {
         // The saved snapshot is read at once; the engine's part waits until it runs.
         match command {
@@ -288,7 +294,7 @@ impl Window {
     }
     let size = remember::initial_size(saved.window_size.filter(|_| !probe));
     let size = [size[0].round() as u32, size[1].round() as u32];
-    let window = Window {
+    Window {
       link,
       covers,
       settings,
@@ -297,6 +303,8 @@ impl Window {
       offline: false,
       pages,
       startup,
+      restored,
+      restores,
       normal_size: Some(size),
       size_write: remember::Debounce::new(Some(size), REMEMBER_QUIET, REMEMBER_GAP),
       page_write: remember::Debounce::new(
@@ -311,11 +319,21 @@ impl Window {
         drawn: false,
         reported: false,
       },
-    };
-    for key in restores {
-      window.restore(key);
     }
-    window
+  }
+
+  /// What the held startup commands are, once the engine runs: nothing when the user has left
+  /// the remembered page before that.
+  fn release_startup(&mut self, running: bool) -> Vec<Command> {
+    let still_there = self.restored.as_ref() == Some(self.shell.content.pages.nav.current());
+    if !still_there {
+      self.startup.clear();
+    }
+    if running {
+      std::mem::take(&mut self.startup)
+    } else {
+      Vec::new()
+    }
   }
 
   /// Remembers the window's size and page: each is saved once it has held still (see
@@ -468,6 +486,9 @@ impl eframe::App for Window {
 
   fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
     let now = Instant::now();
+    for key in std::mem::take(&mut self.restores) {
+      self.restore(key);
+    }
     let view = self.link.shared.snapshot();
     // The cover of the opened album, artist or playlist tints the page; Home and Library are no
     // collection, so they have none.
@@ -508,10 +529,8 @@ impl eframe::App for Window {
       now,
     );
     self.dispatch(ui.ctx(), commands);
-    if !self.startup.is_empty() && *view.phase == Phase::Running {
-      let startup = std::mem::take(&mut self.startup);
-      self.dispatch(ui.ctx(), startup);
-    }
+    let startup = self.release_startup(*view.phase == Phase::Running);
+    self.dispatch(ui.ctx(), startup);
     self.remember(ui.ctx(), now);
     // A playing window moves the playhead twice a second; a paused or idle one never wakes itself.
     if view.is_playing() {
@@ -531,7 +550,7 @@ impl eframe::App for Window {
           settings.window_size = size;
         }
       });
-      self.settings.wait_saved();
+      self.settings.wait_saved_for(Duration::from_secs(2));
     }
     self.link.shared.close();
     let _ = self.link.inbox.send(Inbound::Quit);
@@ -686,6 +705,38 @@ mod remember_tests {
     assert!(!nav.can_back() && !nav.can_forward());
     // The engine's part (the page's data) waits for the engine to run.
     assert!(!window.startup.is_empty());
+  }
+
+  #[test]
+  fn the_held_commands_wait_for_the_engine_and_are_dropped_when_the_user_left_the_page_first() {
+    let album = nav::Page::Album(nav::Target {
+      id: "alb1".into(),
+      title: "An album".into(),
+      sub: String::new(),
+      image_url: None,
+    });
+    let make = || {
+      let dir = tempfile::tempdir().unwrap();
+      let seed =
+        settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+      seed.update(|s| s.last_page = Some(album.clone()));
+      seed.wait_saved();
+      let (window, _, _) = window_in(dir.path());
+      (window, dir)
+    };
+    let (mut waiting, _keep) = make();
+    assert!(waiting.release_startup(false).is_empty());
+    assert!(!waiting.release_startup(true).is_empty());
+    assert!(waiting.release_startup(true).is_empty(), "sent once");
+    let (mut left, _keep) = make();
+    let view = left.link.shared.snapshot();
+    left
+      .shell
+      .content
+      .pages
+      .open(nav::Page::Library, &view, Instant::now());
+    assert!(left.release_startup(true).is_empty());
+    assert!(left.startup.is_empty());
   }
 
   #[test]

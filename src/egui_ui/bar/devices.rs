@@ -41,6 +41,7 @@ pub fn toggle(ctx: &egui::Context, commands: &mut Vec<Command>) {
 
 const BUTTON: &str = "bar-device";
 
+#[allow(clippy::too_many_arguments)]
 pub fn button(
   ui: &mut Ui,
   view: &Snapshot,
@@ -48,12 +49,13 @@ pub fn button(
   volume: &mut Volume,
   palette: &Palette,
   now: Instant,
+  size: f32,
   commands: &mut Vec<Command>,
 ) {
   let id = Id::unique(BUTTON);
   let popup_id = id.with("popup");
   let was_open = Popup::is_id_open(ui.ctx(), popup_id);
-  let mut response = IconButton::new(Icon::Device, 34.0, 20.0, Tone::Plain).show(ui, palette, id);
+  let mut response = IconButton::new(Icon::Device, size, 20.0, Tone::Plain).show(ui, palette, id);
   if !was_open {
     let tip = match &view.playback.device {
       Some(name) => format!("Playing on {name} · change device"),

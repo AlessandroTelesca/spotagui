@@ -22,6 +22,8 @@ const HEART_GAP: f32 = 4.0;
 /// point so the glyphs land where the mock's do (measured on a render).
 const TEXT_TOP: f32 = 2.0;
 pub(super) const TEXT_BLOCK: f32 = 45.0;
+/// The bar's title size; the small layout's is the mock's 1.2em.
+pub(super) const BAR_TITLE: f32 = 15.1;
 pub(super) const HEART_WIDTH: f32 = HEART;
 const TITLE_LINE: f32 = 20.0;
 const ARTIST_LINE: f32 = 19.0;
@@ -52,7 +54,7 @@ pub fn show(
   ui.add_space(THUMB_GAP);
   let heart_room = if fit.heart { HEART + HEART_GAP } else { 0.0 };
   let text_width = (ui.available_width() - PAD_RIGHT - heart_room).max(0.0);
-  text(ui, view, palette, text_width);
+  text(ui, view, palette, text_width, BAR_TITLE);
   if fit.heart {
     ui.add_space(HEART_GAP);
     heart(ui, view, state, palette, now, commands);
@@ -60,7 +62,7 @@ pub fn show(
 }
 
 /// The title and the artists with the codec text, in a block `width` wide (the mock's `.tt`).
-pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32) {
+pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32, title_size: f32) {
   let (block, _) = ui.allocate_exact_size(vec2(width, TEXT_BLOCK), Sense::hover());
   let mut inner = ui.new_child(
     egui::UiBuilder::new()
@@ -76,7 +78,7 @@ pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32) 
       let artists = item.artists.join(", ");
       let tip = format!("{}\n{artists}", item.title);
       let title = RichText::new(&item.title)
-        .font(style::semibold(15.1))
+        .font(style::semibold(title_size))
         .color(palette.text);
       line(ui, TITLE_LINE, |ui| {
         ui.add(egui::Label::new(title).truncate().sense(Sense::hover()))
@@ -97,6 +99,26 @@ pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32) 
       });
     }
   }
+}
+
+/// The width the title and the artist line (with the codec text) take at their own size, so a
+/// button can sit right after them.
+pub(super) fn natural_width(ui: &Ui, view: &Snapshot, title_size: f32) -> f32 {
+  let measure = |text: String, font: egui::FontId| {
+    ui.painter()
+      .layout_no_wrap(text, font, egui::Color32::WHITE)
+      .size()
+      .x
+  };
+  let Some(item) = view.playback.item.as_ref() else {
+    return measure("Nothing playing".to_owned(), style::regular(13.0));
+  };
+  let mut artists = item.artists.join(", ");
+  if let Some(quality) = quality_label(view.playback.quality.as_deref()) {
+    artists.push_str(&quality_text(quality));
+  }
+  measure(item.title.clone(), style::semibold(title_size))
+    .max(measure(artists, style::regular(12.9)))
 }
 
 /// The like button (the mock's `#nHeart`); a click shows the new state at once.

@@ -44,7 +44,7 @@ pub fn show(
       .layout(Layout::left_to_right(egui::Align::Center)),
   );
   transport.spacing_mut().item_spacing.x = gap;
-  transport_row(&mut transport, view, palette, commands);
+  transport_row(&mut transport, view, palette, BAR_BUTTONS, commands);
   let width = (ui.max_rect().width() - 2.0 * SIDE_PAD).max(0.0);
   cell(
     ui,
@@ -58,32 +58,40 @@ pub fn show(
 
 /// The gap that makes the transport row exactly `width` wide (the small layout's
 /// `justify-content: space-between`); the buttons never overlap.
-pub(super) fn spread_gap(width: f32) -> f32 {
-  ((width - transport_width(0.0)) / 4.0).max(0.0)
+pub(super) fn spread_gap(width: f32, (small, play): (f32, f32)) -> f32 {
+  ((width - 4.0 * small - play) / 4.0).max(0.0)
 }
 
-pub(super) const PLAY_SIZE: f32 = PLAY;
+/// The transport buttons: the bar's, and the small layout's (the mock's 38 and 48).
+pub(super) const BAR_BUTTONS: (f32, f32) = (SMALL, PLAY);
+pub(super) const SMALL_BUTTONS: (f32, f32) = (38.0, 48.0);
 
 pub(super) fn transport_row(
   ui: &mut Ui,
   view: &Snapshot,
   palette: &Palette,
+  (small, play_size): (f32, f32),
   commands: &mut Vec<Command>,
 ) {
   let playback = &view.playback;
   let playing = view.is_playing();
   let tone = |on: bool| if on { Tone::On } else { Tone::Plain };
-  let shuffle = IconButton::new(Icon::Shuffle, SMALL, 20.0, tone(playback.shuffle))
-    .show(ui, palette, Id::unique("bar-shuffle"))
-    .on_hover_text(if playback.shuffle {
-      "Shuffle on"
-    } else {
-      "Shuffle off"
-    });
+  let shuffle = IconButton::new(
+    Icon::Shuffle,
+    small,
+    small * 20.0 / SMALL,
+    tone(playback.shuffle),
+  )
+  .show(ui, palette, Id::unique("bar-shuffle"))
+  .on_hover_text(if playback.shuffle {
+    "Shuffle on"
+  } else {
+    "Shuffle off"
+  });
   if shuffle.clicked() {
     commands.push(Command::act(Action::ToggleShuffle));
   }
-  let previous = IconButton::new(Icon::Previous, SMALL, 20.0, Tone::Plain)
+  let previous = IconButton::new(Icon::Previous, small, small * 20.0 / SMALL, Tone::Plain)
     .show(ui, palette, Id::unique("bar-previous"))
     .on_hover_text("Previous");
   if previous.clicked() {
@@ -94,13 +102,13 @@ pub(super) fn transport_row(
   } else {
     (Icon::Play, "Play")
   };
-  let play = IconButton::new(icon, PLAY, 22.0, Tone::Primary)
+  let play = IconButton::new(icon, play_size, play_size * 22.0 / PLAY, Tone::Primary)
     .show(ui, palette, Id::unique("bar-play"))
     .on_hover_text(tip);
   if play.clicked() {
     commands.push(Command::act(Action::TogglePlayback));
   }
-  let next = IconButton::new(Icon::Next, SMALL, 20.0, Tone::Plain)
+  let next = IconButton::new(Icon::Next, small, small * 20.0 / SMALL, Tone::Plain)
     .show(ui, palette, Id::unique("bar-next"))
     .on_hover_text("Next");
   if next.clicked() {
@@ -108,8 +116,8 @@ pub(super) fn transport_row(
   }
   let repeat = IconButton::new(
     Icon::Repeat,
-    SMALL,
-    20.0,
+    small,
+    small * 20.0 / SMALL,
     tone(playback.repeat != Repeat::Off),
   )
   .show(ui, palette, Id::unique("bar-repeat"))

@@ -39,9 +39,23 @@ pub struct State {
   devices: devices::State,
   /// Window commands a button asked for (the lyrics button), for the shell to run.
   asked: Vec<crate::egui_ui::keys::Cmd>,
+  /// Where a click in the small layout wants to go.
+  pick: Option<Pick>,
+}
+
+/// The small layout's two screens as the buttons name them: Browse goes to the content area,
+/// the now-playing strip goes back to the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+  Browse,
+  Player,
 }
 
 impl State {
+  pub fn take_pick(&mut self) -> Option<Pick> {
+    self.pick.take()
+  }
+
   pub fn take_asked(&mut self) -> Vec<crate::egui_ui::keys::Cmd> {
     std::mem::take(&mut self.asked)
   }
