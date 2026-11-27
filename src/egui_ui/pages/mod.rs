@@ -188,6 +188,8 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
   match page {
     Page::Home => view.stale.home,
     Page::Library => view.stale.library,
+    // The lyrics page has no saved copy to refresh.
+    Page::Lyrics => false,
     // A collection page is up to date once the engine's own content is on it.
     _ => !matches!(collection::content_of(page, view), Content::Live(_)),
   }
@@ -493,5 +495,6 @@ mod tests {
     assert!(!is_busy(&Page::Library, &view));
     view.stale.library = true;
     assert!(is_busy(&Page::Library, &view));
+    assert!(!is_busy(&Page::Lyrics, &view));
   }
 }

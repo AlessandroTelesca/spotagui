@@ -67,11 +67,16 @@ pub fn show(ui: &mut Ui, palette: &Palette, props: &Props) -> Vec<Ask> {
     .ctx()
     .animate_bool_with_time(id.with("hover"), response.hovered() || open, 0.12);
   paint_button(ui, palette, rect, hover, props);
-  let response = if open {
-    response
-  } else {
-    response.on_hover_text(props.tooltip())
-  };
+  // The button sits at the bottom of the page: its tooltip goes above it, not over the bar.
+  if !open && eframe::egui::Tooltip::should_show_tooltip(&response, false) {
+    eframe::egui::Popup::from_response(&response)
+      .kind(eframe::egui::PopupKind::Tooltip)
+      .align(RectAlign::TOP_END)
+      .gap(4.0)
+      .show(|ui| {
+        ui.label(props.tooltip());
+      });
+  }
   let frame = Frame::new()
     .fill(palette.popup)
     .stroke(Stroke::new(1.0, palette.hairline))
@@ -155,7 +160,8 @@ fn menu(ui: &mut Ui, palette: &Palette, props: &Props, asks: &mut Vec<Ask>) {
   });
   row(ui, "Timing offset", palette, |ui| {
     // Added right to left: Reset, then +, the value, −.
-    if props.offset_ms != 0 && reset_link(ui, palette) {
+    // Its slot is always kept, so the other controls stay where they are.
+    if reset_link(ui, palette, props.offset_ms != 0) {
       asks.push(Ask::Offset(0));
     }
     let step = |ui: &mut Ui, icon: Icon, name: &'static str| {
@@ -220,13 +226,16 @@ fn row(ui: &mut Ui, name: &str, palette: &Palette, controls: impl FnOnce(&mut Ui
 }
 
 /// `.sp-link`: the quiet "Reset" next to the value.
-fn reset_link(ui: &mut Ui, palette: &Palette) -> bool {
+fn reset_link(ui: &mut Ui, palette: &Palette, active: bool) -> bool {
   let galley = ui.painter().layout_no_wrap(
     "Reset".to_owned(),
     style::regular(12.6),
     palette.highlight_text,
   );
   let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 4.0), Sense::hover());
+  if !active {
+    return false;
+  }
   let id = Id::unique("lyrics-reset");
   let response = ui.interact(rect, id, Sense::click());
   let hover = ui
@@ -262,5 +271,22 @@ mod tests {
       "Lyrics timing: paused, press F to resume"
     );
     assert_eq!(props(true, 1500).tooltip(), "Lyrics timing: offset +1.5 s");
+  }
+
+  #[test]
+  fn the_plus_button_stays_put_when_the_reset_link_appears() {
+    let plus_left = |offset_ms: i64| {
+      let ctx = eframe::egui::Context::default();
+      let mut left = 0.0;
+      let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+          reset_link(ui, &Palette::NEUTRAL, offset_ms != 0);
+          left = ui.cursor().right();
+        });
+      });
+      output.textures_delta.clear();
+      left
+    };
+    assert_eq!(plus_left(0), plus_left(500));
   }
 }

@@ -339,7 +339,7 @@ pub fn show(
   }
   if state.animating(time) {
     ui.ctx().request_repaint();
-  } else if view.is_playing() && matches!(situation, Situation::Synced) {
+  } else if view.is_playing() && (env.track.is_some() || matches!(situation, Situation::Synced)) {
     ui.ctx().request_repaint_after(FRAME);
   }
 }

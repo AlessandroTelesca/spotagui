@@ -25,6 +25,9 @@ struct Layer {
   texture: TextureHandle,
 }
 
+/// The longest gap (seconds) the drift clock follows in one frame.
+const MAX_DRIFT_STEP: f64 = 0.05;
+
 #[derive(Default)]
 pub struct Backdrop {
   shown: Option<Layer>,
@@ -32,6 +35,10 @@ pub struct Backdrop {
   incoming: Option<(Layer, f64)>,
   /// The page was just opened: a cover that is ready is there at once instead of fading in.
   entering: bool,
+  /// The drift clock: it only advances by the gap between frames of one continuous repaint, so a
+  /// slow repaint or a pause never makes the cover jump.
+  drift_clock: f64,
+  last_frame: Option<f64>,
 }
 
 impl Backdrop {
@@ -106,9 +113,14 @@ impl Backdrop {
     }
     let side =
       (2.4 * rect.width()).max((1.0 + 2.0 * AMPLITUDE) * rect.width().max(rect.height()) * 1.15);
+    if let Some(last) = self.last_frame {
+      self.drift_clock += (time - last).clamp(0.0, MAX_DRIFT_STEP);
+    }
+    self.last_frame = Some(time);
+    let clock = self.drift_clock;
     let drift = vec2(
-      (time * TAU / PERIOD_X).sin() as f32 * AMPLITUDE * rect.width(),
-      (time * TAU / PERIOD_Y).sin() as f32 * AMPLITUDE * rect.height(),
+      (clock * TAU / PERIOD_X).sin() as f32 * AMPLITUDE * rect.width(),
+      (clock * TAU / PERIOD_Y).sin() as f32 * AMPLITUDE * rect.height(),
     );
     let pan = Rect::from_center_size(rect.center() + drift, vec2(side, side));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));

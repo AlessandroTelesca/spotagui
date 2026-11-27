@@ -680,9 +680,9 @@ pub fn settings_view(app: &App) -> SettingsView {
   }
 }
 
-/// The engine's lyrics, tied to the track whose fetch they answer: the engine's own identity latch
-/// is set before the fetch and checked before each write, so at a revision bump it names the
-/// track the lines are for.
+/// The engine's lyrics with the track the engine is fetching for (its identity latch, read when
+/// the view is published). It is the track the lines are for except in the instant between a
+/// track change and the engine writing Loading; the page also checks it against the playing item.
 fn lyrics_view(app: &App) -> LyricsView {
   use crate::core::app::LyricsStatus;
   LyricsView {
