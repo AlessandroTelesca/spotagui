@@ -33,6 +33,9 @@ pub struct Engine {
   pub stopped: mpsc::Receiver<()>,
 }
 
+/// Where the creator callback leaves the engine for the code after the window closed.
+type EngineSlot = Arc<Mutex<Option<(Engine, Arc<link::Shared>)>>>;
+
 /// What the window is for.
 pub enum Mode {
   /// Paint the first frame, report the time, and close. No engine, no lock, no network.
@@ -44,7 +47,7 @@ pub enum Mode {
 /// Opens the window and runs it until it is closed, then waits (bounded) for the engine to stop.
 pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
   let probe = matches!(mode, Mode::Probe);
-  let engine_slot: Arc<Mutex<Option<Engine>>> = Arc::default();
+  let engine_slot: EngineSlot = Arc::default();
   let slot = Arc::clone(&engine_slot);
   let mut mode = Some(mode);
   let viewport = egui::ViewportBuilder::default()
@@ -66,7 +69,8 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
       let language = crate::core::i18n::system_language();
       let (ui_link, engine_link) = pair(cc.egui_ctx.clone(), language);
       if let Some(Mode::Engine(start)) = mode.take() {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(start(engine_link));
+        let shared = Arc::clone(&engine_link.shared);
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((start(engine_link), shared));
       }
       Ok(Box::new(Window::new(ui_link, probe, began)))
     }),
@@ -76,9 +80,15 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
     .take();
-  if let Some(engine) = engine {
-    if engine.stopped.recv_timeout(ENGINE_STOP_GRACE).is_err() {
-      log::warn!("the engine did not stop within {ENGINE_STOP_GRACE:?}; exiting anyway");
+  if let Some((engine, shared)) = engine {
+    // Before boot finished there is nothing to save, and a login may be waiting: do not linger.
+    let grace = if matches!(*shared.snapshot().phase, Phase::Running) {
+      ENGINE_STOP_GRACE
+    } else {
+      Duration::from_secs(1)
+    };
+    if engine.stopped.recv_timeout(grace).is_err() {
+      log::warn!("the engine did not stop within {grace:?}; exiting anyway");
     }
   }
   Ok(())
