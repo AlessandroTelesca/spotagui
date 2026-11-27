@@ -165,7 +165,7 @@ fn row_for(ui: &mut Ui, palette: &Palette, device: &DeviceInfo) -> bool {
     painter.text(
       pos2(rect.right() - 8.0, rect.center().y),
       Align2::RIGHT_CENTER,
-      "Playing here",
+      "Playing",
       style::regular(11.2),
       palette.highlight_text,
     );
@@ -175,6 +175,9 @@ fn row_for(ui: &mut Ui, palette: &Palette, device: &DeviceInfo) -> bool {
 
 /// The device type as a label: `smartphone` becomes `Smartphone`.
 fn kind_label(kind: &str) -> String {
+  if kind.len() <= 2 {
+    return kind.to_uppercase();
+  }
   let mut chars = kind.chars();
   chars
     .next()
@@ -190,5 +193,6 @@ mod tests {
   fn a_device_kind_is_shown_capitalised() {
     assert_eq!(kind_label("smartphone"), "Smartphone");
     assert_eq!(kind_label(""), "");
+    assert_eq!(kind_label("tv"), "TV");
   }
 }

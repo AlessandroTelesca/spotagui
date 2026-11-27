@@ -64,7 +64,7 @@ pub fn track(name: &str, artist: &str, n: u32) -> TrackInfo {
     is_local: false,
     track_number: 1,
     explicit: false,
-    image_url: (n % 3 == 0).then(|| COVER.to_owned()),
+    image_url: n.is_multiple_of(3).then(|| COVER.to_owned()),
     release_date: None,
   }
 }

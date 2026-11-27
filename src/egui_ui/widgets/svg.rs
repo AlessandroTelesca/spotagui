@@ -187,9 +187,7 @@ impl<'a> Tokens<'a> {
   }
 
   fn skip(&mut self) {
-    self.rest = self
-      .rest
-      .trim_start_matches(|c: char| c == ' ' || c == ',' || c == '\n');
+    self.rest = self.rest.trim_start_matches([' ', ',', '\n']);
   }
 
   /// The next command letter, or `previous` when numbers follow (an implicit repeat).

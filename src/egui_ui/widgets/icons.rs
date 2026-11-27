@@ -138,7 +138,13 @@ mod tests {
   #[test]
   fn the_filled_icons_have_triangles() {
     for icon in [Icon::Play, Icon::HeartFilled, Icon::Next] {
-      assert!(icon.parsed().iter().any(|part| part.triangles.iter().any(|t| !t.is_empty())), "{icon:?}");
+      assert!(
+        icon
+          .parsed()
+          .iter()
+          .any(|part| part.triangles.iter().any(|t| !t.is_empty())),
+        "{icon:?}"
+      );
     }
   }
 

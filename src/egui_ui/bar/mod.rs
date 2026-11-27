@@ -41,7 +41,7 @@ pub struct Columns {
 }
 
 pub fn columns(width: f32) -> Columns {
-  let middle = (width * 0.52).min(620.0).max(240.0).min(width.max(0.0));
+  let middle = (width * 0.52).clamp(240.0, 620.0).min(width.max(0.0));
   Columns {
     side: ((width - middle) / 2.0).max(0.0),
     middle,
@@ -153,8 +153,8 @@ mod tests {
     assert_eq!(
       columns(1200.0),
       Columns {
-        side: 288.0,
-        middle: 624.0f32.min(620.0)
+        side: 290.0,
+        middle: 620.0
       }
     );
     assert_eq!(columns(1900.0).middle, 620.0);
