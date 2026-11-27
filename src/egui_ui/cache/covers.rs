@@ -4,6 +4,7 @@
 
 use super::disk::DiskLru;
 use super::fnv1a;
+use super::mosaic;
 use reqwest::Url;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -125,7 +126,12 @@ impl Fetcher {
 
   /// The cover's bytes from disk, or fetched once (however many threads ask) and stored.
   pub fn bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
-    let parsed = self.policy.check(url).ok_or(FetchError::Refused)?;
+    // A mosaic key is made, not downloaded; its four sources go through this path themselves.
+    let made = mosaic::sources(url);
+    let parsed = match made {
+      Some(_) => None,
+      None => Some(self.policy.check(url).ok_or(FetchError::Refused)?),
+    };
     let name = file_name(url);
     loop {
       if let Some(bytes) = self.disk.get(&name) {
@@ -150,7 +156,11 @@ impl Fetcher {
           .unwrap_or_else(PoisonError::into_inner);
       }
     }
-    let result = self.download(parsed);
+    let result = match (made, parsed) {
+      (Some(sources), _) => self.compose(&sources),
+      (None, Some(parsed)) => self.download(parsed),
+      (None, None) => Err("no source".into()),
+    };
     if let Ok(bytes) = &result {
       if let Err(e) = self.disk.put(&name, bytes) {
         log::warn!("[cache] could not store a cover: {e}");
@@ -169,6 +179,18 @@ impl Fetcher {
   pub fn reject(&self, url: &str) {
     self.disk.remove(&file_name(url));
     self.pending().failed.insert(url.to_owned(), Instant::now());
+  }
+
+  /// The mosaic of four covers: each one through [`Fetcher::bytes`] (disk first), then composed.
+  fn compose(&self, sources: &[String; 4]) -> Result<Vec<u8>, String> {
+    let mut tiles: Vec<Vec<u8>> = Vec::new();
+    for (n, url) in sources.iter().enumerate() {
+      match sources[..n].iter().position(|seen| seen == url) {
+        Some(same) => tiles.push(tiles[same].clone()),
+        None => tiles.push(self.bytes(url).map_err(|e| format!("{url}: {e:?}"))?),
+      }
+    }
+    mosaic::compose(&[&tiles[0], &tiles[1], &tiles[2], &tiles[3]])
   }
 
   fn download(&self, url: Url) -> Result<Vec<u8>, String> {
@@ -332,5 +354,32 @@ mod tests {
     assert!(matches!(fetcher.bytes(&url), Err(FetchError::Failed(_))));
     assert_eq!(fetcher.bytes(&url), Err(FetchError::BackedOff));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+  }
+
+  #[test]
+  fn a_mosaic_is_composed_once_stored_and_found_again_without_its_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+      40,
+      30,
+      image::Rgb([9, 99, 199]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    let (base, hits) = serve("200 OK", png, 4, Duration::ZERO);
+    let key = mosaic::key(&["a", "b", "c", "d"].map(|n| format!("{base}/{n}")));
+    let first = fetcher(dir.path(), MAX_BYTES);
+    let made = first.bytes(&key).unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    // The four sources go, the server is gone: the stored mosaic is all there is.
+    for n in ["a", "b", "c", "d"] {
+      first.disk.remove(&file_name(&format!("{base}/{n}")));
+    }
+    let again = fetcher(dir.path(), MAX_BYTES).bytes(&key).unwrap();
+    assert_eq!(made, again);
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    let decoded = image::load_from_memory(&again).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (640, 640));
   }
 }
