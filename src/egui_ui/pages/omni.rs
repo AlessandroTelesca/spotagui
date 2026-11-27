@@ -458,6 +458,12 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
     Icon::Visualizer,
     Cmd::VizStyle,
   ),
+  (
+    "Fullscreen view",
+    "Fullscreen glow, clock and lyrics",
+    Icon::Expand,
+    Cmd::Fullscreen,
+  ),
   ("Go back", "The page before", Icon::Back, Cmd::GoBack),
   (
     "Go forward",

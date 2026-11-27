@@ -32,6 +32,8 @@ pub enum Cmd {
   Visualizer,
   /// Switch the visualizer between Bars and Glow.
   VizStyle,
+  /// Start or end the fullscreen ambient view.
+  Fullscreen,
   Shuffle,
   Repeat,
   ClearQueue,
@@ -227,6 +229,11 @@ pub const ENTRIES: &[Entry] = &[
     what: "Switch visualizer style",
     chips: &["V"],
     binds: &[shifted(Key::V, Cmd::VizStyle)],
+  },
+  Entry {
+    what: "Fullscreen view",
+    chips: &["A"],
+    binds: &[bind(Key::A, Cmd::Fullscreen)],
   },
   Entry {
     what: "Help",

@@ -8,6 +8,7 @@ use super::keys::{self, Cmd};
 use super::link::Command;
 use super::model::{Phase, Snapshot};
 use super::nav::Page;
+use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
 use super::theme::Theme;
 use super::{bar, cheat, content, now, style};
@@ -36,6 +37,8 @@ pub struct State {
   pub bar: bar::State,
   pub now: now::State,
   pub content: content::State,
+  /// The fullscreen ambient view: a mode of the window over all three regions, not a page.
+  pub fullscreen: Fullscreen,
   /// The key cheat sheet is open.
   pub cheat: bool,
   /// A text field had the keyboard when the last frame ended.
@@ -61,6 +64,28 @@ impl State {
       }
       return;
     }
+    if self.fullscreen.is_on() {
+      match cmd {
+        Cmd::Fullscreen | Cmd::Escape => {
+          self.fullscreen.leave(ctx);
+          ctx.request_repaint();
+          return;
+        }
+        // Their targets are not on screen.
+        Cmd::FocusSearch | Cmd::FocusFilter | Cmd::ShowQueue | Cmd::ShowHistory | Cmd::Devices => {
+          return
+        }
+        // A page of the window: the view ends and the page opens.
+        Cmd::Lyrics
+        | Cmd::Visualizer
+        | Cmd::Home
+        | Cmd::Library
+        | Cmd::LikedSongs
+        | Cmd::GoBack
+        | Cmd::GoForward => self.fullscreen.leave(ctx),
+        _ => {}
+      }
+    }
     if let Some(action) = cmd.action() {
       // Before the engine runs there is nobody to answer; the action would only wait in line.
       if *view.phase == Phase::Running {
@@ -83,6 +108,7 @@ impl State {
       Cmd::Lyrics => go(self, Page::Lyrics, out),
       Cmd::Visualizer => go(self, Page::Visualizer, out),
       Cmd::VizStyle => out.push(Command::ToggleVizStyle),
+      Cmd::Fullscreen if pages => self.fullscreen.enter(ctx),
       // The mock: on the lyrics page `f` resumes following, anywhere else it likes the track.
       Cmd::LikeOrFollow => {
         if pages && *self.content.pages.nav.current() == Page::Lyrics {
@@ -144,6 +170,20 @@ pub fn show(
         style.visuals.hyperlink_color = link;
         style.visuals.selection.bg_fill = selection;
       });
+    }
+  }
+  if state.fullscreen.is_on() {
+    let lyrics = LyricsEnv {
+      track: theme.track,
+      offset_ms: lyrics_offset_ms,
+    };
+    state.fullscreen.show(ui, view, covers, &lyrics, viz, at);
+    if state.fullscreen.is_on() {
+      if state.cheat && cheat::show(ui.ctx(), palette) {
+        state.cheat = false;
+      }
+      state.typing = ui.ctx().text_edit_focused();
+      return commands;
     }
   }
   let hairline = Stroke::new(1.0, palette.hairline);
@@ -374,5 +414,122 @@ mod tests {
     assert_eq!(left_width(1001.0), 280.0);
     assert_eq!(left_width(1200.0), 280.0);
     assert_eq!(left_width(600.0), 250.0);
+  }
+
+  #[test]
+  fn the_fullscreen_command_toggles_the_mode_and_asks_the_window_for_it() {
+    use eframe::egui::{RawInput, ViewportCommand, ViewportId};
+    let ctx = Context::default();
+    let mut state = State::default();
+    let view = running();
+    let run_in_frame = |state: &mut State, cmd: Cmd| {
+      let mut out = Vec::new();
+      let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        state.run(cmd, &view, Instant::now(), ui.ctx(), &mut out);
+      });
+      output.textures_delta.clear();
+      let mut sent = output.viewport_output[&ViewportId::ROOT].commands.clone();
+      sent.retain(|command| matches!(command, ViewportCommand::Fullscreen(_)));
+      sent
+    };
+    let sent = run_in_frame(&mut state, Cmd::Fullscreen);
+    assert!(state.fullscreen.is_on());
+    assert!(matches!(sent[..], [ViewportCommand::Fullscreen(true)]));
+    let sent = run_in_frame(&mut state, Cmd::Fullscreen);
+    assert!(!state.fullscreen.is_on());
+    assert!(matches!(sent[..], [ViewportCommand::Fullscreen(false)]));
+    // Not behind the boot screen.
+    run(&mut state, &Snapshot::default(), Cmd::Fullscreen);
+    assert!(!state.fullscreen.is_on());
+  }
+
+  #[test]
+  fn escape_leaves_the_fullscreen_view_before_anything_else_and_does_not_go_back() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    run(&mut state, &view, Cmd::Fullscreen);
+    assert!(state.fullscreen.is_on());
+    run(&mut state, &view, Cmd::Escape);
+    assert!(!state.fullscreen.is_on());
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
+    run(&mut state, &view, Cmd::Escape);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn entering_and_leaving_the_fullscreen_view_adds_nothing_to_the_history() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    let before = state.content.pages.nav.current().clone();
+    run(&mut state, &view, Cmd::Fullscreen);
+    run(&mut state, &view, Cmd::Fullscreen);
+    assert_eq!(*state.content.pages.nav.current(), before);
+    // Back goes to Home, not to a fullscreen entry.
+    run(&mut state, &view, Cmd::GoBack);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+    run(&mut state, &view, Cmd::GoBack);
+    assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn a_page_key_ends_the_fullscreen_view_and_opens_the_page() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Fullscreen);
+    run(&mut state, &view, Cmd::Lyrics);
+    assert!(!state.fullscreen.is_on());
+    assert_eq!(*state.content.pages.nav.current(), Page::Lyrics);
+    // The search key has no target over the view and does nothing.
+    run(&mut state, &view, Cmd::Fullscreen);
+    run(&mut state, &view, Cmd::FocusSearch);
+    assert!(state.fullscreen.is_on());
+    assert!(!state.content.pages.strip.omni.wants_focus());
+  }
+
+  /// One whole frame of the shell, for the watch tests.
+  fn shell_frame(state: &mut State, slot: &crate::egui_ui::viz::VizSlot, ctx: &Context) {
+    use crate::egui_ui::pages::VizEnv;
+    use crate::egui_ui::settings::VizStyle;
+    use crate::egui_ui::style::Palette;
+    let view = running();
+    let theme = Theme {
+      app: Palette::NEUTRAL,
+      page: Palette::NEUTRAL,
+      track: None,
+    };
+    let viz = VizEnv {
+      slot,
+      style: VizStyle::Bars,
+      synthetic: None,
+    };
+    let covers = Covers::off();
+    let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+      show(ui, &view, state, &covers, &theme, 0, &viz, Instant::now());
+    });
+    output.textures_delta.clear();
+  }
+
+  #[test]
+  fn the_fullscreen_view_watches_the_visualizer_slot_and_leaving_to_another_page_unwatches() {
+    let ctx = Context::default();
+    super::super::style::install(&ctx);
+    let slot = crate::egui_ui::viz::VizSlot::default();
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    run(&mut state, &view, Cmd::Fullscreen);
+    shell_frame(&mut state, &slot, &ctx);
+    assert!(
+      slot.watched(Instant::now()),
+      "the view is a visualizer on screen"
+    );
+    run(&mut state, &view, Cmd::Escape);
+    shell_frame(&mut state, &slot, &ctx);
+    assert!(
+      !slot.watched(Instant::now()),
+      "the Library is no visualizer"
+    );
   }
 }

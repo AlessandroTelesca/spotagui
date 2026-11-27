@@ -1,5 +1,5 @@
-//! The bar's right column (the mock's `.zr`), added right to left: the fullscreen button (its
-//! page comes later, so it is dimmed) and the lyrics button, a gap, the volume slider, the speaker
+//! The bar's right column (the mock's `.zr`), added right to left: the fullscreen button
+//! and the lyrics button, a gap, the volume slider, the speaker
 //! (mute) button and the device button.
 
 use super::{devices, State};
@@ -17,7 +17,6 @@ const GAP: f32 = 12.0;
 const GAP_NARROW: f32 = 4.0;
 const INNER_GAP: f32 = 4.0;
 const VOLUME_WIDTH: f32 = 96.0;
-const LATER: &str = "Coming in a later build";
 
 pub fn show(
   ui: &mut Ui,
@@ -29,9 +28,12 @@ pub fn show(
   commands: &mut Vec<Command>,
 ) {
   ui.add_space(PAD_RIGHT);
-  IconButton::new(Icon::Expand, 34.0, 20.0, Tone::Disabled)
+  let fullscreen = IconButton::new(Icon::Expand, 34.0, 20.0, Tone::Plain)
     .show(ui, palette, Id::unique("bar-fullscreen"))
-    .on_hover_text(LATER);
+    .on_hover_text("Fullscreen view (A)");
+  if fullscreen.clicked() {
+    state.asked.push(Cmd::Fullscreen);
+  }
   let lyrics = IconButton::new(Icon::Lyrics, 34.0, 20.0, Tone::Plain)
     .show(ui, palette, Id::unique("bar-lyrics"))
     .on_hover_text("Lyrics (B)");

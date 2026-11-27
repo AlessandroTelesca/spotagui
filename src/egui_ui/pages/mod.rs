@@ -4,6 +4,7 @@
 
 mod card;
 mod collection;
+pub mod fullscreen;
 mod home;
 mod library;
 mod lyrics;

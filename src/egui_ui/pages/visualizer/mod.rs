@@ -95,6 +95,11 @@ impl State {
     self.stack.reset();
     self.last_time = None;
   }
+
+  /// Another track plays: its lines take their places at once.
+  pub fn reset_stack(&mut self) {
+    self.stack.reset();
+  }
 }
 
 /// What the bars and the glow should reach now: the engine's frame when sound plays and the frame
@@ -112,8 +117,31 @@ fn targets(view: &Snapshot, env: &Env, time: f64, at: Instant) -> [f32; BARS] {
   }
 }
 
+/// What one frame of the scene says about repainting.
+pub struct Scene {
+  pub playing: bool,
+  /// Levels, colours, room, the cover fade or the lyric stack are still moving.
+  moving: bool,
+  /// Everything settled, yet a playing glow's drift and the lyric sweep need frames.
+  ticking: bool,
+}
+
+impl Scene {
+  /// Every frame while something moves; a playing scene with nothing to hear still ticks the sweep.
+  pub fn request_repaint(&self, ctx: &eframe::egui::Context) {
+    if self.moving {
+      ctx.request_repaint();
+    } else if self.ticking {
+      ctx.request_repaint_after(SWEEP_FRAME);
+    }
+  }
+}
+
+/// The scene the page and the fullscreen view share: the engine's levels, the background of
+/// `style` in `area` (the glow with its drifting cover, lights, vignette and noise, or the bars)
+/// and the lyric stack of font size `fs` centred in `host`. It says the view is watched.
 #[allow(clippy::too_many_arguments)]
-pub fn show(
+pub fn scene(
   ui: &mut Ui,
   view: &Snapshot,
   state: &mut State,
@@ -121,8 +149,11 @@ pub fn show(
   lyrics: &LyricsEnv,
   env: &Env,
   at: Instant,
-  commands: &mut Vec<Command>,
-) {
+  area: Rect,
+  host: Rect,
+  fs: f32,
+  lyrics_on: bool,
+) -> Scene {
   let time = ui.input(|input| input.time);
   let dt = state.last_time.map_or(0.0, |last| (time - last) as f32);
   state.last_time = Some(time);
@@ -130,7 +161,6 @@ pub fn show(
   if ui.input(|input| input.viewport().minimized) != Some(true) {
     env.slot.watch(at);
   }
-  let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
   // The page uses the track's palette in every colouring mode but Off, which is neutral grey.
   let palette = lyrics.track.unwrap_or(Palette::NEUTRAL);
   let playing = view.is_playing();
@@ -174,7 +204,7 @@ pub fn show(
 
   // Room for the lyrics under the bars.
   let synced = situation(view) == Situation::Synced;
-  let want_room = f32::from(u8::from(synced && !state.hide_lyrics));
+  let want_room = f32::from(u8::from(synced && lyrics_on));
   state.room = approach(
     state.room,
     want_room,
@@ -251,6 +281,38 @@ pub fn show(
     }
   }
 
+  let position = view.position_now(at);
+  moving |= state.stack.show(
+    ui,
+    host,
+    fs,
+    view,
+    lyrics_on,
+    position,
+    lyrics.offset_ms,
+    time,
+    area,
+  );
+  Scene {
+    playing,
+    moving: !settled || colours_moving || room_moving || moving,
+    ticking: playing && (env.style == VizStyle::Glow || state.stack.is_on()),
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  lyrics: &LyricsEnv,
+  env: &Env,
+  at: Instant,
+  commands: &mut Vec<Command>,
+) {
+  let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+  let palette = lyrics.track.unwrap_or(Palette::NEUTRAL);
   // The lyric stack: in the reflection under the bars, or in the middle of the glow.
   let host = match env.style {
     VizStyle::Bars => {
@@ -263,40 +325,30 @@ pub fn show(
     VizStyle::Glow => area,
   };
   let fs = stack::font_size(area.height(), host);
-  let position = view.position_now(at);
-  moving |= state.stack.show(
-    ui,
-    host,
-    fs,
-    view,
-    !state.hide_lyrics,
-    position,
-    lyrics.offset_ms,
-    time,
-    area,
+  let lyrics_on = !state.hide_lyrics;
+  let scene = scene(
+    ui, view, state, covers, lyrics, env, at, area, host, fs, lyrics_on,
   );
+  let narrow = ui.ctx().content_rect().width() <= 1000.0;
+  let cover_side = if narrow { 64.0 } else { 96.0 };
 
   head(
     ui, area, &palette, state, view, covers, env.style, cover_side, commands,
   );
 
-  if playing && env.synthetic.is_none() && env.slot.capture() == Capture::Unavailable {
-    painter.text(
-      pos2(area.center().x, area.bottom() - 6.0),
-      Align2::CENTER_BOTTOM,
-      "No audio capture on this system: the bars rest.",
-      style::regular(12.0),
-      palette.text_3,
-    );
+  if scene.playing && env.synthetic.is_none() && env.slot.capture() == Capture::Unavailable {
+    ui.painter()
+      .with_clip_rect(area.intersect(ui.clip_rect()))
+      .text(
+        pos2(area.center().x, area.bottom() - 6.0),
+        Align2::CENTER_BOTTOM,
+        "No audio capture on this system: the bars rest.",
+        style::regular(12.0),
+        palette.text_3,
+      );
   }
 
-  // Every frame while something moves; a playing page with nothing to hear still ticks the sweep.
-  if !settled || colours_moving || room_moving || moving {
-    ui.ctx().request_repaint();
-  } else if playing && (env.style == VizStyle::Glow || state.stack.is_on()) {
-    // The drift of the glow's cover and the lyric sweep need frames; resting bars do not.
-    ui.ctx().request_repaint_after(SWEEP_FRAME);
-  }
+  scene.request_repaint(ui.ctx());
 }
 
 /// The bars and their reflection (the mock's `drawBars`).
