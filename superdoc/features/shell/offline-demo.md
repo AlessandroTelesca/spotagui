@@ -1,0 +1,46 @@
+# Offline window, demo data and probes — developing without an engine
+
+Development modes of the `spotagui` binary: a window with no engine and no login (`--offline`), demo page files, and two probes. Files: `src/egui_ui/offline.rs` (the in-memory echo and scenarios), `demo.rs` (invented data and `write_pages`), `trace.rs` (first-frame timing), and the argument parser in `src/runtime/egui.rs` (`parse_args`, `USAGE`).
+
+## Command line (`runtime/egui.rs:parse_args`)
+
+| Flag | What it does |
+| --- | --- |
+| *(none)* | starts the real player: engine thread, login, instance lock |
+| `--offline [DIR]` | `Mode::Offline(DIR)`: the window with the in-memory echo, no engine, no lock, no login |
+| `--write-demo-pages DIR` | `demo::write_pages(DIR)`: writes the demo page files and exits; needs a folder |
+| `--probe-first-frame` | `Mode::Probe`: paints the first frame, prints the time, closes |
+| `--probe-viz [SECONDS]` | opens the engine's audio capture alone for a while (default 5) and prints a line a second; no window |
+| `--debug` | the real player with debug logging |
+| `-h`, `-V` | help and version |
+
+Anything unknown exits 2 with the usage text before any lock, log, config or window. *Why:* "a mistyped flag must never start the real player" (comment in `run_spotagui`); help, version and a bad argument win over any mode wherever they stand. Never start the binary bare when testing: only the offline and probe flags are safe. See [../../architecture/building-and-testing.md](../../architecture/building-and-testing.md) for how it is run headless.
+
+## The offline window (`offline.rs`)
+
+- **Seed.** `offline::seed`: phase Running, restored pages marked fresh (unless `SPOTAGUI_OFFLINE_STALE` is set), four demo devices, the demo settings rows and prefs rows, lyrics (`demo::lyrics`), party state. Pages come from `DIR` when given (the page cache is replaced by a `Pages` on that folder, 64 MB, 1 s debounce), else from the normal page cache.
+- **Echo** (`offline::echo`, called from `Window::dispatch` for every `Command::Act`): play/pause, seek, volume, like (current item and per track), shuffle, repeat, device transfer, queueing, clearing and removing queue items, playing a queue or history row or `PlayUris`, removing a track from a cached playlist, a search (answered with `demo::search`), `SetSetting` for engine rows and prefs switches, the download button, the party actions, and the Soloist notice answers. Anything else is silently ignored. `Load` commands do nothing offline; `Answer` changes only the screen; `DismissError` clears the party error in memory. Nothing is sent to an engine.
+- **Scenarios by environment variable**: `SPOTAGUI_OFFLINE_SOLOIST` (comma list: `offer`, `soloist`, `installed`, `downloading`, `key`, `waiting`, `paired`, `codec`, `panel`, `ask`, `autopanel`; empty or `1` means `offer,soloist`), `SPOTAGUI_OFFLINE_PREFS` (`librespot` / `soloist`, `open`), `SPOTAGUI_OFFLINE_LYRICS` (`none`, `loading`, `unsynced`, `episode`, `nothing`, `playing`, `at=MS`), `SPOTAGUI_OFFLINE_VIZ` (`beat`, `silence`, `loud`, a synthetic level source since there is no capture), `SPOTAGUI_OFFLINE_PARTY` (`none`, `nosession`, `connecting`, `hosting`, `guest`, `guest-shared`, `error`), `SPOTAGUI_OFFLINE_STALE`. The setup page does not open by itself offline unless the scenario asks (`ask`, `autopanel`).
+- **Preferences offline:** `prefs.demo` is set, so cache sizes are made-up numbers instead of measured ([preferences.md](preferences.md)).
+
+## Demo data (`demo.rs`)
+
+Invented titles and artists (20 titles, 8 artists), a playing track, a 30-item queue, 50 history rows, four devices (computer, speaker, smartphone, TV), home and library shelves, one page of each collection kind (including a long playlist), lyrics, search hits. `write_pages` stores playback, queue, history, home, library and the five collection pages through the normal `Pages` writer (64 MB, 1 ms debounce, then `flush`). Demo track covers are the one `demo::COVER` URL on every third track, and `demo::cover_url(n)` for the coloured shelves.
+
+## What it fakes and what it cannot show
+
+- **Covers.** The offline window still builds the normal cover service (`Services::open`, network allowed), so a cover loads only if its URL passes the Spotify host policy and exists. The `demo##` cover URLs point at nothing, so those covers stay the flat placeholder unless a file is placed in the cover folder under the URL's hashed name (the visual check does this); `demo::COVER` is a real album cover that loads from the cache or the CDN. Remote covers therefore stay grey whenever the cache lacks them and the network does not supply them. Colours from covers need a loadable cover ([theme-and-colour.md](theme-and-colour.md)).
+- **No engine behaviour.** No real queue ownership, no device list refresh, no librespot or Soloist, no lyrics fetch, no party relay, no playlist mutations beyond what `echo` does in memory. Do not use it to prove an engine path.
+- **It is not isolated from the user's files by itself.** The window opens the real frontend settings and cache folders (`Dirs::resolve`) and runs the remembered-size and last-page writer, so an offline run writes `settings.yml` (size, last page, colouring...) and fills the cover cache unless the XDG folders point at private ones ([settings-and-remembered-state.md](settings-and-remembered-state.md)). The probe alone writes nothing.
+
+## The first-frame probe (`trace.rs`, `mod.rs:FirstFrame`)
+
+`trace::process_age(fallback)` reads the process start time from the kernel (so loading the binary counts) and falls back to the time since `began` when that cannot be read; `first_frame_line` words the result: `spotagui: first frame after N ms`. `FirstFrame` measures to the end of the first painted frame (it requests one more frame to see the first presented). The line is logged, and printed to stderr under `--probe-first-frame` or when `SPOTAGUI_TRACE_STARTUP` is set; the probe then closes the window. The probe uses the default size, no covers (`Covers::off`), no restored page. `trace.rs` is startup instrumentation, not a feature of the window; it also fits [../../architecture/overview.md](../../architecture/overview.md).
+
+## Tests that pin it
+
+`offline.rs`: search answered under its query, the echo plays and pauses with a running playhead only while playing, moves playhead/volume/heart, marks one active device, queues/removes/plays queue items, seeding looks connected and fresh, each party scenario, host/join/toggle/leave in memory, no party without a session, the `ask` scenario and each answer, empty scenario value, demo rows follow flags. `demo.rs`: demo pages load back as a playing track, queue and history; collections load under their keys; home and library have shelves. `runtime/egui.rs` `args_tests`: no args start the player, the development modes take values, help/version/unknown never start anything. `trace.rs`: the age arithmetic, a future start time gives none, the line shape.
+
+## Related
+
+[onboarding-and-engine.md](onboarding-and-engine.md), [preferences.md](preferences.md), [page-cache.md](page-cache.md), [cover-cache.md](cover-cache.md), [../pages/README.md](../pages/README.md), [../../architecture/overview.md](../../architecture/overview.md)

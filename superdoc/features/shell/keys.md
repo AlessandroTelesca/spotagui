@@ -1,0 +1,29 @@
+# Keys — the shortcut table, text-field blocking and the cheat sheet
+
+One table says which key asks for which command; the key handler and the cheat sheet both read it. Code: `src/egui_ui/keys.rs` (`ENTRIES`, `Bind`, `Cmd`, `poll`), `cheat.rs` (the overlay), `widgets/kbd.rs` (the key chip). The shell runs the commands (`shell.rs:State::run`).
+
+## How it works
+
+- **The table.** `keys::ENTRIES` is a list of `Entry { what, chips, binds }`, in the mock's order and limited to what exists. `binds` are `Bind { key, mods, cmd, anywhere, no_shift, no_repeat }` built by the const helpers `bind` (fires with or without Shift), `plain` (Shift must not be held: `n` is not `N`), `shifted`, `ctrl` (Command/Ctrl), `repeats` (fires again while held). Entries with no binds (the `f` lyrics-resume row, "Middle click") are cheat-sheet rows only. *Why one table:* "a key that works is a key that is listed" (header of `keys.rs`): `cheat.rs` renders `ENTRIES` itself, so it cannot say anything the keys do not do.
+- **Current keys.** Space play/pause; `n` next; `p` previous; `+` / `=` / `-` volume (repeats); `<` / `>` seek (repeats; also matched by typed character, so ISO boards work, `TEXT_BINDS`); `/` search; Ctrl+K search anywhere; `F` like and plain `f` like-or-resume-following (`Cmd::LikeOrFollow`: on the lyrics page it resumes following); `q` / `h` show Queue / History; `d` devices; `B` lyrics; `v` visualizer; `V` switch visualizer style; `A` fullscreen view; Ctrl+P party; `?` help; Esc back/close; Ctrl+F filter in playlist. The letters `n p q h d b` take either case. Host/Join party, Preferences, Home, Library, Liked and the colour modes are reachable only through the omnibox command list ([../pages/README.md](../pages/README.md)), not by a key.
+- **`poll(ctx, was_typing)`** runs first each frame (before the regions draw, so a widget that holds focus never also acts on the key). Per bind it takes the matching key event out of the input (`events.remove` for `no_shift` / `no_repeat` binds, `consume_key` for the repeating ones that allow Shift, such as `+`), skips repeats for `no_repeat` binds, and, when any bound command fired, drops this frame's `Event::Text`, so the typed character of a taken key does not land in a field it focuses. Escape is only read (`key_pressed`), not consumed: popups and pages that Escape closes read it themselves, and the shell lets Escape go back only when none of them is open (`Popup::is_any_open`, `escape_taken`).
+- **Focus in a text field blocks shortcuts.** While `typing` (`was_typing`, the shell's record of the previous frame, or `ctx.text_edit_focused()` now) only binds with `anywhere: true` fire; today that is Ctrl+K. *Why both:* egui drops a field's focus at the start of the frame an Escape arrives in, so the answer of the frame before counts too. A focused button or slider does not block keys (`egui_wants_keyboard_input` would): Space still plays after a click.
+- **Commands.** `Cmd` is either an engine action (`Cmd::action()`: PlayPause, Next, Previous, SeekBack, SeekForward, VolumeUp, VolumeDown, Like, Shuffle, Repeat, ClearQueue, LeaveParty -> `Action::...`) or a window command run by the shell. Engine actions are dropped before the engine runs (`Phase::Running` check); `Cmd::Colour(_)` sends `Command::Colour`. Over the cheat sheet only its own key works; in the fullscreen view and on the small Player screen some commands are swallowed or end the view ([small-layout.md](small-layout.md), [../pages/README.md](../pages/README.md)).
+
+## The cheat sheet (`cheat.rs`)
+
+A modal (`egui::Modal`, black backdrop at alpha 0xa6) with a card up to 640 wide (28 kept round it), 18 radius, listing `ENTRIES` two to a row (33 points per row), each with its chips drawn by `widgets::kbd`; it scrolls when the window is short (`sheet_height`). Escape or a click outside closes it (`show` returns true); `?` toggles it; Preferences has a "Show cheat sheet" pill that sends `Cmd::Cheat`. Footer text: "Keys are spotagui defaults and are off while you type in a field." There is no rebinding.
+
+`widgets::kbd(ui, palette, text)` is the mock's `kbd` chip: semibold 11, padding 3/6 (plus 1 border), radius 5, `raised_hover` fill, hairline border. The filter field's hint, the omnibox's `/` and the cheat sheet use it; `kbd_size` measures one.
+
+## Tests that pin it
+
+`keys.rs`: Space reaches PlayPause through a real context, Space works while a button or slider has focus, a taken key does not click a focused button, no key fires while typing except Ctrl+K, a taken key drops its typed character but Escape leaves input alone, a held key fires a toggle once but volume and seek repeat, Ctrl-modified keys are not the plain ones, Ctrl+P opens the party and plain `p` stays previous, the letters take either case, `f` vs `F`, `v` vs `V`, seek keys follow the typed character on any layout, every entry has text and chips, no key bound twice, engine-action commands name the matching `Action`. `cheat.rs`: the sheet lists every entry with its chips; Escape and a click outside close it. `shell.rs`: the search key before the engine runs, Escape rules, cheat and preferences interplay.
+
+## Known limits
+
+No user-configurable bindings (unlike the TUI's `keys` config); "Mini mode" of the mock has no target.
+
+## Related
+
+[small-layout.md](small-layout.md), [preferences.md](preferences.md), [player-bar.md](player-bar.md), [widgets.md](widgets.md), [../../architecture/overview.md](../../architecture/overview.md)

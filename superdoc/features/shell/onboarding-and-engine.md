@@ -1,0 +1,34 @@
+# Onboarding and engine choice — first launch, pairing, Soloist or librespot
+
+How the window answers boot's questions, asks which playback engine to use, and shows the Soloist setup. Files: `src/egui_ui/onboarding.rs`, `engine_choice.rs`, `soloist/mod.rs`, `content.rs` (the boot screen and the notices), and the startup hook `src/runtime/egui.rs:hold_for_engine_choice`. The engine side of Soloist is in [../../../src/infra/soloist/AGENTS.md](../../../src/infra/soloist/AGENTS.md); do not restate it here.
+
+## First-launch questions (`onboarding.rs`)
+
+- `Questions` implements the engine's `core::onboarding::Onboarding` trait, so the shared `bootstrap::boot` asks through the window before any `App` exists. `info` and `progress` append to a transcript (`OnboardingView.transcript`), published into the snapshot; `ask` / `ask_choice` publish a `Question { seq, title, body, question, labels }` and **block** until a button answers (never call it on a runtime worker; `hold_for_engine_choice` uses `spawn_blocking`).
+- The window answers with `Command::Answer { seq, yes }` -> `Questions::answer`, which forwards only when `seq` is the open question (a stale answer is dropped). Closing the window (`Shared::close`) ends a waiting question with an error. Offline, `dispatch` answers in memory (`offline::answer_startup_question`).
+- The Spotify pairing (device login) is just transcript lines: a web address in a line becomes a link that opens the browser (`content.rs:split_links`, `open::that_detached`) with a "Copy link" menu. `prompt_line` always errors ("cannot ask for a typed line yet") and `pick_sources` returns `None`, because the only compiled-in source is Spotify.
+- `content.rs:show` renders the boot screen while `phase != Running` or a question is open: headline from `connection_text` (Connecting, Already running, Could not start, Connected as USER), a "Last session" line when restored views are stale, the transcript, the question (a `prefs::card` with two pill buttons when it has `labels`, else plain Yes / No), and the engine's status line. `Phase::Refused` (a second instance, `instance::acquire`) and `Phase::Failed` stay on screen until the window is closed.
+
+## Choosing the engine (`engine_choice.rs`, `runtime/egui.rs`)
+
+- **Decision** (pure): `should_ask(StartupFacts)` is true only when the config names librespot, Soloist is available (`soloist_available()`: the `soloist` feature and not an Intel Mac), native streaming is on with a Spotify session, and `keep_librespot` is not set in `settings.yml`. `hold_for_engine_choice` runs between `boot` (config loaded, no player started) and `prepare_frontend` (which starts the player). *Why there:* nothing has started a player yet, so it is the one place to ask before librespot could (comment in `engine()`).
+- **Question text** is fixed: "Use Soloist for playback?", body says Spotify refuses audio keys to the built-in player for some accounts, buttons "Use Soloist" / "Keep the built-in player". The same sentence (`WARNING`) shows under the engine row when it names librespot.
+- **Effects** (`effect(Answer)`): *Use Soloist*: the engine becomes Soloist (written through `Action::SetSetting` on the `App`, so `config.yml` changes and the TUI sees it), the setup panel opens, librespot never starts this run; the `ApplyPlaybackEngine` the write queued is dropped from `boot.sync_io_rx` because the startup itself starts Soloist (it would start twice). *Keep*: `keep_librespot` stored in the frontend settings and awaited (`wait_saved`), the question is never asked again ([settings-and-remembered-state.md](settings-and-remembered-state.md)). Choosing librespot later in the panel also stores `keep_librespot` (`is_switch_to_librespot`, handled in `Window::dispatch`).
+- A closed window during the question returns `Ok(false)`: quit without starting native streaming.
+
+## The Soloist setup panel (`soloist/mod.rs`)
+
+Lives inside the Preferences sheet's Playback section ([preferences.md](preferences.md)); `soloist::show(ui, view, palette, state)` returns commands. It reads only `SettingsView` (rows built by `publish::settings_view` from the engine's schema) and the status line. Sections: explanation (the engine's offer text and steps), engine row (dropdown), Player (installed / not installed / not found at the saved path, path, download button with a busy ring), API key (masked field, Save, Clear, "get a key"), pairing (the engine's step text naming this app's device, live state `Pairing::{Off, Starting, Waiting, Paired}`), quality (`quality_section`: Soloist's audio quality or librespot's bitrate, only the active engine's), footer "Playing with ENGINE". Without a Soloist build it says why instead.
+
+- Commands: `choose(id, value)` = `Action::SetSetting { id, value: SettingInput::Text }` (the engine writes `config.yml` and applies an engine change at runtime, so no `SaveSettings` follows); `press(id)` = `Action::PressSettingButton { id }`; `save_key` sends the trimmed key (blank sends nothing), `clear_key` an empty one.
+- *Why the key is safe:* the typed text lives only in `soloist::State` until Save or Clear, the type is not `Debug` (no log line or assertion can print it), and published rows carry only `RowValue::Secret { set }`.
+- **Auto-open** (`engine_choice::open_panel_now`, called from `content::show`): once per run, when the engine row says Soloist and the player, the key or the pairing is missing (`setup_missing`; an environment key counts as a key); the user may close it.
+- **Notices** (`content.rs:soloist_notices`): the refused-keys offer (buttons "Set up Soloist", which opens the sheet, and "Dismiss" = `Action::AnswerSoloistOffer { set_up: false }`) and the pairing wait ("Open Spotify once and pick the device NAME", Dismiss = `Action::DismissSoloistPairing`). *Why* "Set up" only opens the sheet: the engine's `AnswerSoloistOffer { set_up: true }` would navigate a settings route this window does not have.
+
+## Tests that pin it
+
+`onboarding.rs`: yes/no answers, choice labels, a wrong `seq` ignored, closing ends a waiting question, transcript lines. `engine_choice.rs`: the ask truth table, each answer's effect, the panel opening rules (missing player/key/pairing, once per run, env key, no Soloist), the librespot warning, the switch-back detection. `soloist/tests.rs`: the view from the schema, the key never in a view/Debug/JSON, secret rows, pairing states and text, one `SetSetting` per change, button presses, download and save enablement, trim and clear, footer, busy rings, drawing at wide and narrow widths, the no-Soloist message. `content.rs`: link splitting, device line, notices, headline.
+
+## Related
+
+[preferences.md](preferences.md), [settings-and-remembered-state.md](settings-and-remembered-state.md), [offline-demo.md](offline-demo.md) (the `SPOTAGUI_OFFLINE_SOLOIST` scenarios), [../../architecture/overview.md](../../architecture/overview.md), [../../../AGENTS.md](../../../AGENTS.md)

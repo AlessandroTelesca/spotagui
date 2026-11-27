@@ -1,0 +1,47 @@
+# Settings and remembered state — the frontend's own file
+
+spotagui keeps its own small settings file, separate from the engine's `config.yml` and `state.yml`, plus the window size and last page it restores at launch. Files: `src/egui_ui/settings.rs`, `remember.rs`, `dirs.rs`, and their use in `src/egui_ui/mod.rs` (`Window::new`, `remember`, `dispatch`, `on_exit`).
+
+## Where the files live (`dirs.rs`)
+
+`Dirs::resolve()` takes the engine's config and cache folders from `core::paths` (`app_config_dir`, `app_cache_dir`) and swaps the last component: `<config home>/spotatui` becomes `<config home>/spotagui`, `<cache home>/spotatui` becomes `<cache home>/spotagui`. So an XDG override or relocated home is respected, and nothing here ever writes into the engine's folders (decision D25, header of `dirs.rs`). `Dirs::create` makes both with private permissions. `None` when there is no home: settings fall back to defaults and the caches are off. What is in the config folder: `settings.yml` (this page). The cache folder holds `covers/` ([cover-cache.md](cover-cache.md)) and `pages/` ([page-cache.md](page-cache.md)). For the engine's own folders and their owners see the root [AGENTS.md](../../../AGENTS.md) ("Config & on-disk files").
+
+## `settings.yml` (`settings.rs`)
+
+- **Format.** YAML of the struct `Settings`, defined by the `settings!` macro list (one line per field adds a field). `#[serde(default)]`: a missing key, an unknown key or an older file loads.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `colouring` | `playlist_first` | where colours come from ([theme-and-colour.md](theme-and-colour.md)) |
+| `cover_cache_mb` | 512 | cap of the on-disk cover folder |
+| `texture_cache_mb` | 96 | cap of decoded textures in memory |
+| `page_cache_mb` | 64 | cap of each page-cache folder |
+| `keep_librespot` | false | the user chose the built-in player; the startup question is never asked again |
+| `lyrics_offset_ms` | 0 | lyrics timing nudge (positive shows lyrics later); the engine keeps a nudge of its own that this window never touches |
+| `viz_style` | `bars` | visualizer page style (`bars` or `glow`) |
+| `party_name` | empty | the name a guest joined a party with. *Why:* the engine has no display name of its own (its terminal and web frontends ask each time) |
+| `window_size` | none | inner size in points the last time the window was normal; no position, because Wayland has none |
+| `last_page` | none | the page open when the window last settled or closed |
+
+- **Tolerance of damage.** `window_size` and `last_page` use `lenient`: a value of another shape (an unknown page variant, text where a size should be) reads as its default, so one bad value never resets the others. A file that does not parse at all is renamed `settings.yml.bad` and defaults are used; an empty file is the defaults. A file that cannot be read logs a warning and uses defaults. A missing file creates nothing.
+- **Saving.** `SettingsHandle::update(change)` applies the change and, only when something changed, saves on a background thread: a temp file `.settings.yml.<pid>.tmp` in the same folder, then rename; saves run one at a time, each writing the latest value; a failure logs a warning. The write is a plain atomic replace (no private-permission helper; the folder itself is private). `wait_saved_for(limit)` bounds the wait at shutdown (2 s in `on_exit`).
+- **Who writes.** Only commands from the window: `Command::Colour`, `VizStyle`, `ToggleVizStyle`, `LyricsOffset`, `PartyName` (`Window::dispatch`), `keep_librespot` (the startup question and the engine row), and the remembered size and page below.
+
+## Remembered window size and last page (`remember.rs`, `mod.rs`)
+
+- **Size.** `normal_size(inner, maximized, fullscreen, previous)` keeps the last normal size while the window is maximised or fullscreen, ignores missing, non-finite or sub-1 values, rounds, and clamps to `MIN_WINDOW` (320 x 400) .. 7680. `initial_size(stored)` is the clamped stored size or the default 1200 x 750. The size is read from `ctx.content_rect()` (Wayland gives no inner position). The viewport also takes `MIN_WINDOW` as its minimum.
+- **When written.** `Debounce<T>` (`remember.rs`): a value is written once it has stopped changing for `REMEMBER_QUIET` = 400 ms and the last write is at least `REMEMBER_GAP` = 1 s old, so dragging an edge writes nothing until it stops and nothing is written more than once a second; the stored value is never written again. `wait(now)` tells the window when to wake itself so an idle window still writes. `on_exit` writes the page and size that are still waiting.
+- **Last page.** `Window::new`: a stored page other than Home opens instead of Home; the history holds just that page. The page's engine commands are held in `startup` until `Phase::Running` (`release_startup`) and dropped if the user left the page first; its disk snapshot is read at once (`Command::Restore`, [page-cache.md](page-cache.md)). An unknown or damaged page reads as none and opens Home.
+- **Probe.** The first-frame probe (`--probe-first-frame`) always uses the default size, restores no page and writes nothing (`probe` flag).
+
+## Tests that pin it
+
+`settings.rs`: defaults and no file created, `keep_librespot`, unknown/missing keys, a broken file set aside, a changed value survives a reload, the lyrics offset, viz style, party name, window size and last page defaults and round trips, an unknown page or damaged size reads as none without touching other settings, an unchanged value writes no file. `remember.rs`: stored size clamped and default, normal size rounding, maximised/fullscreen keep the last, absurd sizes ignored, the debounce (stored value not rewritten, quiet time, no write while moving, one write per second, `wait`). `dirs.rs`: spotagui folders are siblings, never inside the engine's. `mod.rs` window tests: the colour command changes and saves, the window opens on the remembered page, held commands wait for the engine, an unknown page opens Home, a page change is saved once it holds still, the size is saved on exit and a maximised size is not what is saved.
+
+## Known limits
+
+No window position is remembered. The probe and offline windows share the real settings folder unless the environment points elsewhere ([offline-demo.md](offline-demo.md)).
+
+## Related
+
+[preferences.md](preferences.md), [onboarding-and-engine.md](onboarding-and-engine.md), [page-cache.md](page-cache.md), [cover-cache.md](cover-cache.md), [offline-demo.md](offline-demo.md)
