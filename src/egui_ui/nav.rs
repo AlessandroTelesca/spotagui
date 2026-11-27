@@ -190,8 +190,12 @@ impl History {
     can
   }
 
-  /// The tab the current page belongs to: the nearest Home or Library at or before it.
+  /// The tab the current page belongs to: a collection page is under Library (the mock's
+  /// `playlist` route lights the Library tab however it was reached), Home and Library are themselves.
   pub fn tab(&self) -> Tab {
+    if self.current().target().is_some() || *self.current() == Page::LikedSongs {
+      return Tab::Library;
+    }
     self.pages[..=self.at]
       .iter()
       .rev()
@@ -288,10 +292,10 @@ mod tests {
   }
 
   #[test]
-  fn a_collection_belongs_to_the_tab_it_was_opened_from() {
+  fn a_collection_underlines_the_library_tab_as_the_mocks_playlist_route_does() {
     let mut history = History::default();
     history.push(playlist("a"));
-    assert_eq!(history.tab(), Tab::Home);
+    assert_eq!(history.tab(), Tab::Library);
     history.push(Page::Library);
     history.push(playlist("b"));
     assert_eq!(history.tab(), Tab::Library);

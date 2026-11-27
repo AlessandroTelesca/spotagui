@@ -254,6 +254,7 @@ pub fn show(
 
 /// The section switch, the filter and the sort.
 fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Command>) {
+  let mut second_row = false;
   ui.horizontal_wrapped(|ui| {
     ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
     let options: Vec<(String, String)> = Section::ALL
@@ -281,7 +282,7 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
     }
     if state.section != Section::Liked {
       // `.spacer{flex:1}`: filter and sort go to the right edge when they fit on the row.
-      let left = ui.available_width();
+      let left = ui.available_size_before_wrap().x;
       if left >= FILTER_SORT {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
           sort_select(ui, palette, state);
@@ -295,18 +296,27 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
           );
         });
       } else {
-        filter_field(
-          ui,
-          palette,
-          &mut state.filter,
-          "Filter",
-          "library-filter",
-          None,
-        );
-        sort_select(ui, palette, state);
+        second_row = true;
       }
     }
   });
+  // A frame cannot wrap inside a wrapping row, so what does not fit beside the switch gets a
+  // row of its own below it.
+  if second_row {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+      ui.spacing_mut().item_spacing.x = 10.0;
+      filter_field(
+        ui,
+        palette,
+        &mut state.filter,
+        "Filter",
+        "library-filter",
+        None,
+      );
+      sort_select(ui, palette, state);
+    });
+  }
 }
 
 /// "New playlist": a button that opens a name field; Enter or "Create" makes the playlist.
@@ -345,44 +355,68 @@ pub(super) fn filter_field(
   id: &str,
   shortcut: Option<&str>,
 ) -> egui::Response {
+  use crate::egui_ui::style;
+  let edit_id = Id::unique(id);
+  // `.field:focus-within{border-color:var(--hl)}`
+  let focused = ui.memory(|memory| memory.has_focus(edit_id));
+  let border = if focused {
+    palette.highlight
+  } else {
+    palette.hairline
+  };
   let frame = egui::Frame::new()
     .fill(palette.raised)
-    .stroke(egui::Stroke::new(1.0, palette.hairline))
+    .stroke(egui::Stroke::new(1.0, border))
     .corner_radius(egui::CornerRadius::same(99))
     .inner_margin(egui::Margin::symmetric(12, 0));
-  frame
-    .show(ui, |ui| {
-      ui.spacing_mut().item_spacing.x = 8.0;
-      ui.set_height(32.0);
-      ui.horizontal_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-        Icon::Search.paint(ui.painter(), rect, palette.text_2);
-        let edit = ui.add(
-          egui::TextEdit::singleline(text)
-            .id(Id::unique(id))
-            .hint_text(egui::RichText::new(hint).color(palette.text_3))
-            .font(crate::egui_ui::style::regular(13.0))
-            .text_color(palette.text)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .desired_width(150.0),
-        );
-        // The key that focuses the field, shown at its right end while it is empty and idle.
-        if let (Some(keys), true) = (shortcut, text.is_empty() && !edit.has_focus()) {
-          let at = egui::pos2(edit.rect.right(), rect.center().y);
-          ui.painter().text(
-            at,
-            egui::Align2::RIGHT_CENTER,
-            keys,
-            crate::egui_ui::style::regular(11.0),
-            palette.text_3,
-          );
-        }
-        edit
-      })
-      .inner
-    })
-    .inner
+  // The pill is the mock's width: 12 + icon 16 + 8 + input 150 (+ 8 + the chip) + 12.
+  let width = if shortcut.is_some() { 258.0 } else { 204.0 };
+  ui.allocate_ui_with_layout(
+    egui::vec2(width, 34.0),
+    Layout::left_to_right(Align::Center),
+    |ui| {
+      frame
+        .show(ui, |ui| {
+          ui.set_height(32.0);
+          ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+            Icon::Search.paint(ui.painter(), rect, palette.text_2);
+            let edit = ui.add(
+              egui::TextEdit::singleline(text)
+                .id(edit_id)
+                .hint_text(egui::RichText::new(hint).color(palette.text_2))
+                .font(style::regular(13.0))
+                .text_color(palette.text)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(150.0),
+            );
+            // `kbd`: 600 11px, padding 3 6, radius 5, fill2 and a hairline border; it stays while typing.
+            if let Some(keys) = shortcut {
+              let galley =
+                ui.painter()
+                  .layout_no_wrap(keys.to_owned(), style::semibold(11.0), palette.text_2);
+              let size = galley.size() + egui::vec2(12.0 + 2.0, 6.0 + 2.0);
+              let (chip, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+              ui.painter().rect(
+                chip,
+                egui::CornerRadius::same(5),
+                palette.raised_hover,
+                egui::Stroke::new(1.0, palette.hairline),
+                egui::StrokeKind::Inside,
+              );
+              ui.painter()
+                .galley(chip.center() - galley.size() / 2.0, galley, palette.text_2);
+            }
+            edit
+          })
+          .inner
+        })
+        .inner
+    },
+  )
+  .inner
 }
 
 fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {

@@ -354,7 +354,8 @@ pub fn show(
   let mut out = Out::default();
   let view = props.view;
   let width = ui.available_width();
-  let actions = 3 + usize::from(view.editable);
+  // A fixed column (the mock's 104 px), so Time sits at the same x on every page.
+  let actions = 4;
   let cols = Cols::new(
     width,
     view.kind != Kind::Album && view.kind != Kind::Artist,
@@ -407,8 +408,15 @@ fn row(
   let id = props.id.with(("row", index));
   let response = ui.interact(rect, id, Sense::click());
   let pointer = ui.input(|input| input.pointer.hover_pos());
+  // Half open, so a pointer exactly on the line between two rows belongs to the lower one.
   let hovered = props.keep == Some(index)
-    || (ui.rect_contains_pointer(rect) && pointer.is_none_or(|p| !header.contains(p)));
+    || (ui.ui_contains_pointer()
+      && pointer.is_some_and(|p| {
+        p.y >= rect.top()
+          && p.y < rect.bottom()
+          && rect.x_range().contains(p.x)
+          && !header.contains(p)
+      }));
   let t = ui
     .ctx()
     .animate_bool_with_time(id.with("hover"), hovered, 0.12);
@@ -592,7 +600,7 @@ fn actions(
       pressed = true;
     }
     if spotify && view.kind != Kind::Podcast {
-      let button = IconButton::new(Icon::Plus, ICON, 17.0, Tone::Plain)
+      let button = IconButton::new(Icon::Folder, ICON, 17.0, Tone::Plain)
         .show(ui, palette, id.with("add"))
         .on_hover_text("Add to a playlist");
       if button.clicked() {

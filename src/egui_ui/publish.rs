@@ -382,9 +382,14 @@ impl Publisher {
       if current.slot(kind).is_some_and(|held| **held == view) {
         continue;
       }
-      self
-        .pages
-        .store(&collections::page_key(view.kind, &view.key), &view);
+      // A list that is still paging in is saved when it opens (its first rows) and again once
+      // complete, not after each of its pages: a long playlist would be encoded dozens of times.
+      let opening = current.slot(kind).is_none_or(|held| held.key != view.key);
+      if opening || !view.has_more {
+        self
+          .pages
+          .store(&collections::page_key(view.kind, &view.key), &view);
+      }
       *next
         .get_or_insert_with(|| (*current).clone())
         .slot_mut(kind) = Some(Arc::new(view));

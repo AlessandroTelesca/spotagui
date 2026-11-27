@@ -183,10 +183,12 @@ pub fn long_duration(ms: u64) -> String {
 
 /// The line under the title: counts, the total time, who made it.
 pub fn meta_line(view: &CollectionView) -> String {
-  let total: u64 = (0..view.len())
-    .filter_map(|index| view.line(index))
-    .map(|line| line.duration_ms)
-    .sum();
+  // Summed straight off the rows: this runs every frame, so it must not build a `Line` each.
+  let total: u64 = if view.kind == Kind::Podcast {
+    view.episodes.iter().map(|e| e.duration_ms).sum()
+  } else {
+    view.tracks.iter().map(|t| t.duration_ms).sum()
+  };
   // The time is the loaded rows' sum, true only once they are all there.
   let time = (!view.has_more && total > 0).then(|| long_duration(total));
   let n = view.total.max(view.len() as u32);
@@ -355,7 +357,7 @@ pub fn show(
       .find(|card| card.uri == view.key && view.kind == Kind::Playlist)
       .map(|card| card.pinned);
     actions(ui, palette, view, pinned, state, commands);
-    let shown = state.shown.rows(view, state.sort, &state.filter).to_vec();
+    let shown = state.shown.rows(view, state.sort, &state.filter);
     if shown.is_empty() {
       let text = if state.filter.trim().is_empty() {
         "Nothing here yet.".to_owned()
@@ -379,7 +381,7 @@ pub fn show(
       let enter = !typing && ui.input(|input| input.key_pressed(Key::Enter));
       let props = table::Props {
         view,
-        shown: &shown,
+        shown,
         sort: state.sort,
         liked: &snapshot.liked,
         // A snapshot from disk carries the hearts of when it was saved; the engine's own
@@ -417,7 +419,7 @@ pub fn show(
           .flatten()
       });
       if let Some(at) = play_at {
-        commands.extend(table::play(view, &shown, at, reordered));
+        commands.extend(table::play(view, shown, at, reordered));
       }
       let live = matches!(content, Content::Live(_));
       if live {
@@ -462,8 +464,8 @@ fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
     if let (None, Some(glyph)) = (hero.image_url.as_deref(), hero.glyph) {
       glyph.paint(
         ui.painter(),
-        Rect::from_center_size(rect.center(), vec2(side * 0.3, side * 0.3)),
-        palette.text_2,
+        Rect::from_center_size(rect.center(), vec2(side * 0.444, side * 0.444)),
+        palette.highlight,
       );
     }
     let width = ui.available_width().max(60.0);
@@ -597,7 +599,7 @@ fn actions(
     if pill(ui, palette, Icon::Play, "Play", true).clicked() {
       commands.extend(play_all(view, false));
     }
-    if pill(ui, palette, Icon::Shuffle, "Shuffle", false).clicked() {
+    if view.kind != Kind::Podcast && pill(ui, palette, Icon::Shuffle, "Shuffle", false).clicked() {
       commands.extend(play_all(view, true));
     }
     match (view.kind, pinned) {
@@ -647,7 +649,7 @@ fn actions(
       }
     }
     // `.acts .field{margin-left:auto}`: the filter goes to the right edge when it fits.
-    let fits = ui.available_width() >= FILTER_WIDTH;
+    let fits = ui.available_size_before_wrap().x >= FILTER_WIDTH;
     let field = |ui: &mut Ui, state: &mut State| {
       let response = super::library::filter_field(
         ui,
@@ -681,7 +683,7 @@ fn actions(
 
 const FILTER_ID: &str = "collection-filter";
 /// The room the filter pill needs to sit at the right edge of the action row.
-const FILTER_WIDTH: f32 = 250.0;
+const FILTER_WIDTH: f32 = 262.0;
 
 /// The artist's albums and related artists as cards under the top tracks.
 fn artist_sections(
@@ -829,7 +831,7 @@ pub fn link_of(view: &CollectionView) -> String {
 
 /// `.morem button`: a full width row that fills under the pointer.
 fn menu_item(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
-  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
   let response = ui.interact(rect, Id::unique(("collection-menu", label)), Sense::click());
   if response.hovered() {
     ui.painter()
@@ -839,7 +841,7 @@ fn menu_item(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
     pos2(rect.left() + 10.0, rect.center().y),
     egui::Align2::LEFT_CENTER,
     label,
-    style::regular(13.5),
+    style::regular(14.0),
     palette.text,
   );
   response.clicked()
