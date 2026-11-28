@@ -15,7 +15,7 @@ use crate::core::action::Action;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::keys::Cmd;
 use crate::egui_ui::link::Command;
-use crate::egui_ui::model::{Snapshot, StatusView};
+use crate::egui_ui::model::Snapshot;
 use crate::egui_ui::now;
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{cover, Icon, IconButton, Tone};
@@ -89,19 +89,6 @@ pub fn plan(width: f32, height: f32, notice: bool) -> Plan {
   }
 }
 
-/// The engine's status line for the player: the message, else the error, and whether it is one.
-/// Soloist's notices have buttons and stay in the content area.
-pub fn notice_of(status: &StatusView) -> Option<(&str, bool)> {
-  if status.soloist_offer || status.soloist_pairing.is_some() {
-    return None;
-  }
-  match (&status.message, status.api_error.as_str()) {
-    (Some(message), _) => Some((message, status.is_error)),
-    (None, "") => None,
-    (None, error) => Some((error, true)),
-  }
-}
-
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,
@@ -109,14 +96,15 @@ pub fn show(
   column: &mut now::State,
   covers: &Covers,
   palette: &Palette,
+  order: crate::egui_ui::pages::Order,
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
   crate::egui_ui::style::sync_scroll(ui.ctx());
   let size = ui.available_size();
   let width = size.x.min(MAX_WIDTH);
-  let notice = notice_of(&view.status);
-  let plan = plan(width, size.y, notice.is_some());
+  // What the engine says is the window's toast, not a line here.
+  let plan = plan(width, size.y, false);
   ui.spacing_mut().item_spacing = Vec2::ZERO;
   ui.vertical_centered(|ui| {
     ui.allocate_ui_with_layout(vec2(width, size.y), Layout::top_down(Align::Min), |ui| {
@@ -139,25 +127,19 @@ pub fn show(
           &mut commands,
         );
       });
-      if let Some((text, error)) = notice {
-        cell(
-          ui,
-          vec2(width, NOTICE_ROW),
-          Layout::left_to_right(Align::Center),
-          true,
-          |ui| {
-            let colour = if error { palette.error } else { palette.text_2 };
-            ui.add(
-              egui::Label::new(RichText::new(text).font(style::regular(13.0)).color(colour))
-                .truncate(),
-            );
-          },
-        );
-      }
       if plan.list > 0.0 {
         ui.add_space(GAP);
         ui.allocate_ui_with_layout(vec2(width, plan.list), Layout::top_down(Align::Min), |ui| {
-          now::queue_and_history(ui, view, column, covers, palette, None, true, &mut commands)
+          now::queue_and_history(
+            ui,
+            view,
+            column,
+            covers,
+            palette,
+            Some(order),
+            true,
+            &mut commands,
+          )
         });
       }
     });
@@ -529,19 +511,5 @@ mod tests {
     let with = plan(328.0, 700.0, true);
     assert_eq!(without.cover, with.cover);
     assert_eq!(without.list - with.list, NOTICE_ROW);
-  }
-
-  #[test]
-  fn the_notice_is_the_message_else_the_error_and_soloists_cards_are_not_one() {
-    let mut status = StatusView::default();
-    assert_eq!(notice_of(&status), None);
-    status.api_error = "Boom".into();
-    assert_eq!(notice_of(&status), Some(("Boom", true)));
-    status.message = Some("Saved".into());
-    assert_eq!(notice_of(&status), Some(("Saved", false)));
-    status.is_error = true;
-    assert_eq!(notice_of(&status), Some(("Saved", true)));
-    status.soloist_offer = true;
-    assert_eq!(notice_of(&status), None);
   }
 }

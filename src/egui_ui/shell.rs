@@ -423,6 +423,7 @@ pub fn show(
     palette.window_top,
     palette.window_bottom,
   );
+  let small_order = state.content.pages.library.order();
   if state.player_showing(view) {
     // The pages, the strip and the sheets are not on screen; the visualizer is not watched.
     viz.slot.unwatch();
@@ -436,6 +437,7 @@ pub fn show(
           &mut state.now,
           covers,
           palette,
+          small_order,
           at,
         ));
       });
