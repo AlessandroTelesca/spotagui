@@ -333,7 +333,8 @@ pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
     Act::NewPlaylist => {
       out.commands.extend(uri.map(|track| {
         Command::act(Action::CreatePlaylist {
-          name: subject.title.clone(),
+          name: crate::egui_ui::pages::name_dialog::clean(&subject.title)
+            .unwrap_or_else(|| subject.title.clone()),
           track_uris: vec![track],
         })
       }));

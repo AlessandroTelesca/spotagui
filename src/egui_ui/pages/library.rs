@@ -5,6 +5,7 @@
 
 use super::card::{self, Grid, Tile};
 use super::home::push_pick;
+use super::name_dialog::{Answer, NameDialog};
 use super::{quiet, Pick, SIDE};
 use crate::core::action::{Action, ListTarget};
 use crate::egui_ui::cache::Covers;
@@ -14,6 +15,7 @@ use crate::egui_ui::style::Palette;
 use crate::egui_ui::widgets::prefs;
 use crate::egui_ui::widgets::Icon;
 use eframe::egui::{self, Align, Id, Layout, Margin, RichText, ScrollArea, Ui};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -93,8 +95,29 @@ pub struct State {
   folders: Vec<String>,
   /// The length of the list the next page was last asked for, so one length asks once.
   asked_at: usize,
-  /// The name being typed for a new playlist; `None` while the "New playlist" button is closed.
-  naming: Option<String>,
+  /// The "New playlist" dialog while it is open.
+  naming: Option<NameDialog>,
+  /// The playlist just asked for: opened as soon as the engine lists it.
+  created: Option<Created>,
+}
+
+/// A playlist asked for by name: the lists known before it, to tell it from the older ones.
+struct Created {
+  name: String,
+  before: HashSet<String>,
+  asked_at: f64,
+}
+
+/// How long the new playlist is waited for before the page stops looking for it.
+const CREATED_WAIT: f64 = 30.0;
+
+/// The card of the playlist `created` asked for once the library lists it: the first playlist
+/// with that name that was not there before.
+fn created_card<'a>(library: &'a LibraryView, created: &Created) -> Option<&'a Card> {
+  library
+    .playlist_cards()
+    .into_iter()
+    .find(|card| card.name == created.name && !created.before.contains(&card.uri))
 }
 
 impl Default for State {
@@ -107,6 +130,7 @@ impl Default for State {
       folders: Vec::new(),
       asked_at: 0,
       naming: None,
+      created: None,
     }
   }
 }
@@ -243,6 +267,16 @@ pub fn show(
   commands: &mut Vec<Command>,
 ) {
   let library = &view.library;
+  naming(ui.ctx(), palette, library, state, commands);
+  if let Some(created) = &state.created {
+    let waited = ui.input(|input| input.time) - created.asked_at;
+    if let Some(card) = created_card(library, created) {
+      picks.push(Pick::Open(card.clone()));
+      state.created = None;
+    } else if waited > CREATED_WAIT {
+      state.created = None;
+    }
+  }
   // Read before anything is drawn: a row that overflows widens the ui and its `available_width`.
   let page_width = ui.available_width();
   // The mock's switcher sits 2 points higher than the page gap alone puts it; the grid stays put.
@@ -371,7 +405,7 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
       }
     }
     if state.section == Section::Playlists {
-      new_playlist(ui, palette, state, commands);
+      new_playlist(ui, palette, state);
     }
     if state.section != Section::Liked {
       // `.spacer{flex:1}`: filter and sort go to the right edge when they fit on the row.
@@ -438,27 +472,48 @@ fn sort_options(section: Section, folders_first: bool) -> Vec<(String, String)> 
   options
 }
 
-/// "New playlist": a button that opens a name field; Enter or "Create" makes the playlist.
-fn new_playlist(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Command>) {
-  let Some(name) = state.naming.as_mut() else {
-    if prefs::pill_button(ui, palette, "New playlist", true, prefs::Pill::Quiet).clicked() {
-      state.naming = Some(String::new());
-    }
+/// "New playlist": a button that opens the name dialog.
+fn new_playlist(ui: &mut Ui, palette: &Palette, state: &mut State) {
+  if prefs::pill_button(ui, palette, "New playlist", true, prefs::Pill::Quiet).clicked() {
+    state.naming = Some(NameDialog::new(
+      "New playlist",
+      "Create",
+      "Playlist name",
+      "",
+    ));
+  }
+}
+
+/// The "New playlist" dialog, when open: a confirmed name makes the playlist and the page then
+/// waits for the engine to list it (see [`created_card`]).
+fn naming(
+  ctx: &egui::Context,
+  palette: &Palette,
+  library: &LibraryView,
+  state: &mut State,
+  commands: &mut Vec<Command>,
+) {
+  let Some(dialog) = state.naming.as_mut() else {
     return;
   };
-  let field = prefs::field(ui, palette, name, "Playlist name", false, true, 180.0);
-  field.request_focus();
-  let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-  let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
-  let create = prefs::pill_button(ui, palette, "Create", true, prefs::Pill::Primary).clicked();
-  let cancel = prefs::pill_button(ui, palette, "Cancel", true, prefs::Pill::Quiet).clicked();
-  if enter || create {
-    if let Some(command) = super::create_playlist(name) {
-      commands.push(command);
+  match dialog.show(ctx, palette) {
+    Answer::Open => {}
+    Answer::Cancel => state.naming = None,
+    Answer::Confirm(name) => {
       state.naming = None;
+      if let Some(command) = super::create_playlist(&name) {
+        commands.push(command);
+        state.created = Some(Created {
+          before: library
+            .playlist_cards()
+            .into_iter()
+            .map(|card| card.uri.clone())
+            .collect(),
+          name,
+          asked_at: ctx.input(|input| input.time),
+        });
+      }
     }
-  } else if escape || cancel {
-    state.naming = None;
   }
 }
 
@@ -617,6 +672,29 @@ mod tests {
 
   fn node(card: Card, children: Vec<Node>) -> Node {
     Node { card, children }
+  }
+
+  #[test]
+  fn the_new_playlist_is_the_one_of_its_name_that_was_not_listed_before() {
+    let mut view = library();
+    let created = Created {
+      name: "alpha".into(),
+      before: view
+        .playlist_cards()
+        .iter()
+        .map(|c| c.uri.clone())
+        .collect(),
+      asked_at: 0.0,
+    };
+    assert!(
+      created_card(&view, &created).is_none(),
+      "an older playlist of the same name is not it"
+    );
+    view.playlists.insert(
+      0,
+      node(card(CardKind::Playlist, "p:new", "alpha", false), vec![]),
+    );
+    assert_eq!(created_card(&view, &created).unwrap().uri, "p:new");
   }
 
   fn library() -> LibraryView {

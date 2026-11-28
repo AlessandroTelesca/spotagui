@@ -9,6 +9,7 @@ pub mod fullscreen;
 mod home;
 mod library;
 mod lyrics;
+pub(crate) mod name_dialog;
 mod omni;
 mod party;
 pub mod strip;
@@ -240,13 +241,11 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
 /// The command that makes a playlist named `name`; none for a blank name. The new playlist
 /// shows in the Library once the engine has reloaded the lists.
 pub fn create_playlist(name: &str) -> Option<Command> {
-  let name = name.trim();
-  (!name.is_empty()).then(|| {
-    Command::act(Action::CreatePlaylist {
-      name: name.to_owned(),
-      track_uris: Vec::new(),
-    })
-  })
+  let name = name_dialog::clean(name)?;
+  Some(Command::act(Action::CreatePlaylist {
+    name,
+    track_uris: Vec::new(),
+  }))
 }
 
 /// The strip and, under it, the open page. `between` draws whatever belongs between them
