@@ -17,7 +17,7 @@
 //! at 40), and [`volume_for`] takes the cube root.
 
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -49,6 +49,9 @@ static STATUS: AtomicU8 = AtomicU8::new(0);
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// The last run's result, consumed by [`Controller::due`]: 0 none, 1 applied, 2 no stream, 3 no tool.
 static RESULT: AtomicU8 = AtomicU8::new(0);
+/// The Soloist pid the last run was made for. A result for another pid than the current child
+/// (a run in flight while Soloist restarted) is discarded by [`Controller::due`].
+static RESULT_PID: AtomicU32 = AtomicU32::new(0);
 
 pub fn status() -> Status {
   match STATUS.load(Ordering::Relaxed) {
@@ -121,6 +124,7 @@ pub fn pactl_matches(json: &str, pids: &[u32]) -> Vec<u32> {
 
 /// The `id` of every playback-stream node in `pw-dump` whose `application.process.id` is one of
 /// `pids`.
+#[cfg(test)]
 pub fn pw_dump_matches(json: &str, pids: &[u32]) -> Vec<u32> {
   let Ok(Value::Array(objects)) = serde_json::from_str::<Value>(json) else {
     return Vec::new();
@@ -142,6 +146,119 @@ pub fn pw_dump_matches(json: &str, pids: &[u32]) -> Vec<u32> {
     .filter_map(|node| node.get("id").and_then(|i| i.as_u64()))
     .filter_map(|i| u32::try_from(i).ok())
     .collect()
+}
+
+/// Whether a property value names Soloist (case-insensitive substring).
+fn names_soloist(value: Option<&Value>) -> bool {
+  value
+    .and_then(|v| v.as_str())
+    .is_some_and(|s| s.to_ascii_lowercase().contains("soloist"))
+}
+
+fn pid_prop(props: Option<&Value>, key: &str) -> Option<u32> {
+  props.and_then(|p| p.get(key)).and_then(pid_of)
+}
+
+/// The playback-stream nodes of `pw-dump` that are Soloist's, as node ids. Three tiers, the first
+/// that finds anything wins:
+///
+/// 1. the node's own `application.process.id` is one of `pids`;
+/// 2. the owning client object (`client.id` of the node) has `application.process.id` or
+///    `pipewire.sec.pid` in `pids`. *Why:* a stream made through PipeWire's native API (Soloist
+///    links `libpipewire`, not `libpulse`) carries no pid on the node, only its client does, so
+///    tier 1 alone never matched;
+/// 3. exactly one stream whose node or client names Soloist (`application.name`,
+///    `application.process.binary`, `node.name`). Two or more candidates are ambiguous: none.
+pub fn pw_dump_choose(json: &str, pids: &[u32]) -> Vec<u32> {
+  let Ok(Value::Array(objects)) = serde_json::from_str::<Value>(json) else {
+    return Vec::new();
+  };
+  let client_props = |id: u64| {
+    objects
+      .iter()
+      .find(|o| {
+        o.get("type").and_then(|t| t.as_str()) == Some("PipeWire:Interface:Client")
+          && o.get("id").and_then(|i| i.as_u64()) == Some(id)
+      })
+      .and_then(|o| o.pointer("/info/props"))
+  };
+  let streams: Vec<(u32, &Value, Option<&Value>)> = objects
+    .iter()
+    .filter(|o| o.get("type").and_then(|t| t.as_str()) == Some("PipeWire:Interface:Node"))
+    .filter_map(|node| {
+      let props = node.pointer("/info/props")?;
+      if props.get("media.class").and_then(|c| c.as_str()) != Some("Stream/Output/Audio") {
+        return None;
+      }
+      let id = u32::try_from(node.get("id")?.as_u64()?).ok()?;
+      let client = props
+        .get("client.id")
+        .and_then(|c| c.as_u64())
+        .and_then(client_props);
+      Some((id, props, client))
+    })
+    .collect();
+  let own: Vec<u32> = streams
+    .iter()
+    .filter(|(_, props, _)| {
+      pid_prop(Some(props), "application.process.id").is_some_and(|p| pids.contains(&p))
+    })
+    .map(|s| s.0)
+    .collect();
+  if !own.is_empty() {
+    return own;
+  }
+  let by_client: Vec<u32> = streams
+    .iter()
+    .filter(|(_, _, client)| {
+      ["application.process.id", "pipewire.sec.pid"]
+        .iter()
+        .filter_map(|k| pid_prop(*client, k))
+        .any(|p| pids.contains(&p))
+    })
+    .map(|s| s.0)
+    .collect();
+  if !by_client.is_empty() {
+    return by_client;
+  }
+  let named: Vec<u32> = streams
+    .iter()
+    .filter(|(_, props, client)| {
+      ["application.name", "application.process.binary", "node.name"]
+        .iter()
+        .any(|k| names_soloist(props.get(*k)) || names_soloist(client.and_then(|c| c.get(*k))))
+    })
+    .map(|s| s.0)
+    .collect();
+  if named.len() == 1 {
+    named
+  } else {
+    Vec::new()
+  }
+}
+
+/// The sink-input `index` that is Soloist's in `pactl -f json list sink-inputs` when the pid
+/// property is missing: exactly one input naming Soloist (`application.name`,
+/// `application.process.binary`, `node.name`), else none.
+pub fn pactl_named(json: &str) -> Vec<u32> {
+  let Ok(Value::Array(inputs)) = serde_json::from_str::<Value>(json) else {
+    return Vec::new();
+  };
+  let named: Vec<u32> = inputs
+    .iter()
+    .filter(|input| {
+      ["application.name", "application.process.binary", "node.name"]
+        .iter()
+        .any(|k| names_soloist(input.pointer(&format!("/properties/{k}"))))
+    })
+    .filter_map(|input| input.get("index").and_then(|i| i.as_u64()))
+    .filter_map(|i| u32::try_from(i).ok())
+    .collect();
+  if named.len() == 1 {
+    named
+  } else {
+    Vec::new()
+  }
 }
 
 /// `pactl`'s arguments to set sink-input `index` to `percent`.
@@ -211,6 +328,7 @@ async fn run(pid: u32, percent: u8) -> Run {
   let pids = family(pid);
   let list = ["-f", "json", "list", "sink-inputs"].map(String::from);
   let mut tool_seen = false;
+  let mut pactl_json = None;
   match output("pactl", &list).await {
     Ok(json) => {
       tool_seen = true;
@@ -224,13 +342,14 @@ async fn run(pid: u32, percent: u8) -> Run {
       if set {
         return Run::Applied;
       }
+      pactl_json = Some(json);
     }
     Err(kind) => log::debug!("soloist stream volume: pactl failed: {kind:?}"),
   }
   match output("pw-dump", &[]).await {
     Ok(json) => {
       tool_seen = true;
-      let found = pw_dump_matches(&json, &pids);
+      let found = pw_dump_choose(&json, &pids);
       let mut set = false;
       for id in &found {
         set |= output("wpctl", &wpctl_set_args(*id, percent)).await.is_ok();
@@ -240,6 +359,17 @@ async fn run(pid: u32, percent: u8) -> Run {
       }
     }
     Err(kind) => log::debug!("soloist stream volume: pw-dump failed: {kind:?}"),
+  }
+  if let Some(json) = pactl_json {
+    let mut set = false;
+    for index in pactl_named(&json) {
+      set |= output("pactl", &pactl_set_args(index, percent))
+        .await
+        .is_ok();
+    }
+    if set {
+      return Run::Applied;
+    }
   }
   if tool_seen {
     Run::NoStream
@@ -265,6 +395,7 @@ pub fn apply(pid: u32, factor: f32) {
       Run::NoStream => 2,
       Run::NoTool => 3,
     };
+    RESULT_PID.store(pid, Ordering::SeqCst);
     RESULT.store(code, Ordering::SeqCst);
     BUSY.store(false, Ordering::SeqCst);
   });
@@ -309,7 +440,13 @@ impl Controller {
     cap: u8,
     track: Option<&str>,
   ) -> bool {
-    let run = match RESULT.swap(0, Ordering::SeqCst) {
+    let code = RESULT.swap(0, Ordering::SeqCst);
+    // A result made for another Soloist process than the current one is stale: drop it.
+    // (0 = no pid recorded, never stored by `apply`; accepted.)
+    let made_for = RESULT_PID.load(Ordering::SeqCst);
+    let for_current = made_for == 0 || Some(made_for) == self.pid;
+    let run = match code {
+      _ if !for_current => None,
       1 => Some(Run::Applied),
       2 => Some(Run::NoStream),
       3 => Some(Run::NoTool),
@@ -368,6 +505,8 @@ impl Controller {
 mod tests {
   use super::*;
 
+  static STATICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
   const PACTL: &str = r#"[
     {"index":11,"properties":{"application.name":"player-a","application.process.id":"4242"}},
     {"index":12,"properties":{"application.name":"player-b","application.process.id":4300}},
@@ -405,6 +544,71 @@ mod tests {
       {"id":53,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.id":4242}}}
     ]"#;
     assert_eq!(pw_dump_matches(dump, &[4242]), vec![50]);
+  }
+
+  /// Anonymised: invented ids; a native PipeWire stream has no pid on the node, its client has.
+  const DUMP_NATIVE: &str = r#"[
+    {"id":30,"type":"PipeWire:Interface:Client","info":{"props":{"application.name":"player","application.process.id":700,"pipewire.sec.pid":700}}},
+    {"id":31,"type":"PipeWire:Interface:Client","info":{"props":{"application.name":"other","application.process.id":800,"pipewire.sec.pid":800}}},
+    {"id":60,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":30,"node.name":"x"}}},
+    {"id":61,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":31,"node.name":"y"}}},
+    {"id":62,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","client.id":30}}}
+  ]"#;
+
+  #[test]
+  fn pw_dump_choose_falls_back_to_the_owning_clients_pid() {
+    assert_eq!(pw_dump_choose(DUMP_NATIVE, &[700]), vec![60]);
+    assert_eq!(pw_dump_choose(DUMP_NATIVE, &[800, 700]), vec![60, 61]);
+    assert!(pw_dump_choose(DUMP_NATIVE, &[1]).is_empty());
+  }
+
+  #[test]
+  fn pw_dump_choose_prefers_the_nodes_own_pid() {
+    let dump = r#"[
+      {"id":60,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","application.process.id":5}}},
+      {"id":61,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":9}}},
+      {"id":9,"type":"PipeWire:Interface:Client","info":{"props":{"pipewire.sec.pid":5}}}
+    ]"#;
+    assert_eq!(pw_dump_choose(dump, &[5]), vec![60]);
+  }
+
+  #[test]
+  fn pw_dump_choose_matches_a_single_stream_by_name_and_refuses_two() {
+    let one = r#"[
+      {"id":30,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.binary":"Soloist"}}},
+      {"id":60,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":30}}},
+      {"id":61,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","node.name":"other"}}}
+    ]"#;
+    assert_eq!(pw_dump_choose(one, &[1]), vec![60]);
+    let two = r#"[
+      {"id":60,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","node.name":"soloist"}}},
+      {"id":61,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","application.name":"my soloist"}}}
+    ]"#;
+    assert!(pw_dump_choose(two, &[1]).is_empty());
+  }
+
+  #[test]
+  fn pactl_named_needs_exactly_one_soloist_input() {
+    let one = r#"[{"index":5,"properties":{"node.name":"Soloist"}},{"index":6,"properties":{"node.name":"cs"}}]"#;
+    assert_eq!(pactl_named(one), vec![5]);
+    let two = r#"[{"index":5,"properties":{"node.name":"soloist"}},{"index":6,"properties":{"application.process.binary":"soloist"}}]"#;
+    assert!(pactl_named(two).is_empty());
+    assert!(pactl_named("nope").is_empty());
+  }
+
+  #[test]
+  fn a_result_for_an_old_soloist_pid_is_discarded() {
+    let _guard = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+    RESULT.store(0, Ordering::SeqCst);
+    STATUS.store(0, Ordering::Relaxed);
+    BUSY.store(false, Ordering::SeqCst);
+    let mut c = Controller::default();
+    c.process(Some(20));
+    RESULT_PID.store(10, Ordering::SeqCst);
+    RESULT.store(1, Ordering::SeqCst);
+    let _ = c.due(Instant::now(), true, false, 40, None);
+    assert_eq!(status(), Status::Pending);
+    RESULT_PID.store(0, Ordering::SeqCst);
   }
 
   #[test]
@@ -448,6 +652,8 @@ mod tests {
   /// The statics are shared, so the controller's decisions are tested in one sequence.
   #[test]
   fn the_controller_applies_on_change_and_rechecks_slowly() {
+    let _guard = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+    RESULT_PID.store(0, Ordering::SeqCst);
     RESULT.store(0, Ordering::SeqCst);
     STATUS.store(0, Ordering::Relaxed);
     BUSY.store(false, Ordering::SeqCst);
