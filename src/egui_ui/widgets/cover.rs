@@ -183,7 +183,7 @@ pub fn image_menu(ui: &Ui, palette: &Palette, rect: Rect, url: Option<&str>, nam
 }
 
 fn took_click_id() -> Id {
-  Id::new("image-menu-took-click")
+  Id::unique("image-menu-took-click")
 }
 
 /// Whether the image menu's line took the click of this pass, so a card around the cover does
