@@ -36,3 +36,19 @@ A row without a URI sends nothing. *Why* only native rows are `removable` in the
 ## Related
 
 [player-bar.md](player-bar.md), [small-layout.md](small-layout.md), [widgets.md](widgets.md), [cover-cache.md](cover-cache.md), [../pages/README.md](../pages/README.md), [../../architecture/overview.md](../../architecture/overview.md)
+
+## The remembered "last played" state at start
+
+On a fresh start the engine has no track to publish: Spotify's player state for a paused, idle device is empty, and Soloist (the engine behind Play when `playback_engine: soloist`) restores its own state inside its process and reports it only as a URI over its socket, with no title or cover; the engine's `current_playback_context` stays `None` until the first Play is answered. So the left column and the bar would read "Nothing playing", while Space resumes the right song (`App::toggle_playback` falls to `dispatch_spotify_fallback(StartPlayback(None, None, None))`, which under Soloist sends `Activate` and `Play`).
+
+spotagui therefore shows what it remembers. The last published track, with its cover URL, duration, context name and playhead, is already saved in the page cache as `PageKey::Playback`, and `publish::restore` puts it into the snapshot paused and stale before the window opens. `Publisher::publish_views` keeps it there while the engine reports nothing:
+
+- An engine playback view with no item, while the snapshot still holds a stale remembered item, is published as `remembered(...)`: the engine's own volume, device, shuffle and repeat, with the remembered item (never playing), context cover and context name. `stale.playback` stays true (cover, title and bar at 0.7 opacity) and `publish_position` leaves the remembered playhead alone.
+- The first engine view that carries an item replaces it and clears the mark, so real playback always wins and a remembered track is never shown as playing.
+- Saving is guarded the same way: `store_playback` and `finish` write only a view that has an item, so an idle engine no longer overwrites the saved track (before this, the first publish of every start saved "nothing" over it).
+- The queue and the history are kept the same way while playback is still waiting (queue) or the engine has not loaded the list (history): an empty engine list never replaces a non-empty stale one.
+- Play and Space send exactly what they sent before: the bar's button reads `is_playing`, which is false.
+
+The track is only as old as the last clean quit or track change: the playhead is saved on each playback view change and again in `Publisher::finish`. With no saved file (a first run, or a file that is damaged: `Pages::load` removes it), the column reads "Nothing playing" as before.
+
+Tests (`publish.rs`): `an_idle_engine_keeps_the_remembered_track_paused_and_does_not_overwrite_the_saved_one`, `real_playback_replaces_the_remembered_track_and_clears_the_stale_marks`, `nothing_remembered_and_nothing_playing_shows_nothing_playing`, `a_damaged_remembered_file_is_ignored`.

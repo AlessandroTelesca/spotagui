@@ -53,6 +53,19 @@ pub fn pick<'a>(covers: impl Iterator<Item = &'a str>, complete: bool) -> Option
   Some([(); 4].map(|()| (*first).to_owned()))
 }
 
+/// What a lookup that saw only the first tracks of a longer playlist makes when `pick` waits for
+/// more: two or three distinct covers alternate over the square, so a card is not left empty.
+/// `None` for fewer than two (one cover alone may be the first of many).
+pub fn pick_partial<'a>(covers: impl Iterator<Item = &'a str>) -> Option<[String; 4]> {
+  let mut found: Vec<&str> = Vec::new();
+  for url in covers.filter(|url| !url.is_empty()) {
+    if !found.contains(&url) {
+      found.push(url);
+    }
+  }
+  (found.len() >= 2).then(|| [0, 1, 2, 3].map(|at| found[at % found.len()].to_owned()))
+}
+
 /// The square picture of the four sources' bytes (in the key's order), as JPEG. Four equal
 /// sources make one picture over the whole square instead of four copies.
 pub fn compose(tiles: &[&[u8]; 4]) -> Result<Vec<u8>, String> {
@@ -224,6 +237,20 @@ mod tests {
     );
     assert_eq!(pick(["", ""].into_iter(), true), None);
     assert_eq!(pick(std::iter::empty(), true), None);
+  }
+
+  #[test]
+  fn a_partial_lookup_alternates_two_or_three_covers_and_waits_with_one() {
+    assert_eq!(
+      pick_partial(["a", "b", "a"].into_iter()),
+      Some(["a", "b", "a", "b"].map(str::to_owned))
+    );
+    assert_eq!(
+      pick_partial(["a", "b", "", "c"].into_iter()),
+      Some(["a", "b", "c", "a"].map(str::to_owned))
+    );
+    assert_eq!(pick_partial(["a", "a"].into_iter()), None);
+    assert_eq!(pick_partial(std::iter::empty()), None);
   }
 
   #[test]

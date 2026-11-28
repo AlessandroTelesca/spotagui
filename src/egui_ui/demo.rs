@@ -159,7 +159,7 @@ const LYRICS: [(u64, &str); 21] = [
   (60_000, "Tell me where the morning goes when it is done with us"),
   (67_000, "Carry the weight of a borrowed coat"),
   (72_500, "Past the harbour lights and the sleeping boats"),
-  (78_000, "Oh"),
+  (78_000, "♪"),
   (84_000, "Somebody left a candle in the glass, and it is burning down to a small, steady, stubborn flame"),
   (92_000, "We were louder than the water once"),
   (97_500, "Now the house is learning how to breathe"),
@@ -340,9 +340,9 @@ fn playlists() -> Vec<Card> {
     ("Morning Gravel", 11, true),
     ("Focus, Quietly", 2, false),
     ("Road Trip Static", 5, false),
-    ("Rainy Arcade", 7, false),
-    ("Sunday Kitchen", 1, false),
-    ("Deep Pines", 8, false),
+    ("Rainy Arcade ☔ 🎧", 7, false),
+    ("Sunday Kitchen ▌", 1, false),
+    ("▌DEEP PINES 森の音", 8, false),
     ("Mixtape for Marlowe", 0, false),
   ]
   .iter()

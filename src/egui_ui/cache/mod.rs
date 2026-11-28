@@ -19,7 +19,7 @@ pub use backfill::EVERY as BACKFILL_EVERY;
 pub use backfill::{Backfill, Outcome};
 #[cfg(test)]
 pub use mosaic::key as mosaic_key;
-pub use mosaic::{pick, Mosaics};
+pub use mosaic::{pick, pick_partial, Mosaics};
 pub use pages::{PageKey, Pages};
 pub use textures::{Covers, Size};
 

@@ -310,6 +310,19 @@ fn recent_albums(tracks: &[TrackInfo]) -> Vec<Card> {
     .collect()
 }
 
+/// Gives the Made For You cards without a picture their mosaic too: they are not in the library,
+/// so `dress` never reaches them.
+pub fn dress_home(view: &mut HomeView, mosaics: &Mosaics) {
+  for card in view
+    .made_for_you
+    .iter_mut()
+    .flat_map(|shelf| shelf.cards.iter_mut())
+    .filter(|card| card.kind == CardKind::Playlist)
+  {
+    card.image_url = mosaics.dress(&card.uri, card.image_url.as_deref());
+  }
+}
+
 fn made_for_you(shelves: &[DiscoverShelf]) -> Vec<Shelf> {
   shelves
     .iter()
@@ -543,6 +556,42 @@ mod tests {
       .playlists
       .iter()
       .map(|n| n.card.image_url.clone())
+      .collect();
+    assert_eq!(
+      shown,
+      vec![
+        Some(crate::egui_ui::cache::mosaic_key(&covers)),
+        Some("own".into()),
+        None
+      ]
+    );
+  }
+
+  #[test]
+  fn made_for_you_cards_without_a_picture_get_their_mosaic_too() {
+    let mut mosaics = Mosaics::default();
+    let covers = ["a", "b", "c", "d"].map(str::to_owned);
+    mosaics.set("spotify:playlist:0".into(), covers.clone());
+    let card = |id: u32, image: Option<&str>| Card {
+      kind: CardKind::Playlist,
+      uri: format!("spotify:playlist:{id}"),
+      name: format!("Mix {id}"),
+      sub: String::new(),
+      image_url: image.map(str::to_owned),
+      pinned: false,
+    };
+    let mut home = HomeView {
+      made_for_you: vec![Shelf {
+        title: "Daily".into(),
+        cards: vec![card(0, None), card(1, Some("own")), card(2, None)],
+      }],
+      ..HomeView::default()
+    };
+    dress_home(&mut home, &mosaics);
+    let shown: Vec<_> = home.made_for_you[0]
+      .cards
+      .iter()
+      .map(|c| c.image_url.clone())
       .collect();
     assert_eq!(
       shown,

@@ -12,6 +12,7 @@ mod content;
 pub mod demo;
 mod dirs;
 pub mod engine_choice;
+mod glyphs;
 mod keys;
 mod layout;
 pub mod link;
@@ -103,6 +104,7 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     options,
     Box::new(move |cc| {
       style::install(&cc.egui_ctx);
+      glyphs::install(&cc.egui_ctx);
       let language = crate::core::i18n::system_language();
       // The caches open before the engine exists, so the last session's pages and covers are on
       // screen while it boots.

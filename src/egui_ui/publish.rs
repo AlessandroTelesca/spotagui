@@ -3,7 +3,7 @@
 //! it published, rebuilds only the views whose domain moved, and wakes the window. When
 //! nothing moved it does no snapshot work at all. The window never locks `App`.
 
-use super::cache::{pick, Backfill, Mosaics, Outcome, PageKey, Pages};
+use super::cache::{pick, pick_partial, Backfill, Mosaics, Outcome, PageKey, Pages};
 use super::catalogue;
 use super::collections;
 use super::link::Shared;
@@ -238,15 +238,27 @@ impl Publisher {
     if !app.spotify_connected || app.playlists().is_none() {
       return None;
     }
-    let wanted = app
+    // The library's image-less playlists first, then the Made For You ones (Spotify's own mixes
+    // often come without a picture; they are not in the library, so they are asked for here).
+    let imageless = |uri: &str, image: Option<&str>| {
+      uri.starts_with("spotify:playlist:") && image.is_none_or(str::is_empty)
+    };
+    let library = app
       .all_playlists()
       .iter()
       .filter(|playlist| {
-        playlist.uri.starts_with("spotify:playlist:")
-          && playlist.track_count > 0
-          && playlist.image_url.as_deref().is_none_or(str::is_empty)
+        playlist.track_count > 0 && imageless(&playlist.uri, playlist.image_url.as_deref())
       })
       .map(|playlist| playlist.uri.as_str());
+    let made = app
+      .discover_view()
+      .shelves
+      .iter()
+      .flat_map(|shelves| shelves.iter())
+      .flat_map(|shelf| shelf.playlists.iter())
+      .filter(|playlist| imageless(&playlist.uri, playlist.image_url.as_deref()))
+      .map(|playlist| playlist.uri.as_str());
+    let wanted = library.chain(made);
     let mosaics = &self.mosaics;
     self
       .backfill
@@ -261,7 +273,10 @@ impl Publisher {
     let outcome = match result {
       Lookup::Covers { covers, complete } => {
         if self.mosaics.cover_of(uri).is_none() {
-          if let Some(four) = pick(covers.iter().map(String::as_str), complete) {
+          let urls = || covers.iter().map(String::as_str);
+          // A long playlist's first ten tracks may hold only two or three albums: show those
+          // rather than an empty card (opening the playlist makes the real one).
+          if let Some(four) = pick(urls(), complete).or_else(|| pick_partial(urls())) {
             self.mosaics_moved |= self.mosaics.set(uri.to_owned(), four);
           }
         }
@@ -275,7 +290,8 @@ impl Publisher {
 
   /// The engine is stopping: save the playhead where it ended.
   pub fn finish(&self, app: &App) {
-    if let Some(view) = &self.playback {
+    // An idle engine never overwrites the last played track.
+    if let Some(view) = self.playback.as_ref().filter(|view| view.item.is_some()) {
       self.store_playback(view, app);
     }
     self.pages.flush();
@@ -312,20 +328,48 @@ impl Publisher {
     }
     // The library moves the playing playlist's cover in, so it rebuilds this view too; one that
     // came out the same publishes nothing.
-    let playback = (changes.playback || changes.connection)
+    let engine_playback = (changes.playback || changes.connection)
       .then(|| playback_view(app, &self.mosaics))
       .filter(|view| self.playback.as_deref() != Some(view))
       .map(Arc::new);
-    let queue = changes.queue.then(|| Arc::new(queue_view(app)));
-    // Off the shared lock: the writer thread does the disk work.
-    if let Some(view) = &playback {
-      self.store_playback(view, app);
+    // What the window shows now is last session's, still marked stale: the engine may hold
+    // nothing until the first play (Soloist and Spotify report no track for a paused, idle
+    // device), and "nothing" must not wipe the track Play would resume.
+    let held = self.shared.snapshot();
+    let mut waiting = held.stale.playback && held.playback.item.is_some();
+    let playback = engine_playback.map(|view| {
+      let shown = if view.item.is_none() && waiting {
+        (Arc::new(remembered(&view, &held.playback)), true)
+      } else {
+        waiting = false;
+        (Arc::clone(&view), false)
+      };
+      (view, shown)
+    });
+    // Only a real track is saved: an idle engine never overwrites the last played one.
+    if let Some((view, _)) = &playback {
+      if view.item.is_some() {
+        self.store_playback(view, app);
+      }
       self.playback = Some(Arc::clone(view));
     }
+    let playback = playback.map(|(_, shown)| shown);
+    // The same for the lists: an empty one the engine has not filled yet keeps last session's.
+    let queue = changes
+      .queue
+      .then(|| queue_view(app))
+      .filter(|view| !(waiting && view.len() == 0 && held.stale.queue))
+      .map(Arc::new);
     if let Some(view) = &queue {
       self.pages.store(&PageKey::Queue, &**view);
     }
-    let history = changes.history.then(|| Arc::new(history_view(app)));
+    let history = changes
+      .history
+      .then(|| history_view(app))
+      .filter(|view| {
+        !(view.tracks.is_empty() && held.stale.history && app.recently_played.is_none())
+      })
+      .map(Arc::new);
     if let Some(view) = &history {
       self.pages.store(&PageKey::History, &**view);
     }
@@ -381,9 +425,9 @@ impl Publisher {
       .filter(|view| *view != *self.shared.snapshot().party)
       .map(Arc::new);
     self.shared.update(move |snapshot: &mut Snapshot| {
-      if let Some(view) = playback {
+      if let Some((view, stale)) = playback {
         snapshot.playback = view;
-        snapshot.stale.playback = false;
+        snapshot.stale.playback = stale;
       }
       if let Some(view) = queue {
         snapshot.queue = view;
@@ -461,6 +505,8 @@ impl Publisher {
         .map(|page| page.items.as_slice()),
       &before.home,
     );
+    let mut home = home;
+    catalogue::dress_home(&mut home, &self.mosaics);
     let library = (library != *before.library).then(|| Arc::new(library));
     let home = (home != *before.home).then(|| Arc::new(home));
     if let Some(view) = &library {
@@ -540,6 +586,10 @@ impl Publisher {
     let Some(ms) = app.playback_position_ms() else {
       return;
     };
+    // The remembered track keeps its remembered playhead until the engine reports a track.
+    if self.shared.snapshot().stale.playback {
+      return;
+    }
     let next = Position::new(ms as u64, now);
     let playing = app
       .playback_view()
@@ -580,6 +630,19 @@ fn search_view(app: &App) -> SearchView {
     playlists: items(&results.playlists),
     shows: items(&results.shows),
   }
+}
+
+/// The engine's view with the remembered track in it, paused: the engine's own volume, device
+/// and modes stay, the item and the context's cover and name are last session's.
+fn remembered(engine: &PlaybackView, last: &PlaybackView) -> PlaybackView {
+  let mut view = engine.clone();
+  view.item = last.item.clone().map(|mut item| {
+    item.is_playing = false;
+    item
+  });
+  view.context_image_url = last.context_image_url.clone();
+  view.context_label = last.context_label.clone();
+  view
 }
 
 fn playback_view(app: &App, mosaics: &Mosaics) -> PlaybackView {
@@ -1205,13 +1268,15 @@ mod tests {
     assert_eq!(snapshot.position_now(later), 42_000);
   }
 
-  #[test]
-  fn a_fresh_view_replaces_the_stale_one_and_clears_the_stale_mark() {
-    let dir = tempfile::tempdir().unwrap();
-    let pages = Arc::new(saved_pages(dir.path()));
+  fn stale_shared(playback: PlaybackView) -> Arc<Shared> {
     let shared = Shared::new(eframe::egui::Context::default());
     shared.update(|snapshot| {
-      snapshot.playback = Arc::new(playing_view());
+      snapshot.playback = Arc::new(playback);
+      snapshot.position = Position::new(42_000, Instant::now());
+      snapshot.queue = Arc::new(QueueView {
+        spotify: Default::default(),
+        native: vec![crate::egui_ui::demo::track("queued", "Someone", 1)],
+      });
       snapshot.stale = crate::egui_ui::model::Stale {
         playback: true,
         queue: true,
@@ -1220,11 +1285,86 @@ mod tests {
         library: false,
       };
     });
+    shared
+  }
+
+  #[test]
+  fn an_idle_engine_keeps_the_remembered_track_paused_and_does_not_overwrite_the_saved_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    let view = playing_view();
+    pages.store(
+      &PageKey::Playback,
+      &SavedPlayback {
+        view: &view,
+        position_ms: 42_000,
+      },
+    );
+    pages.flush();
+    let shared = stale_shared(view);
+    let mut publisher = Publisher::new(Arc::clone(&shared), Arc::clone(&pages));
+    let mut app = App::default();
+    app.note_display_changes();
+    publisher.publish(&app, Instant::now());
+    publisher.finish(&app);
+    let snapshot = shared.snapshot();
+    let item = snapshot
+      .playback
+      .item
+      .as_ref()
+      .expect("the remembered track stays");
+    assert_eq!(item.title, "Last song");
+    assert_eq!(item.duration_ms, 200_000);
+    assert!(!item.is_playing && !snapshot.is_playing());
+    assert!(snapshot.stale.playback && snapshot.stale.queue && snapshot.stale.history);
+    assert_eq!(snapshot.queue.len(), 1);
+    // The playhead is the remembered one, not the idle engine's 0:00.
+    assert!(snapshot.position_now(Instant::now()) >= 42_000);
+    // And the file on disk still names the track for the next start.
+    let saved: SavedPlayback<PlaybackView> = saved_pages(dir.path())
+      .load(&PageKey::Playback)
+      .expect("saved playback");
+    assert_eq!(saved.view.item.unwrap().title, "Last song");
+    assert_eq!(saved.position_ms, 42_000);
+  }
+
+  #[test]
+  fn real_playback_replaces_the_remembered_track_and_clears_the_stale_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    let shared = stale_shared(playing_view());
+    let mut publisher = Publisher::new(Arc::clone(&shared), pages);
+    let mut app = App::default();
+    app.note_display_changes();
+    publisher.publish(&app, Instant::now());
+    app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", "u"));
+    app.note_display_changes();
+    publisher.publish(&app, Instant::now());
+    let snapshot = shared.snapshot();
+    assert_eq!(snapshot.playback.item.as_ref().unwrap().title, "Cover Song");
+    assert!(snapshot.is_playing());
+    assert!(!snapshot.stale.playback);
+  }
+
+  #[test]
+  fn nothing_remembered_and_nothing_playing_shows_nothing_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = Arc::new(saved_pages(dir.path()));
+    let shared = Shared::new(eframe::egui::Context::default());
     let mut publisher = Publisher::new(Arc::clone(&shared), pages);
     publisher.publish(&App::default(), Instant::now());
     let snapshot = shared.snapshot();
-    assert!(!snapshot.stale.any());
     assert!(snapshot.playback.item.is_none());
+    assert!(!snapshot.stale.any());
+  }
+
+  #[test]
+  fn a_damaged_remembered_file_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("playback.json"), b"{not json").unwrap();
+    let mut snapshot = Snapshot::default();
+    restore(&mut snapshot, &saved_pages(dir.path()), Instant::now());
+    assert!(snapshot.playback.item.is_none() && !snapshot.stale.playback);
   }
 
   #[test]
@@ -1528,6 +1668,38 @@ mod tests {
     publisher.backfill_done(&uri, covers(&["a", "b", "c", "d"]), t0);
     publisher.publish(&app, t0);
     assert_eq!(shown(&shared), Some(opened));
+  }
+
+  #[test]
+  fn the_made_for_you_playlists_without_a_picture_are_looked_up_after_the_library_and_dressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_playlists(&[None]);
+    app.end_discover_fetch(Some(crate::core::test_helpers::discover_shelves()));
+    app.note_display_changes();
+    let mut now = Instant::now();
+    publisher.publish(&app, now);
+    let mut asked = Vec::new();
+    while let Some(uri) = publisher.backfill_next(&app, now) {
+      publisher.backfill_done(&uri, covers(&["a", "b", "c", "d"]), now);
+      asked.push(uri);
+      now += crate::egui_ui::cache::BACKFILL_EVERY;
+    }
+    assert_eq!(asked[0], "spotify:playlist:0", "the library goes first");
+    assert_eq!(asked.len(), 4, "then the three Made For You playlists");
+    assert!(asked[1].starts_with("spotify:playlist:37i9dQZ"));
+    publisher.publish(&app, now);
+    let home = shared.snapshot().home;
+    let cards: Vec<_> = home
+      .made_for_you
+      .iter()
+      .flat_map(|shelf| &shelf.cards)
+      .collect();
+    assert_eq!(cards.len(), 3);
+    assert!(cards.iter().all(|card| card
+      .image_url
+      .as_deref()
+      .is_some_and(|u| u.starts_with("mosaic:"))));
   }
 
   #[test]

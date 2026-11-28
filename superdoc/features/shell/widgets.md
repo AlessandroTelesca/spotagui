@@ -33,3 +33,13 @@ Add the variant to `Icon` and to `ALL` (the count `[Icon; 34]` must match) and g
 ## Related
 
 [player-bar.md](player-bar.md), [now-column.md](now-column.md), [preferences.md](preferences.md), [keys.md](keys.md), [cover-cache.md](cover-cache.md), [../../architecture/overview.md](../../architecture/overview.md)
+
+## Missing glyphs (`src/egui_ui/glyphs.rs`)
+
+Inter has no block elements, CJK or emoji; Instrument Serif (the lyrics) has no "♪" either, and egui's bundled fonts (`eframe` is built with `default_fonts`, and `style.rs` keeps them behind each embedded font) miss those too, so a character with no glyph drew the hollow box. `glyphs::install` (called in `mod.rs` right after `style::install`) adds a discovering `FontProvider` to the context: egui asks it once per (family, character) that no installed font has. The provider answers with the first system font whose `cmap` has the character, appended after the embedded fonts and egui's own (`FontPriority::Lowest` for the family asked, proportional or the serif), so normal text renders exactly as before.
+
+- Nothing is read at startup. The first miss walks the standard font folders (`/usr/share/fonts`, `/usr/local/share/fonts`, the user's `fonts` folder and `~/.fonts` on Linux; the system and user folders on macOS; `%WINDIR%\Fonts` on Windows, depth 4) for a short list of well-known file names (`CANDIDATES`: Noto Sans Symbols/Symbols 2, Noto Music, Noto Sans Math, DejaVu Sans, Noto Emoji, Segoe UI Symbol, Apple Symbols, the Noto Sans CJK/JP collection and other CJK fallbacks, Noto Sans and a few scripts), reads only the `cmap` table of each candidate (format 4 and 12) and loads the one file that covers the character. A missing file is skipped silently; with none installed the box stays as it did.
+- Colour emoji fonts (Noto Color Emoji) are not in the list: egui draws monochrome outlines only; emoji come from egui's bundled monochrome one or a Noto Emoji file when present.
+- No new asset, no new dependency (the `system_fonts` feature of `eframe` is not enabled in `Cargo.toml`; this is its small stand-in).
+
+Tests: the `cmap` reader against the embedded fonts (Inter has the note, Instrument Serif lacks it, neither has block elements or CJK), a format 12 group, the walk finds names in list order and skips missing ones, no system font offers nothing, a found font is offered as the last fallback for both the proportional and the serif family and not for a character it lacks.
