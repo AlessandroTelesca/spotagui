@@ -70,7 +70,11 @@ impl App {
     }
     match event {
       Event::Track { .. } | Event::Context(_) | Event::Device { .. } => {
-        self.poll_playback_soon();
+        if matches!(event, Event::Track { .. }) {
+          self.poll_playback_after_soloist_track();
+        } else {
+          self.poll_playback_soon();
+        }
         // The new item's uri is known now: a frontend reads it at once (`soloist_reported_uri`).
         self.display_revisions.bump(DisplayDomain::Playback);
       }

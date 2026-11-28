@@ -127,6 +127,11 @@ impl Default for App {
       up_next_pending: false,
       up_next_always: false,
       queue_manual_count: 0,
+      queue_fetch_started: None,
+      up_next_after: None,
+      queue_stale_retries: 0,
+      soloist_repolls_left: 0,
+      recent_played: Vec::new(),
       keybinding_runtime: KeybindingRuntimeState::default(),
 
       active_announcement: None,

@@ -415,6 +415,19 @@ pub struct App {
   up_next_always: bool,
   /// How many of the first Spotify queue entries were queued by hand (provider `queue`).
   queue_manual_count: usize,
+  /// When the queue fetch in flight went out (None: none). One fetch at a time: changes that
+  /// come while it runs stay pending and go out as one trailing fetch.
+  queue_fetch_started: Option<Instant>,
+  /// The "Up next" fetch waits until then (a retry after a fetch that read the cluster before it
+  /// caught up with the track change).
+  up_next_after: Option<Instant>,
+  /// Fetches discarded in a row as older than the track Soloist reports.
+  queue_stale_retries: u8,
+  /// Polls still allowed to catch up with the track Soloist reported (see `tick.rs`).
+  soloist_repolls_left: u8,
+  /// The last tracks seen playing (newest last), so a track the user steps back to is known by
+  /// its uri before the poll brings it (`App::recent_played_track`).
+  recent_played: Vec<TrackInfo>,
   pub keybinding_runtime: KeybindingRuntimeState,
 
   pub active_announcement: Option<Announcement>,

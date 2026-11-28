@@ -4,7 +4,7 @@
 use crate::core::app::App;
 use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};
 use crate::core::plugin_api::PlaylistInfo;
-#[cfg(feature = "streaming")]
+#[cfg_attr(not(feature = "streaming"), allow(unused_imports))]
 use crate::core::plugin_api::TrackInfo;
 use chrono::Duration;
 use rspotify::model::{
@@ -55,7 +55,7 @@ pub fn in_isolated_process(test_name: &str, config_home: &str) -> bool {
 }
 
 /// A queue-slot [`TrackInfo`] with only its `uri` and `name` set.
-#[cfg(feature = "streaming")]
+#[cfg_attr(not(feature = "streaming"), allow(dead_code))]
 pub fn queued_track(uri: &str, name: &str) -> TrackInfo {
   TrackInfo {
     generated_name: None,

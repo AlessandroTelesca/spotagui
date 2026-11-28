@@ -667,6 +667,114 @@ pub async fn add_to_queue(
   .await
 }
 
+/// The position in `uris` of the queue entry a caller means: the entry at `index` while it still
+/// is `uri`, else the first with that uri (the list moved on under the caller); `None` when `uri`
+/// is not listed any more.
+fn entry_position(uris: &[&str], uri: &str, index: usize) -> Option<usize> {
+  if uris.get(index) == Some(&uri) {
+    return Some(index);
+  }
+  uris.iter().position(|listed| *listed == uri)
+}
+
+/// One upcoming entry of the cluster as the dealer's commands carry it.
+fn provided_track_json(track: &librespot_protocol::player::ProvidedTrack) -> Value {
+  json!({
+    "uri": track.uri,
+    "uid": track.uid,
+    "metadata": track.metadata,
+    "provider": track.provider,
+    "album_uri": track.album_uri,
+    "artist_uri": track.artist_uri,
+  })
+}
+
+/// `skip_next` aimed at one upcoming track: the receiving player skips until that track plays
+/// (Connect's own way to start a queue entry; the official clients send the same).
+fn skip_to_command(track: Value) -> Value {
+  json!({ "endpoint": "skip_next", "track": track })
+}
+
+/// `set_queue`: replaces the upcoming and the previous tracks (the way a queue entry is removed).
+fn set_queue_command(next_tracks: Vec<Value>, prev_tracks: Vec<Value>, revision: &str) -> Value {
+  json!({
+    "endpoint": "set_queue",
+    "next_tracks": next_tracks,
+    "prev_tracks": prev_tracks,
+    "queue_revision": revision,
+  })
+}
+
+/// The upcoming entries the queue shows (`queue()`'s filter), in order.
+fn shown_upcoming(cluster: &Cluster) -> Vec<&librespot_protocol::player::ProvidedTrack> {
+  cluster
+    .player_state
+    .next_tracks
+    .iter()
+    .filter(|track| {
+      track.uri.starts_with("spotify:track:") || track.uri.starts_with("spotify:episode:")
+    })
+    .take(QUEUE_LENGTH)
+    .collect()
+}
+
+/// `POST me/player/queue/play?uri=..&index=..`: starts the upcoming entry `uri` (shown at
+/// `index` in the queue) now on the active device. UNVERIFIED against Soloist: it is the Connect
+/// `skip_next` with a target track, which librespot's receiver implements.
+pub async fn play_queue_entry(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+) -> anyhow::Result<Value> {
+  let (uri, index) = queue_entry_query(query)?;
+  let cluster = observer(session).await?.cluster();
+  let shown = shown_upcoming(&cluster);
+  let uris: Vec<&str> = shown.iter().map(|t| t.uri.as_str()).collect();
+  let Some(position) = entry_position(&uris, uri, index) else {
+    return Err(api_error(StatusCode::CONFLICT, "The queue changed"));
+  };
+  let track = provided_track_json(shown[position]);
+  command(session, query, skip_to_command(track)).await
+}
+
+/// `DELETE me/player/queue?uri=..&index=..`: takes the upcoming entry out of the queue of the
+/// active device (`set_queue` with the entry left out). UNVERIFIED against Soloist.
+pub async fn remove_queue_entry(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+) -> anyhow::Result<Value> {
+  let (uri, index) = queue_entry_query(query)?;
+  let cluster = observer(session).await?.cluster();
+  let shown = shown_upcoming(&cluster);
+  let uris: Vec<&str> = shown.iter().map(|t| t.uri.as_str()).collect();
+  let Some(position) = entry_position(&uris, uri, index) else {
+    return Err(api_error(StatusCode::CONFLICT, "The queue changed"));
+  };
+  let doomed = shown[position];
+  let state = &cluster.player_state;
+  let next: Vec<Value> = state
+    .next_tracks
+    .iter()
+    .filter(|track| !std::ptr::eq(*track, doomed))
+    .map(provided_track_json)
+    .collect();
+  let prev: Vec<Value> = state.prev_tracks.iter().map(provided_track_json).collect();
+  command(
+    session,
+    query,
+    set_queue_command(next, prev, &state.queue_revision),
+  )
+  .await
+}
+
+fn queue_entry_query<'a>(query: &'a [(&str, String)]) -> anyhow::Result<(&'a str, usize)> {
+  let uri =
+    query_value(query, "uri").ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Missing uri"))?;
+  let index = query_value(query, "index")
+    .and_then(|index| index.parse().ok())
+    .unwrap_or(0);
+  Ok((uri, index))
+}
+
 /// The target device and the play flag of a `PUT me/player` body.
 fn transfer_target(body: Option<&Value>) -> anyhow::Result<(&str, bool)> {
   let to = body
@@ -754,6 +862,35 @@ mod tests {
         original
       );
     }
+  }
+
+  #[test]
+  fn a_queue_entry_is_found_at_its_index_or_by_uri() {
+    let uris = ["a", "b", "c", "b"];
+    assert_eq!(entry_position(&uris, "b", 3), Some(3));
+    assert_eq!(entry_position(&uris, "b", 0), Some(1));
+    assert_eq!(entry_position(&uris, "z", 1), None);
+  }
+
+  #[test]
+  fn the_queue_commands_carry_the_endpoint_and_the_entry() {
+    let skip = skip_to_command(json!({ "uri": "spotify:track:x", "uid": "u1" }));
+    assert_eq!(skip["endpoint"], "skip_next");
+    assert_eq!(skip["track"]["uri"], "spotify:track:x");
+    let set = set_queue_command(vec![json!({ "uri": "n" })], vec![], "7");
+    assert_eq!(set["endpoint"], "set_queue");
+    assert_eq!(set["next_tracks"].as_array().map(Vec::len), Some(1));
+    assert_eq!(set["queue_revision"], "7");
+  }
+
+  #[test]
+  fn a_queue_entry_query_needs_a_uri_and_defaults_the_index() {
+    let query = [
+      ("uri", "spotify:track:x".to_string()),
+      ("index", "4".to_string()),
+    ];
+    assert_eq!(queue_entry_query(&query).ok(), Some(("spotify:track:x", 4)));
+    assert!(queue_entry_query(&[]).is_err());
   }
 
   #[test]

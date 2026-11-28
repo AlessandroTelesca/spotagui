@@ -82,6 +82,10 @@ pub trait PlaybackNetwork {
   #[allow(dead_code)]
   async fn add_item_to_queue(&mut self, item: PlayableId<'static>);
   async fn get_queue(&mut self);
+  /// Start an upcoming Spotify queue entry now (Connect `skip_next` aimed at that track).
+  async fn play_queue_entry(&mut self, uri: String, index: usize);
+  /// Take an upcoming Spotify queue entry out of the queue (Connect `set_queue` without it).
+  async fn remove_queue_entry(&mut self, uri: String, index: usize);
   /// Fetch, decode and store the current track's cover art (off the `App` lock).
   #[cfg(feature = "art-decode")]
   async fn fetch_cover_art(&mut self, request: crate::core::art::CoverArtRequest);
@@ -1234,6 +1238,8 @@ impl PlaybackNetwork for Network {
           if let Some(ref item) = c.item {
             match item {
               PlayableItem::Track(track) => {
+                // Known by uri when the user steps back to it before the next poll.
+                app.remember_played_track(crate::core::plugin_api::TrackInfo::from(track));
                 if let Some(ref track_id) = track.id {
                   let track_id_str = track_id.id().to_string();
 
@@ -2932,6 +2938,7 @@ impl PlaybackNetwork for Network {
             return;
           }
 
+          crate::core::skip_trace::note("continuation skips ahead", None);
           self.next_track().await;
         } else if current_id.is_some() {
           // Spirc may already have selected the next item but left it paused.
@@ -3018,6 +3025,45 @@ impl PlaybackNetwork for Network {
     }
   }
 
+  async fn play_queue_entry(&mut self, uri: String, index: usize) {
+    let query = [("uri", uri), ("index", index.to_string())];
+    match player_command_with_saved_device_retry(
+      self,
+      Method::POST,
+      "me/player/queue/play",
+      &query,
+      None,
+    )
+    .await
+    {
+      Ok(_) => {
+        log::debug!("queue entry {index}: play requested");
+        self.app.lock().await.request_up_next();
+      }
+      Err(e) => {
+        let mut app = self.app.lock().await;
+        super::report_request_error(&mut app, anyhow!(e));
+      }
+    }
+  }
+
+  async fn remove_queue_entry(&mut self, uri: String, index: usize) {
+    let query = [("uri", uri), ("index", index.to_string())];
+    match self
+      .spotify_api_request_json(Method::DELETE, "me/player/queue", &query, None)
+      .await
+    {
+      Ok(_) => {
+        log::debug!("queue entry {index}: removal requested");
+        self.app.lock().await.request_up_next();
+      }
+      Err(e) => {
+        let mut app = self.app.lock().await;
+        super::report_request_error(&mut app, anyhow!(e));
+      }
+    }
+  }
+
   async fn get_queue(&mut self) {
     let raw = self
       .spotify_api_request_json(Method::GET, "me/player/queue", &[], None)
@@ -3043,6 +3089,18 @@ impl PlaybackNetwork for Network {
           queue: q.queue.iter().filter_map(mapping::playable_info).collect(),
         };
         let mut app = self.app.lock().await;
+        app.queue_fetch_finished();
+        let fetched_current = domain_queue
+          .currently_playing
+          .as_ref()
+          .and_then(|item| match item {
+            crate::core::plugin_api::PlayableInfo::Track(t) => t.uri.clone(),
+            crate::core::plugin_api::PlayableInfo::Episode(e) => e.uri.clone(),
+          });
+        // Older than the track Soloist reports: dropped, a retry follows (the shifted list stays).
+        if !app.accept_fetched_queue(fetched_current.as_deref()) {
+          return;
+        }
         app.queue = Some(domain_queue);
         app.set_queue_manual_count(manual);
         app
@@ -3051,6 +3109,7 @@ impl PlaybackNetwork for Network {
       }
       Err(e) => {
         let mut app = self.app.lock().await;
+        app.queue_fetch_finished();
         app.queue = None;
         // Bump on failure too: completion (not success) is what plugin data
         // requests wait on.

@@ -1,5 +1,45 @@
 use super::*;
 
+/// How many recently played tracks are kept for [`App::recent_played_track`].
+const RECENT_PLAYED_KEEP: usize = 12;
+/// A changed track is looked for among this many stored upcoming entries.
+const QUEUE_MATCH_AHEAD: usize = 5;
+/// Queue fetches in a row dropped as older than the playing track before one is taken anyway.
+const QUEUE_STALE_RETRIES: u8 = 3;
+/// How long a retry after a stale fetch waits.
+const QUEUE_RETRY_DELAY: Duration = Duration::from_millis(400);
+/// A queue fetch that never answered is forgotten after this long.
+pub(super) const QUEUE_FETCH_PATIENCE: Duration = Duration::from_secs(10);
+
+fn playable_uri(item: &PlayableInfo) -> Option<&str> {
+  match item {
+    PlayableInfo::Track(t) => t.uri.as_deref(),
+    PlayableInfo::Episode(e) => e.uri.as_deref(),
+  }
+}
+
+/// Pops `queue` through the first entry (among the first [`QUEUE_MATCH_AHEAD`]) with `uri`, and
+/// takes the popped entries off the leading `manual` count (those were the hand-queued ones).
+/// Returns whether anything was popped.
+fn shift_queue_to(queue: &mut Vec<PlayableInfo>, manual: &mut usize, uri: &str) -> bool {
+  let Some(at) = queue
+    .iter()
+    .take(QUEUE_MATCH_AHEAD)
+    .position(|item| playable_uri(item) == Some(uri))
+  else {
+    return false;
+  };
+  queue.drain(..=at);
+  *manual = manual.saturating_sub(at + 1);
+  true
+}
+
+/// Whether a fetched queue is older than Soloist's report: it names a playing track and that is
+/// not the one Soloist reports. No report or no named track: not stale.
+fn queue_fetch_is_stale(fetched_current: Option<&str>, reported: Option<&str>) -> bool {
+  matches!((fetched_current, reported), (Some(fetched), Some(reported)) if fetched != reported)
+}
+
 /// Domain-level representation of the playback queue.
 /// Replaces `rspotify::model::CurrentUserQueue` in `App` state.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +72,132 @@ impl App {
 
   pub(crate) fn set_queue_manual_count(&mut self, count: usize) {
     self.queue_manual_count = count;
+  }
+
+  /// Remembers a track seen playing (newest last, [`RECENT_PLAYED_KEEP`] kept, no duplicates).
+  pub(crate) fn remember_played_track(&mut self, track: TrackInfo) {
+    if track.uri.is_none() {
+      return;
+    }
+    self.recent_played.retain(|t| t.uri != track.uri);
+    self.recent_played.push(track);
+    let excess = self.recent_played.len().saturating_sub(RECENT_PLAYED_KEEP);
+    self.recent_played.drain(..excess);
+  }
+
+  /// A track seen playing in the last few minutes, by uri: its name, artists, album, duration and
+  /// cover are known before the poll brings them (stepping back to the previous track).
+  /// A frontend looks here after the queues and the history.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn recent_played_track(&self, uri: &str) -> Option<TrackInfo> {
+    self
+      .recent_played
+      .iter()
+      .rev()
+      .find(|t| t.uri.as_deref() == Some(uri))
+      .cloned()
+  }
+
+  /// The track `uri` is playing now: drops the stored upcoming entries up to and including it,
+  /// so the list is right before the next fetch answers. Only when it is among the first
+  /// [`QUEUE_MATCH_AHEAD`] entries; any other change waits for the fetch. Returns whether it
+  /// shifted. A frontend need not call it: the driver does when a track change is seen.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn queue_advance_to(&mut self, uri: &str) -> bool {
+    let Some(state) = self.queue.as_mut() else {
+      return false;
+    };
+    let shifted = shift_queue_to(&mut state.queue, &mut self.queue_manual_count, uri);
+    if shifted {
+      state.currently_playing = None;
+      self
+        .plugin_data_generations
+        .bump(crate::core::app::PluginDataKind::Queue);
+    }
+    shifted
+  }
+
+  /// Whether the entries of [`Self::queue`] (Spotify's own queue, Soloist's included) can be
+  /// started or removed one by one from here: a Spotify player is the owner and nothing of ours
+  /// (a decoded source, the native queue, Apple Music) holds the sink. Under Soloist this is true:
+  /// `soloist_queue_refused` only guards adding to the native queue.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn spotify_queue_is_editable(&self) -> bool {
+    self.spotify_connected
+      && !self.native_parked_owns_context()
+      && matches!(
+        self.playback_owner(),
+        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+      )
+  }
+
+  /// Starts the upcoming Spotify queue entry `uri`, shown at `index` of [`Self::queue`], now
+  /// (Connect `skip_next` aimed at that track, on the active device). Addressed by uri; the index
+  /// is a guard that falls back to the first entry with that uri. The stored list is shifted at
+  /// once and refetched. UNVERIFIED against a real Soloist. Returns whether it was dispatched.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn play_spotify_queue_entry(&mut self, uri: String, index: usize) -> bool {
+    if !self.spotify_queue_is_editable() {
+      return false;
+    }
+    crate::core::skip_trace::note("app play_spotify_queue_entry", Some(&uri));
+    self.queue_advance_to(&uri);
+    self.dispatch(IoEvent::PlayQueueEntry(uri, index));
+    true
+  }
+
+  /// Takes the upcoming Spotify queue entry `uri`, shown at `index` of [`Self::queue`], out of
+  /// the queue (Connect `set_queue` without it). The stored list drops it at once and is
+  /// refetched. UNVERIFIED against a real Soloist. Returns whether it was dispatched.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn remove_spotify_queue_entry(&mut self, uri: String, index: usize) -> bool {
+    if !self.spotify_queue_is_editable() {
+      return false;
+    }
+    if let Some(state) = self.queue.as_mut() {
+      let at = if state.queue.get(index).and_then(playable_uri) == Some(uri.as_str()) {
+        Some(index)
+      } else {
+        state
+          .queue
+          .iter()
+          .position(|item| playable_uri(item) == Some(uri.as_str()))
+      };
+      if let Some(at) = at {
+        state.queue.remove(at);
+        if at < self.queue_manual_count {
+          self.queue_manual_count -= 1;
+        }
+        self
+          .plugin_data_generations
+          .bump(crate::core::app::PluginDataKind::Queue);
+      }
+    }
+    self.dispatch(IoEvent::RemoveQueueEntry(uri, index));
+    true
+  }
+
+  /// A queue fetch ended (stored or failed): the next one may go out.
+  pub(crate) fn queue_fetch_finished(&mut self) {
+    self.queue_fetch_started = None;
+  }
+
+  /// Whether a fetched queue should be stored. Under Soloist a fetch that still names another
+  /// track as playing than the one Soloist reported read the cluster too early: it is dropped
+  /// and one more is asked for shortly (at most [`QUEUE_STALE_RETRIES`] in a row), and the
+  /// shifted list stays.
+  pub(crate) fn accept_fetched_queue(&mut self, fetched_current: Option<&str>) -> bool {
+    let reported = self.soloist_reported_uri();
+    if queue_fetch_is_stale(fetched_current, reported.as_deref())
+      && self.queue_stale_retries < QUEUE_STALE_RETRIES
+    {
+      self.queue_stale_retries += 1;
+      self.up_next_after = Some(Instant::now() + QUEUE_RETRY_DELAY);
+      self.request_up_next();
+      return false;
+    }
+    self.queue_stale_retries = 0;
+    true
   }
 
   /// Add an item to the Spotify Web API queue of the active device.
@@ -583,6 +749,65 @@ mod tests {
     let mut app = App::new(tx, UserConfig::new(), None);
     assert!(!app.queue_next(queue_track(None, "Nameless")));
     assert!(app.native_queue.is_empty());
+  }
+
+  fn track_entry(uri: &str) -> PlayableInfo {
+    PlayableInfo::Track(crate::core::test_helpers::queued_track(uri, uri))
+  }
+
+  #[test]
+  fn a_track_change_pops_the_queue_through_the_new_track_and_the_manual_count_with_it() {
+    let mut queue = vec![
+      track_entry("u:1"),
+      track_entry("u:2"),
+      track_entry("u:3"),
+      track_entry("u:4"),
+    ];
+    let mut manual = 1;
+    assert!(shift_queue_to(&mut queue, &mut manual, "u:2"));
+    assert_eq!(queue.len(), 2);
+    assert_eq!(playable_uri(&queue[0]), Some("u:3"));
+    assert_eq!(manual, 0);
+    let mut manual = 3;
+    assert!(shift_queue_to(&mut queue, &mut manual, "u:3"));
+    assert_eq!(manual, 2);
+  }
+
+  #[test]
+  fn a_track_far_down_or_unknown_leaves_the_queue_for_the_fetch() {
+    let mut queue: Vec<_> = (0..9).map(|i| track_entry(&format!("u:{i}"))).collect();
+    let mut manual = 0;
+    assert!(!shift_queue_to(&mut queue, &mut manual, "u:7"));
+    assert!(!shift_queue_to(&mut queue, &mut manual, "u:x"));
+    assert_eq!(queue.len(), 9);
+  }
+
+  #[test]
+  fn a_fetch_naming_another_track_than_soloist_reports_is_stale() {
+    assert!(queue_fetch_is_stale(Some("u:1"), Some("u:2")));
+    assert!(!queue_fetch_is_stale(Some("u:2"), Some("u:2")));
+    assert!(!queue_fetch_is_stale(None, Some("u:2")));
+    assert!(!queue_fetch_is_stale(Some("u:1"), None));
+  }
+
+  #[test]
+  fn the_recent_played_tracks_keep_the_last_few_without_duplicates() {
+    let mut app = App::default();
+    for i in 0..(RECENT_PLAYED_KEEP + 3) {
+      app.remember_played_track(crate::core::test_helpers::queued_track(
+        &format!("u:{i}"),
+        "n",
+      ));
+    }
+    assert!(app.recent_played_track("u:0").is_none());
+    assert!(app.recent_played_track("u:3").is_some());
+    let last = format!("u:{}", RECENT_PLAYED_KEEP + 2);
+    app.remember_played_track(crate::core::test_helpers::queued_track(&last, "n2"));
+    assert_eq!(app.recent_played.len(), RECENT_PLAYED_KEEP);
+    assert_eq!(
+      app.recent_played_track(&last).map(|t| t.name),
+      Some("n2".to_string())
+    );
   }
 
   #[cfg(feature = "streaming")]

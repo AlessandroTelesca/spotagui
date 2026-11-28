@@ -36,6 +36,9 @@ impl Snapshot {
         self.is_active = state.is_active;
         self.status = state.status;
         self.item_is_episode = state.item_is_episode;
+        if self.item_uri != state.item_uri {
+          crate::core::skip_trace::note("soloist reports track", state.item_uri.as_deref());
+        }
         self.item_uri = state.item_uri.clone();
         self.position = state.position;
         self.volume = state.volume.or(self.volume);
@@ -44,6 +47,7 @@ impl Snapshot {
       }
       Event::Track { uri, is_episode } => {
         if self.item_uri != *uri {
+          crate::core::skip_trace::note("soloist reports track", uri.as_deref());
           self.position = None;
         }
         self.item_uri = uri.clone();
@@ -176,6 +180,11 @@ impl SoloistLink {
   }
 
   pub fn send(&self, command: Command) {
+    match command {
+      Command::SkipNext => crate::core::skip_trace::note("soloist sends skip_next", None),
+      Command::SkipPrev => crate::core::skip_trace::note("soloist sends skip_prev", None),
+      _ => {}
+    }
     let activity_generation = match command {
       Command::Pause | Command::Deactivate => {
         let Ok(state) = self.state.lock() else {

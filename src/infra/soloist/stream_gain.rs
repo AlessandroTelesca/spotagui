@@ -224,9 +224,13 @@ pub fn pw_dump_choose(json: &str, pids: &[u32]) -> Vec<u32> {
   let named: Vec<u32> = streams
     .iter()
     .filter(|(_, props, client)| {
-      ["application.name", "application.process.binary", "node.name"]
-        .iter()
-        .any(|k| names_soloist(props.get(*k)) || names_soloist(client.and_then(|c| c.get(*k))))
+      [
+        "application.name",
+        "application.process.binary",
+        "node.name",
+      ]
+      .iter()
+      .any(|k| names_soloist(props.get(*k)) || names_soloist(client.and_then(|c| c.get(*k))))
     })
     .map(|s| s.0)
     .collect();
@@ -247,9 +251,13 @@ pub fn pactl_named(json: &str) -> Vec<u32> {
   let named: Vec<u32> = inputs
     .iter()
     .filter(|input| {
-      ["application.name", "application.process.binary", "node.name"]
-        .iter()
-        .any(|k| names_soloist(input.pointer(&format!("/properties/{k}"))))
+      [
+        "application.name",
+        "application.process.binary",
+        "node.name",
+      ]
+      .iter()
+      .any(|k| names_soloist(input.pointer(&format!("/properties/{k}"))))
     })
     .filter_map(|input| input.get("index").and_then(|i| i.as_u64()))
     .filter_map(|i| u32::try_from(i).ok())

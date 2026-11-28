@@ -408,8 +408,8 @@ fn rename_op(name: Option<&str>, description: Option<&str>) -> Op {
   op
 }
 
-/// A `MOV` of `length` items from `from` so the block starts at `to` in the
-/// resulting list.
+/// A `MOV` of `length` items from `from` to the gap `to` of the list as it is
+/// before the move (see `move_target`).
 fn mov_op(from: i32, length: i32, to: i32) -> Op {
   let mut mov = Mov::new();
   mov.set_from_index(from);
@@ -422,20 +422,18 @@ fn mov_op(from: i32, length: i32, to: i32) -> Op {
 }
 
 /// The Web API's `insert_before` (an index into the list as it is now) as the
-/// index where the moved block starts once it has left its old place, which
-/// is what `MOV` takes. Moving down, the `length` items ahead of the gap
-/// shift it up by `length`. `None` when nothing changes: an empty range, or a
-/// gap at either edge of, or inside, the block.
+/// `to_index` of `MOV`. *Why it is `insert_before` unchanged, moving down too:*
+/// Spotify reads `to_index` as a gap in the list as it is BEFORE the block is
+/// taken out (measured: with `insert_before - length` a block moved down landed
+/// one row above the gap it was dropped on; up moves, where the two agree,
+/// were right). `None` when nothing changes: an empty range, or a gap at either
+/// edge of, or inside, the block.
 fn move_target(range_start: usize, range_length: usize, insert_before: usize) -> Option<usize> {
   let range_end = range_start.checked_add(range_length)?;
   if range_length == 0 || (range_start..=range_end).contains(&insert_before) {
     return None;
   }
-  Some(if insert_before > range_end {
-    insert_before - range_length
-  } else {
-    insert_before
-  })
+  Some(insert_before)
 }
 
 fn playlist_id(id: &str) -> anyhow::Result<SpotifyId> {
@@ -504,141 +502,27 @@ pub async fn move_items(
     ));
   };
   let range_length = number("range_length").unwrap_or(1);
-  // The whole list: the result of the move is checked against it (see `move_attempts`).
-  let (before, revision) = whole_list(session, id).await?;
-  let total = before.len();
+  let current = fetch_playlist(session, id, range_start, 1).await?;
+  let total = current.length().max(0) as usize;
   if range_start.saturating_add(range_length) > total || insert_before > total {
     return Err(api_error(StatusCode::BAD_REQUEST, "Range out of bounds"));
   }
   let expected = body.and_then(|body| body["uri"].as_str());
-  let held = before.get(range_start).map(String::as_str);
+  let held = current.contents.items.first().map(|item| item.uri());
   anyhow::ensure!(
     expected.is_none() || held == expected,
     crate::core::i18n::LocalizedMessage::new(|s| s.status.infra.playlist_changed.to_string())
   );
   let Some(to) = move_target(range_start, range_length, insert_before) else {
-    return Ok(json!({ "snapshot_id": hex(&revision) }));
+    return Ok(json!({ "snapshot_id": hex(current.revision()) }));
   };
-  let want = apply_move(&before, range_start, range_length, to);
-  let attempts = move_attempts(range_start, range_length, insert_before, to, &before);
-  let total_attempts = attempts.len();
-  let mut revision = revision;
-  for (n, (label, op_list)) in attempts.into_iter().enumerate() {
-    let changes = list_changes(session, &revision, op_list);
-    let reply = session
-      .session()
-      .spclient()
-      .post_playlist_changes(&playlist_id(id)?, &changes)
-      .await
-      .map_err(upstream_error)?;
-    let reported = reply_revision(&reply);
-    let (mut now, mut new_revision) = whole_list(session, id).await?;
-    if now == before && reported.as_deref().is_some_and(|r| r != revision.as_slice()) {
-      // The server reported a new revision but the read still shows the old order: it may be
-      // a read that lags the write. Look once more before trying another form of the move.
-      tokio::time::sleep(Duration::from_millis(700)).await;
-      (now, new_revision) = whole_list(session, id).await?;
-    }
-    log::debug!(
-      "playlist move: attempt {} of {total_attempts} ({label}): revision reported {}, order as wanted {}, unchanged {}",
-      n + 1,
-      reported.is_some(),
-      now == want,
-      now == before
-    );
-    if now == want {
-      return Ok(json!({ "snapshot_id": hex(&new_revision) }));
-    }
-    if now != before {
-      // The server did something else with the move: another attempt would pile onto it.
-      return Err(api_error(
-        StatusCode::CONFLICT,
-        "The playlist order changed in an unexpected way",
-      ));
-    }
-    revision = new_revision;
-  }
-  Err(api_error(
-    StatusCode::BAD_GATEWAY,
-    "The playlist order did not change",
-  ))
-}
-
-/// The uris of the whole playlist, in order, and its revision.
-async fn whole_list(session: &SpotifySession, id: &str) -> anyhow::Result<(Vec<String>, Vec<u8>)> {
-  let first = fetch_playlist(session, id, 0, 1).await?;
-  let total = first.length().max(0) as usize;
-  let all = fetch_playlist(session, id, 0, total.max(1)).await?;
-  let uris = all
-    .contents
-    .items
-    .iter()
-    .map(|item| item.uri().to_string())
-    .collect();
-  Ok((uris, all.revision().to_vec()))
-}
-
-/// The revision a change reply reports as the result, when it carries one.
-fn reply_revision(reply: &SelectedListContent) -> Option<Vec<u8>> {
-  reply
-    .resulting_revisions
-    .last()
-    .cloned()
-    .or_else(|| reply.diff.as_ref().map(|d| d.to_revision().to_vec()))
-    .or_else(|| reply.sync_result.as_ref().map(|d| d.to_revision().to_vec()))
-    .filter(|r| !r.is_empty())
-}
-
-/// `list` after moving `count` items from `from` so the block starts at `to` in the result.
-fn apply_move(list: &[String], from: usize, count: usize, to: usize) -> Vec<String> {
-  let mut rest = list.to_vec();
-  let block: Vec<String> = rest.drain(from..(from + count).min(list.len())).collect();
-  let at = to.min(rest.len());
-  rest.splice(at..at, block);
-  rest
-}
-
-/// The forms a move is tried in, in order, each only when the one before left the list as it was.
-/// *Why:* the wire meaning of `MOV`'s `to_index` is not documented. The first form takes it as an
-/// index in the resulting list; the second as a gap in the list as it is (the Web API's
-/// `insert_before`, which differs when moving down, and for a single row down by one the first
-/// form is then a no-op); the last avoids `MOV`: remove the block and add it again at `to`
-/// (the ops the other edits use; the moved tracks get a new added-at date).
-fn move_attempts(
-  from: usize,
-  length: usize,
-  insert_before: usize,
-  to: usize,
-  before: &[String],
-) -> Vec<(&'static str, Vec<Op>)> {
-  let mut attempts = vec![(
-    "to as resulting index",
-    vec![mov_op(from as i32, length as i32, to as i32)],
-  )];
-  if insert_before != to {
-    attempts.push((
-      "to as gap in the old list",
-      vec![mov_op(from as i32, length as i32, insert_before as i32)],
-    ));
-  }
-  attempts.push(("remove and add", remove_add_ops(from, length, to, before)));
-  attempts
-}
-
-/// Removes the block (last item first, so indices stay valid), then adds it again at `to`.
-fn remove_add_ops(from: usize, length: usize, to: usize, before: &[String]) -> Vec<Op> {
-  let block = &before[from.min(before.len())..(from + length).min(before.len())];
-  let mut ops: Vec<Op> = block
-    .iter()
-    .enumerate()
-    .rev()
-    .map(|(i, uri)| remove_op((from + i) as i32, uri))
-    .collect();
-  ops.push(add_op(
-    block.iter().map(|uri| item(uri, true, None)).collect(),
-    Some(to as i32),
-  ));
-  ops
+  log::debug!("playlist move: {range_length} item(s) from {range_start} to gap {insert_before}");
+  let changes = list_changes(
+    session,
+    current.revision(),
+    vec![mov_op(range_start as i32, range_length as i32, to as i32)],
+  );
+  post_changes(session, id, &changes).await
 }
 
 /// `PUT playlists/{id}` with `{"name"?, "description"?}`; a missing key is
@@ -957,16 +841,20 @@ mod tests {
   }
 
   #[test]
-  fn a_move_down_lands_before_the_gap_less_the_block() {
-    // [a b c d e], move [a b] to before e: [c d a b e], block starts at 2.
-    assert_eq!(move_target(0, 2, 4), Some(2));
-    // One item to the very end of five: starts at 4.
-    assert_eq!(move_target(1, 1, 5), Some(4));
-    assert_eq!(move_target(0, 1, 2), Some(1));
+  fn a_move_down_passes_the_gap_of_the_old_list_unchanged() {
+    // One row down by one: row 1 dropped between rows 2 and 3 is gap 3.
+    assert_eq!(move_target(1, 1, 3), Some(3));
+    // A block of 3 from the top to before row 5.
+    assert_eq!(move_target(0, 3, 5), Some(5));
+    // To the very end of five rows.
+    assert_eq!(move_target(1, 1, 5), Some(5));
+    assert_eq!(move_target(0, 1, 2), Some(2));
   }
 
   #[test]
   fn a_move_up_lands_on_the_gap() {
+    // Up by one, to the top, and a block up.
+    assert_eq!(move_target(3, 1, 2), Some(2));
     assert_eq!(move_target(3, 1, 1), Some(1));
     assert_eq!(move_target(3, 2, 0), Some(0));
     assert_eq!(move_target(4, 3, 2), Some(2));
@@ -987,56 +875,6 @@ mod tests {
     assert_eq!(op.mov.from_index(), 3);
     assert_eq!(op.mov.length(), 2);
     assert_eq!(op.mov.to_index(), 0);
-  }
-
-  fn uris(names: &str) -> Vec<String> {
-    names.chars().map(|c| format!("spotify:track:{c}")).collect()
-  }
-
-  #[test]
-  fn applying_a_move_puts_the_block_at_the_target_of_the_result() {
-    assert_eq!(apply_move(&uris("abcde"), 1, 1, 2), uris("acbde"));
-    assert_eq!(apply_move(&uris("abcde"), 3, 2, 0), uris("deabc"));
-    assert_eq!(apply_move(&uris("abcde"), 0, 2, 3), uris("cdeab"));
-  }
-
-  #[test]
-  fn one_row_down_by_one_tries_both_meanings_of_the_target_then_remove_and_add() {
-    // Row 1 down one row: gap 3, so the result index is 2 and the old-list gap is 3.
-    let to = move_target(1, 1, 3).expect("moves");
-    let attempts = move_attempts(1, 1, 3, to, &uris("abcde"));
-    let kinds: Vec<_> = attempts.iter().map(|(_, ops)| ops[0].kind()).collect();
-    assert_eq!(kinds, [Kind::MOV, Kind::MOV, Kind::REM]);
-    assert_eq!(attempts[0].1[0].mov.to_index(), 2);
-    assert_eq!(attempts[1].1[0].mov.to_index(), 3);
-  }
-
-  #[test]
-  fn a_move_up_has_one_meaning_so_it_skips_the_second_form() {
-    let to = move_target(3, 1, 1).expect("moves");
-    let attempts = move_attempts(3, 1, 1, to, &uris("abcde"));
-    assert_eq!(attempts.len(), 2);
-  }
-
-  #[test]
-  fn remove_and_add_removes_last_first_and_adds_the_block_in_order_at_the_target() {
-    let ops = remove_add_ops(1, 2, 3, &uris("abcde"));
-    assert_eq!(ops.len(), 3);
-    assert_eq!(ops[0].rem.from_index(), 2);
-    assert_eq!(ops[0].rem.items[0].uri(), "spotify:track:c");
-    assert_eq!(ops[1].rem.from_index(), 1);
-    assert_eq!(ops[2].kind(), Kind::ADD);
-    assert_eq!(ops[2].add.from_index(), 3);
-    let added: Vec<_> = ops[2].add.items.iter().map(|i| i.uri().to_string()).collect();
-    assert_eq!(added, uris("bc"));
-  }
-
-  #[test]
-  fn a_reply_without_revisions_reports_none() {
-    assert_eq!(reply_revision(&SelectedListContent::new()), None);
-    let mut reply = SelectedListContent::new();
-    reply.resulting_revisions.push(vec![1, 2]);
-    assert_eq!(reply_revision(&reply), Some(vec![1, 2]));
   }
 
   #[test]

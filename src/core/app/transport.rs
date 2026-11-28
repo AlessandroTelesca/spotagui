@@ -266,6 +266,7 @@ impl App {
   }
 
   pub fn previous_track(&mut self) {
+    crate::core::skip_trace::note("app previous_track", None);
     if self.relay_party_transport(PlaybackAction::PrevTrack) {
       return;
     }
@@ -346,6 +347,7 @@ impl App {
   }
 
   pub fn force_previous_track(&mut self) {
+    crate::core::skip_trace::note("app force_previous_track", None);
     if self.relay_party_transport(PlaybackAction::ForcePrevTrack) {
       return;
     }
@@ -401,6 +403,7 @@ impl App {
   }
 
   pub fn next_track(&mut self) {
+    crate::core::skip_trace::note("app next_track", None);
     if self.relay_party_transport(PlaybackAction::NextTrack) {
       return;
     }

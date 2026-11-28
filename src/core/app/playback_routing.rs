@@ -170,8 +170,27 @@ impl App {
     }
     if !self.view.now_playing_panel && !self.up_next_always {
       self.up_next_pending = false;
-    } else if self.spotify_connected && self.up_next_can_follow(playing_id) {
+      return;
+    }
+    // A retry after a stale fetch waits a moment.
+    if self
+      .up_next_after
+      .is_some_and(|after| Instant::now() < after)
+    {
+      return;
+    }
+    // One fetch at a time: what changes meanwhile stays pending and goes out as one trailing
+    // fetch, instead of a backlog on the serial pump that also delays the next transport.
+    if self
+      .queue_fetch_started
+      .is_some_and(|at| at.elapsed() < super::queue::QUEUE_FETCH_PATIENCE)
+    {
+      return;
+    }
+    if self.spotify_connected && self.up_next_can_follow(playing_id) {
       self.up_next_pending = false;
+      self.up_next_after = None;
+      self.queue_fetch_started = Some(Instant::now());
       self.apply(crate::core::action::Action::RefreshQueue);
     }
   }
@@ -183,6 +202,8 @@ impl App {
   fn up_next_can_follow(&self, playing_id: Option<&str>) -> bool {
     match self.playing_item() {
       PlayingItem::QueuedSpotify(_) => true,
+      // Soloist reports the new track at once; the cached context names it only after a poll.
+      PlayingItem::Spotify(_) if self.soloist_reported_uri().is_some() => true,
       PlayingItem::Spotify(_) => match (self.cached_playback_item_id(), playing_id) {
         (Some(cached), Some(playing)) => cached == playing,
         // A Spotify local file has no id to compare.

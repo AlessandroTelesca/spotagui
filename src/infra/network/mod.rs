@@ -143,6 +143,12 @@ pub enum IoEvent {
   GetCurrentShowEpisodes(String, Option<u32>),
   /// Playable URI (track or episode) to enqueue.
   AddItemToQueue(String),
+  /// Start the upcoming Spotify queue entry `uri` (shown at the index) now.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  PlayQueueEntry(String, usize),
+  /// Take the upcoming Spotify queue entry `uri` (shown at the index) out of the queue.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  RemoveQueueEntry(String, usize),
   GetQueue,
   /// Advance the native cross-source queue: play the next queued item, or resume
   /// the suspended per-source context when the queue drains. Consumed by
@@ -848,6 +854,7 @@ impl Network {
         self.seek(position_ms).await;
       }
       IoEvent::NextTrack => {
+        crate::core::skip_trace::note("pump IoEvent::NextTrack", None);
         self.next_track().await;
       }
       IoEvent::PreviousTrack => {
@@ -1041,6 +1048,12 @@ impl Network {
         if let Some(id) = ids::playable_id(&uri) {
           self.add_item_to_queue(id).await;
         }
+      }
+      IoEvent::PlayQueueEntry(uri, index) => {
+        self.play_queue_entry(uri, index).await;
+      }
+      IoEvent::RemoveQueueEntry(uri, index) => {
+        self.remove_queue_entry(uri, index).await;
       }
       IoEvent::GetQueue => {
         self.get_queue().await;
@@ -2113,6 +2126,8 @@ mod tests {
       IoEvent::AddTracksToPlaylistAt(String::new(), Vec::new(), 0),
       IoEvent::MovePlaylistItems(String::new(), String::new(), 0, 1, 0),
       IoEvent::RenamePlaylist(String::new(), String::new(), None),
+      IoEvent::PlayQueueEntry(String::new(), 0),
+      IoEvent::RemoveQueueEntry(String::new(), 0),
     ];
     for event in events {
       assert!(!Network::runs_on_spotify_lane(&event));

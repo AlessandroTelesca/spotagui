@@ -47,6 +47,7 @@ pub mod plugin_api;
 pub mod queue;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod requirement;
+pub mod skip_trace;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod sort;
 pub mod source;

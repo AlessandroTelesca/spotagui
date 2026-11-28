@@ -55,6 +55,8 @@ enum Route {
   Volume,
   Transfer,
   AddToQueue,
+  PlayQueueEntry,
+  RemoveQueueEntry,
 }
 
 impl Route {
@@ -77,6 +79,8 @@ impl Route {
       ("PUT", ["me", "player", "volume"]) => Self::Volume,
       ("PUT", ["me", "player"]) => Self::Transfer,
       ("POST", ["me", "player", "queue"]) => Self::AddToQueue,
+      ("POST", ["me", "player", "queue", "play"]) => Self::PlayQueueEntry,
+      ("DELETE", ["me", "player", "queue"]) => Self::RemoveQueueEntry,
       ("GET", ["tracks", track]) => Self::Track(id(track)),
       ("GET", ["tracks"]) => Self::Tracks,
       ("GET", ["tracks", track, "lyrics"]) => Self::TrackLyrics(id(track)),
@@ -229,6 +233,8 @@ async fn run(
     Route::Volume => player::volume(session, query).await,
     Route::Transfer => player::transfer(session, body).await,
     Route::AddToQueue => player::add_to_queue(session, query).await,
+    Route::PlayQueueEntry => player::play_queue_entry(session, query).await,
+    Route::RemoveQueueEntry => player::remove_queue_entry(session, query).await,
   }
 }
 pub(crate) fn localized_api_error(
@@ -333,6 +339,22 @@ fn user_json(username: &str, country: &str, profile: &Value) -> Value {
 mod tests {
   use super::*;
   use rspotify::prelude::Id;
+
+  #[test]
+  fn the_queue_entry_routes_are_play_and_remove() {
+    assert_eq!(
+      Route::parse(&Method::POST, "me/player/queue/play"),
+      Some(Route::PlayQueueEntry)
+    );
+    assert_eq!(
+      Route::parse(&Method::DELETE, "me/player/queue"),
+      Some(Route::RemoveQueueEntry)
+    );
+    assert_eq!(
+      Route::parse(&Method::POST, "me/player/queue"),
+      Some(Route::AddToQueue)
+    );
+  }
 
   #[test]
   fn a_playlist_put_is_a_move_or_a_rename() {

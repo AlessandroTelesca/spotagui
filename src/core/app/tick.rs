@@ -14,6 +14,15 @@ const _: () = assert!(
 /// How long Spotify takes to report a change made on another device.
 const REMOTE_SETTLE: Duration = Duration::from_secs(1);
 
+/// The poll after Soloist reports a track change (its push already says which track).
+#[cfg_attr(not(feature = "soloist"), allow(dead_code))]
+const SOLOIST_TRACK_POLL: Duration = Duration::from_millis(250);
+/// The gap before a repoll when the polled item still lags that report.
+const SOLOIST_TRACK_REPOLL: Duration = Duration::from_millis(600);
+/// How many repolls one track change may cause.
+#[cfg_attr(not(feature = "soloist"), allow(dead_code))]
+const SOLOIST_REPOLLS: u8 = 4;
+
 /// Next poll: the interval, or just after the track ends if that is sooner.
 fn playback_poll_after_ms(interval_ms: u128, ms_left_on_other_device: Option<u128>) -> u128 {
   ms_left_on_other_device
@@ -50,6 +59,35 @@ impl App {
     self.command_poll_at = Some(Instant::now() + REMOTE_SETTLE);
   }
 
+  /// Soloist reported another track: poll [`SOLOIST_TRACK_POLL`] from now (its push already told
+  /// the uri, so the cluster is only moments behind), and again up to [`SOLOIST_REPOLLS`] times
+  /// while the polled item still is not the reported one.
+  #[cfg_attr(not(feature = "soloist"), allow(dead_code))]
+  pub(crate) fn poll_playback_after_soloist_track(&mut self) {
+    self.command_poll_at = Some(Instant::now() + SOLOIST_TRACK_POLL);
+    self.soloist_repolls_left = SOLOIST_REPOLLS;
+  }
+
+  /// Whether the polled item still differs from the one Soloist reports, and a repoll is allowed
+  /// and due: then the next poll is made due at once.
+  fn repoll_for_soloist_track(&mut self) {
+    if self.soloist_repolls_left == 0 || self.command_poll_at.is_some() {
+      return;
+    }
+    let reported = self.soloist_reported_uri();
+    let polled = self.cached_playback_item_id();
+    let behind = match (reported.as_deref(), polled.as_deref()) {
+      (Some(reported), Some(polled)) => !reported.ends_with(polled),
+      _ => false,
+    };
+    if !behind {
+      self.soloist_repolls_left = 0;
+    } else if self.instant_since_last_current_playback_poll.elapsed() >= SOLOIST_TRACK_REPOLL {
+      self.soloist_repolls_left -= 1;
+      self.command_poll_at = Some(Instant::now());
+    }
+  }
+
   /// When the poll after a Web API command is due, for tests outside `core::app`.
   #[cfg(test)]
   pub(crate) fn command_poll_at(&self) -> Option<Instant> {
@@ -65,6 +103,8 @@ impl App {
     if !self.spotify_connected || self.apple_music_owns_playback() || self.active_decoded_source() {
       return;
     }
+
+    self.repoll_for_soloist_track();
 
     // Another device sends no track-change events: poll once more at its track end.
     let interval_ms = self.user_config.behavior.playback_poll_seconds as u128 * 1000;

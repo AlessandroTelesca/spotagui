@@ -172,6 +172,8 @@ pub struct Driver {
   /// The item and position the last tick saw, so "Up next" refreshes on every
   /// playback transition, a repeated track included.
   last_playback_mark: plan::PlaybackMark,
+  /// The track Soloist reported last tick (a change shifts the stored queue at once).
+  last_reported_uri: Option<String>,
   play_counter: play_count::PlayCounter,
   /// Cache key (URL / file URI) of the cover art last requested, so the
   /// per-tick cover-art evaluation dispatches a fetch only when the resolved
@@ -260,6 +262,7 @@ impl Driver {
       window_title: presence::WindowTitleState::default(),
       last_track_identity: None,
       last_playback_mark: plan::PlaybackMark::default(),
+      last_reported_uri: None,
       play_counter: play_count::PlayCounter::default(),
       #[cfg(feature = "art-decode")]
       last_cover_art_key: None,
@@ -387,6 +390,16 @@ impl Driver {
         app.request_up_next();
       }
       self.last_playback_mark = mark;
+      // Soloist's push names the new track long before the poll shows it: shift the stored queue
+      // now and ask for a fresh one, instead of waiting for the poll.
+      let reported = app.soloist_reported_uri();
+      if reported != self.last_reported_uri {
+        if let Some(uri) = reported.as_deref() {
+          app.queue_advance_to(uri);
+          app.request_up_next();
+        }
+        self.last_reported_uri = reported;
+      }
       app.follow_up_next(snapshot.as_ref().and_then(|s| s.item_id.as_deref()));
 
       // Cover art is re-evaluated EVERY tick against the desired image key,
@@ -622,6 +635,7 @@ impl Driver {
         _ => false,
       };
       if advance {
+        crate::core::skip_trace::note("driver advances the native queue", None);
         app.dispatch(IoEvent::AdvanceNativeQueue);
       }
     }
@@ -682,6 +696,7 @@ impl Driver {
               if let Some(s) = $app.$playback.as_mut() {
                 s.advancing = true; // atomic check-and-set: one dispatch only
               }
+              crate::core::skip_trace::note("driver advances a decoded source", None);
               $app.dispatch(if replay {
                 IoEvent::ReplayCurrentTrack
               } else {
