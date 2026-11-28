@@ -499,7 +499,10 @@ fn viz_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command
 /// How calmly the visualizer follows the music: lower is more reactive.
 fn smoothing_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command>) {
   let options = VizSmoothing::ALL.map(|each| (each.name().to_owned(), each.name().to_owned()));
-  let width = prefs::segmented_width(ui, &options);
+  // Four segments are wider than the sheet leaves a row's control: their padding shrinks to the
+  // room, so the control stays on the label's line like its neighbours.
+  let room = prefs::control_room(ui.available_width());
+  let width = prefs::segmented_width(ui, &options).min(room);
   prefs::row(
     ui,
     palette,
@@ -508,13 +511,14 @@ fn smoothing_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<C
     &[],
     width,
     |ui| {
-      let picked = prefs::segmented(
+      let picked = prefs::segmented_within(
         ui,
         palette,
         &options,
         env.smoothing.name(),
         true,
         Id::unique("prefs-smoothing"),
+        room,
       );
       if let Some(raw) = picked {
         if let Some(each) = VizSmoothing::ALL

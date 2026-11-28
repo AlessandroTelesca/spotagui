@@ -610,6 +610,21 @@ impl Tone {
     }
   }
 
+  /// What the Lyrics page really shows: the mean colour of its blurred backdrop image under the
+  /// page's veil. The palette only knows the cover's hues; the mean has its brightness too, so a
+  /// bright cover gives a lighter surround and the window reads as one surface.
+  pub fn of_backdrop(mean: Color32) -> Tone {
+    let veil = |alpha: u8| style::over(Color32::from_black_alpha(alpha), mean);
+    Tone {
+      top: veil(LYRICS_VEIL.0),
+      bottom: veil(LYRICS_VEIL.2),
+      header: veil(LYRICS_VEIL.2),
+      card_left: veil(LYRICS_VEIL.1),
+      card_right: veil(LYRICS_VEIL.1),
+      weight: 1.0,
+    }
+  }
+
   /// `palette` with its surfaces moved `weight` of the way to the tone. The accent, the text and
   /// the glyph colours are the palette's own.
   pub fn apply(&self, palette: &Palette) -> Palette {
@@ -659,17 +674,20 @@ impl Surround {
   }
 
   /// This frame's tone. `track` is the palette the Lyrics backdrop is made from (none when it
-  /// has no cover or the colouring is Off). Wakes the window while the fade runs.
+  /// has no cover or the colouring is Off); `mean` is the mean colour of the backdrop image once
+  /// it is made (`Covers::backdrop_mean`), which the tone follows instead of the palette. Wakes
+  /// the window while the fade runs.
   pub fn frame(
     &mut self,
     ctx: &egui::Context,
     lyrics_visible: bool,
     track: Option<&Palette>,
+    mean: Option<Color32>,
     now: Instant,
   ) -> Tone {
     let wanted = choose_surround(Source::Track, lyrics_visible, track.is_some()) == Source::Lyrics;
     let target = match (wanted, track) {
-      (true, Some(track)) => Tone::of_lyrics(track),
+      (true, Some(track)) => mean.map_or_else(|| Tone::of_lyrics(track), Tone::of_backdrop),
       // Leaving keeps the colours and only lets go of them, so they do not move on the way out.
       _ => Tone {
         weight: 0.0,
@@ -1056,12 +1074,12 @@ mod tests {
     let t0 = Instant::now();
     let ctx = egui::Context::default();
     let mut surround = Surround::new(t0);
-    let off = surround.frame(&ctx, false, Some(&green), t0);
+    let off = surround.frame(&ctx, false, Some(&green), None, t0);
     assert_eq!(off.apply(&green), green);
     let settled = t0 + Duration::from_secs(1);
-    surround.frame(&ctx, true, Some(&green), t0);
+    surround.frame(&ctx, true, Some(&green), None, t0);
     let on = surround
-      .frame(&ctx, true, Some(&green), settled)
+      .frame(&ctx, true, Some(&green), None, settled)
       .apply(&green);
     assert!(
       lum(on.window_top) < lum(green.window_top) / 2,
@@ -1091,17 +1109,68 @@ mod tests {
     assert!(lum(Tone::of_lyrics(&bright).top) >= lum(Tone::of_lyrics(&dim).top));
   }
 
+  /// The mean `Covers` reports for a backdrop that is one flat colour.
+  fn mean_of(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+  }
+
+  #[test]
+  fn the_tone_is_the_backdrops_mean_under_the_page_veil_and_a_bright_cover_gives_a_brighter_one() {
+    let mean = mean_of(150, 120, 60);
+    let tone = Tone::of_backdrop(mean);
+    let under = |alpha: u8| style::over(Color32::from_black_alpha(alpha), mean);
+    let close = |a: Color32, b: Color32| {
+      [
+        a.r().abs_diff(b.r()),
+        a.g().abs_diff(b.g()),
+        a.b().abs_diff(b.b()),
+      ]
+      .into_iter()
+      .all(|d| d <= 2)
+    };
+    assert!(close(tone.top, under(0xa6)) && close(tone.bottom, under(0xcc)));
+    assert!(close(tone.card_left, under(0xb3)));
+    let dark = Tone::of_backdrop(mean_of(40, 30, 20));
+    assert!(lum(tone.top) > lum(dark.top) && lum(tone.bottom) > lum(dark.bottom));
+  }
+
+  #[test]
+  fn the_palette_tone_is_used_until_the_backdrop_mean_is_there_and_then_fades_to_it_and_settles() {
+    let green = palette_of(&flat(40, 160, 90));
+    let mean = mean_of(200, 190, 180);
+    let t0 = Instant::now();
+    let ctx = egui::Context::default();
+    let mut surround = Surround::new(t0);
+    surround.frame(&ctx, true, Some(&green), None, t0);
+    let t1 = t0 + NAVIGATION_FADE;
+    let before = surround.frame(&ctx, true, Some(&green), None, t1);
+    assert_eq!(before.apply(&green), Tone::of_lyrics(&green).apply(&green));
+    // The mean arrives: the tone moves to it with the playback fade, then asks for no frame.
+    surround.frame(&ctx, true, Some(&green), Some(mean), t1);
+    assert!(surround.running(t1 + Duration::from_millis(1999)));
+    assert!(!surround.running(t1 + PLAYBACK_FADE));
+    let done = surround.frame(&ctx, true, Some(&green), Some(mean), t1 + PLAYBACK_FADE);
+    assert_eq!(done.apply(&green), Tone::of_backdrop(mean).apply(&green));
+    // Frames after that change nothing and request nothing.
+    let later = t1 + PLAYBACK_FADE * 3;
+    assert_eq!(
+      surround.frame(&ctx, true, Some(&green), Some(mean), later),
+      done
+    );
+    assert!(!surround.running(later));
+  }
+
   #[test]
   fn the_tone_fades_in_and_out_with_the_navigation_fade_and_ends_exactly_at_its_target() {
     let green = palette_of(&flat(40, 160, 90));
     let t0 = Instant::now();
     let ctx = egui::Context::default();
     let mut surround = Surround::new(t0);
-    surround.frame(&ctx, false, Some(&green), t0);
-    surround.frame(&ctx, true, Some(&green), t0);
+    surround.frame(&ctx, false, Some(&green), None, t0);
+    surround.frame(&ctx, true, Some(&green), None, t0);
     assert!(surround.running(t0));
     let mid = surround
-      .frame(&ctx, true, Some(&green), t0 + NAVIGATION_FADE / 2)
+      .frame(&ctx, true, Some(&green), None, t0 + NAVIGATION_FADE / 2)
       .apply(&green);
     assert!(
       mid.window_top != green.window_top
@@ -1113,17 +1182,19 @@ mod tests {
       "no repaint is asked for once it arrived"
     );
     assert_eq!(
-      surround.frame(&ctx, true, Some(&green), end).apply(&green),
+      surround
+        .frame(&ctx, true, Some(&green), None, end)
+        .apply(&green),
       Tone::of_lyrics(&green).apply(&green)
     );
     // Leaving restores the previous colours exactly.
-    surround.frame(&ctx, false, Some(&green), end);
+    surround.frame(&ctx, false, Some(&green), None, end);
     assert!(surround.running(end));
     let back = end + NAVIGATION_FADE;
     assert!(!surround.running(back));
     assert_eq!(
       surround
-        .frame(&ctx, false, Some(&green), back)
+        .frame(&ctx, false, Some(&green), None, back)
         .apply(&green),
       green
     );
@@ -1138,15 +1209,15 @@ mod tests {
     let t0 = Instant::now();
     let ctx = egui::Context::default();
     let mut surround = Surround::new(t0);
-    surround.frame(&ctx, true, Some(&a), t0);
+    surround.frame(&ctx, true, Some(&a), None, t0);
     let t1 = t0 + NAVIGATION_FADE;
-    surround.frame(&ctx, true, Some(&a), t1);
+    surround.frame(&ctx, true, Some(&a), None, t1);
     assert!(!surround.running(t1));
-    surround.frame(&ctx, true, Some(&b), t1);
+    surround.frame(&ctx, true, Some(&b), None, t1);
     assert!(surround.running(t1 + Duration::from_millis(1999)));
     assert!(!surround.running(t1 + PLAYBACK_FADE));
     let done = surround
-      .frame(&ctx, true, Some(&b), t1 + PLAYBACK_FADE)
+      .frame(&ctx, true, Some(&b), None, t1 + PLAYBACK_FADE)
       .apply(&b);
     assert_eq!(done, Tone::of_lyrics(&b).apply(&b));
   }
@@ -1159,7 +1230,7 @@ mod tests {
     let ctx = egui::Context::default();
     let mut surround = Surround::new(t0);
     for ms in [0, 100, 5000] {
-      let tone = surround.frame(&ctx, true, None, t0 + Duration::from_millis(ms));
+      let tone = surround.frame(&ctx, true, None, None, t0 + Duration::from_millis(ms));
       assert_eq!(tone.apply(&p), p);
       assert!(!surround.running(t0 + Duration::from_millis(ms)));
     }

@@ -337,10 +337,15 @@ pub fn show(
     && !state.player_showing(view)
     && !state.fullscreen.is_on()
     && *state.content.pages.nav.current() == Page::Lyrics;
+  // The mean colour of the backdrop image the page draws (a lookup: it was made with the image).
+  let mean = lyrics_visible
+    .then(|| view.playback.item.as_ref()?.image_url.as_deref())
+    .flatten()
+    .and_then(|url| covers.backdrop_mean(url));
   let tone = state
     .surround
     .get_or_insert_with(|| Surround::new(at))
-    .frame(ui.ctx(), lyrics_visible, theme.track.as_ref(), at);
+    .frame(ui.ctx(), lyrics_visible, theme.track.as_ref(), mean, at);
   let themed = Theme {
     app: tone.apply(&theme.app),
     page: tone.apply(&theme.page),

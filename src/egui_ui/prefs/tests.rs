@@ -820,3 +820,57 @@ fn a_click_on_a_smoothing_step_asks_for_it() {
     vec![Command::VizSmoothing(VizSmoothing::Medium)]
   );
 }
+
+#[test]
+fn the_smoothing_control_sits_on_its_labels_line_like_the_other_rows() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let label = h.text("Visualizer smoothing").unwrap();
+  let low = h.text("Low").unwrap();
+  assert!(
+    (label.center().y - low.center().y).abs() < 30.0,
+    "the control wrapped under its label: label {label:?}, control {low:?}"
+  );
+  assert!(h.has("Medium") && h.has("High") && h.has("Off"));
+}
+
+#[test]
+fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its_scrim() {
+  use crate::egui_ui::keys::{self, Cmd};
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  // The click lands on the scrim (it takes the focus there) and asks to close the sheet.
+  h.click(BESIDE);
+  let space = |pressed| Event::Key {
+    key: egui::Key::Space,
+    physical_key: Some(egui::Key::Space),
+    pressed,
+    repeat: false,
+    modifiers: Modifiers::NONE,
+  };
+  let mut asked = Vec::new();
+  for events in [vec![space(false)], vec![space(true)]] {
+    h.time += 0.1;
+    let input = RawInput {
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+      time: Some(h.time),
+      events,
+      ..Default::default()
+    };
+    let env = Env {
+      colouring: h.colouring,
+      lyrics_offset_ms: h.offset_ms,
+      viz_style: h.viz_style,
+      smoothing: h.smoothing,
+      page: &h.page,
+      resolved: h.resolved,
+    };
+    let mut output = h.ctx.run_ui(input, |ui| {
+      // The shell polls the keys before it draws the sheet.
+      asked.extend(keys::poll(ui.ctx(), false));
+      show(ui.ctx(), &h.view, &mut h.state, &Palette::NEUTRAL, &env);
+    });
+    output.textures_delta.clear();
+  }
+  assert_eq!(asked, vec![Cmd::PlayPause]);
+}

@@ -9,7 +9,7 @@ use super::covers::Fetcher;
 use super::fnv1a;
 use crate::egui_ui::style::Palette;
 use crate::egui_ui::theme;
-use eframe::egui;
+use eframe::egui::{self, Color32};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -150,6 +150,8 @@ fn backdrop_key(url: &str) -> Key {
 struct State {
   store: TextureStore<Key, egui::TextureHandle>,
   palettes: HashMap<Key, Palette>,
+  /// The mean colour of each finished backdrop, made with it (see `Covers::backdrop_mean`).
+  means: HashMap<Key, Color32>,
   inflight: HashSet<Key>,
   failed: HashMap<Key, Instant>,
 }
@@ -177,6 +179,7 @@ impl Covers {
       state: Mutex::new(State {
         store: TextureStore::new(texture_cap),
         palettes: HashMap::new(),
+        means: HashMap::new(),
         inflight: HashSet::new(),
         failed: HashMap::new(),
       }),
@@ -250,6 +253,14 @@ impl Covers {
     None
   }
 
+  /// The mean colour of the backdrop of `url`, once the backdrop is made. Computed with it on
+  /// the worker, so a frame only looks it up; it asks for nothing (`backdrop` does).
+  pub fn backdrop_mean(&self, url: &str) -> Option<Color32> {
+    let (inner, _) = self.0.as_ref()?;
+    let state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.means.get(&backdrop_key(url)).copied()
+  }
+
   /// The palette of the cover at `url` when it is extracted. Otherwise `None`, and the work
   /// (fetch, decode to 72x72, extract) starts on a worker; the window is repainted when it is
   /// done. Cached by URL, so a frame never decodes an image.
@@ -308,7 +319,15 @@ fn work(inner: &Inner, jobs: &Mutex<Receiver<Job>>) {
     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
     state.inflight.remove(&job.key);
     match loaded {
-      Ok(handle) => {
+      Ok((handle, mean)) => {
+        if let Some(mean) = mean {
+          if state.means.len() >= PALETTE_CAP {
+            if let Some(victim) = state.means.keys().next().copied() {
+              state.means.remove(&victim);
+            }
+          }
+          state.means.insert(job.key, mean);
+        }
         let bytes = handle.byte_size();
         let frame = inner.ctx.cumulative_frame_nr();
         state.store.insert(job.key, handle, bytes, frame);
@@ -339,7 +358,8 @@ fn load_palette(inner: &Inner, job: &Job) -> Result<Palette, String> {
   Ok(theme::palette_of(sample.as_raw()))
 }
 
-fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {
+/// The texture, and for a backdrop its mean colour.
+fn load(inner: &Inner, job: &Job) -> Result<(egui::TextureHandle, Option<Color32>), String> {
   let bytes = inner
     .fetcher
     .bytes(&job.url)
@@ -356,7 +376,8 @@ fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {
       return Err(e);
     }
   };
-  Ok(inner.ctx.load_texture(
+  let mean = job.backdrop.then(|| mean_colour(&image));
+  let texture = inner.ctx.load_texture(
     format!(
       "{}:{}",
       if job.backdrop { "backdrop" } else { "cover" },
@@ -364,7 +385,21 @@ fn load(inner: &Inner, job: &Job) -> Result<egui::TextureHandle, String> {
     ),
     image,
     egui::TextureOptions::LINEAR,
-  ))
+  );
+  Ok((texture, mean))
+}
+
+/// The average colour of an image (opaque pixels, so a plain mean of the channels).
+pub fn mean_colour(image: &egui::ColorImage) -> Color32 {
+  let n = image.pixels.len().max(1) as u64;
+  let sum = image.pixels.iter().fold([0u64; 3], |sum, px| {
+    [
+      sum[0] + u64::from(px.r()),
+      sum[1] + u64::from(px.g()),
+      sum[2] + u64::from(px.b()),
+    ]
+  });
+  Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8)
 }
 
 /// The side of the square the lyrics backdrop is made at (the mock's `blurUrl` canvas).
@@ -469,6 +504,26 @@ mod tests {
     store.insert(1, 2, 300, 1);
     assert_eq!(store.bytes(), 300);
     assert_eq!(store.get(&1, 1), Some(2));
+  }
+
+  #[test]
+  fn the_mean_colour_of_a_backdrop_follows_the_covers_brightness() {
+    let png = |value: u8| {
+      let mut out = Vec::new();
+      let mut flat = image::RgbaImage::new(40, 40);
+      for px in flat.pixels_mut() {
+        *px = image::Rgba([value, value, value, 255]);
+      }
+      image::DynamicImage::ImageRgba8(flat)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+      out
+    };
+    let bright = mean_colour(&blurred(&png(240)).unwrap());
+    let dark = mean_colour(&blurred(&png(30)).unwrap());
+    assert!(bright.r() > dark.r() + 80, "{bright:?} vs {dark:?}");
+    // The backdrop dims the cover to 60 %.
+    assert!(bright.r().abs_diff(144) <= 2, "{bright:?}");
   }
 
   #[test]

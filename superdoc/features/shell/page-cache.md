@@ -12,16 +12,16 @@
 
 ## What is saved and when
 
-`publish.rs:Publisher`: playback (with the playhead, `SavedPlayback`) on change and at `finish`; queue, history, home, library on change; a collection page when it opens (its first rows) and again once complete (`!has_more`), not after every page of a long playlist (it would be encoded dozens of times). The probe window writes nothing.
+`publish.rs:Publisher`: playback (with the playhead, `SavedPlayback`) on change and at `finish`, but never an item-less engine view (the remembered track must survive an idle engine); queue, history, home, library on change; a collection page when it opens (its first rows) and again once complete (`!has_more`), not after every page of a long playlist (it would be encoded dozens of times). The probe window writes nothing.
 
 ## What is read and when
 
-- **At startup**, before the engine exists (`mod.rs` -> `publish::restore`): playback (shown paused at the saved position), queue, history, home and library fill the snapshot with `stale` flags set, which dim the views until the engine answers.
+- **At startup**, before the engine exists (`mod.rs` -> `publish::restore`): playback (shown paused at the saved position), queue, history, home and library fill the snapshot with `stale` flags set, which dim the views until the engine answers. A fresh engine view replaces a stale one, except an item-less playback view: that keeps the remembered track, paused and stale, and the first view with an item replaces it ([now-column.md](now-column.md), "The remembered last played state at start").
 - **On opening a collection page**: `Command::Restore(PageKey)` makes the window read the file on a thread of its own and push it into `snapshot.cached` as `Cached { view, stale }` (at most `CACHED_PAGES` = 6 kept). The engine's own content wins if it arrived first (offline, where no engine will confirm it, the page also merges its liked ids and counts as fresh). The remembered last page uses the same path after a restart ([settings-and-remembered-state.md](settings-and-remembered-state.md)).
 
 ## Tests that pin it
 
-`cache/pages.rs`: a snapshot survives a restart, a wrong version or broken content is ignored and removed, the debounced writer writes the latest value and flushes on shutdown, an unchanged page is not rewritten, collection pages are bounded and never push the singleton pages out, a disabled cache loads and stores nothing. `publish.rs`: queue and history survive a restart, a restored playback is paused at the saved position and stale, a fresh view clears the stale mark, home and library survive stale and are replaced quietly, an opened playlist is saved and comes back stale. `mod.rs` window tests: the remembered page and its held commands.
+`cache/pages.rs`: a snapshot survives a restart, a wrong version or broken content is ignored and removed, the debounced writer writes the latest value and flushes on shutdown, an unchanged page is not rewritten, collection pages are bounded and never push the singleton pages out, a disabled cache loads and stores nothing. `publish.rs`: queue and history survive a restart, a restored playback is paused at the saved position and stale, a fresh view with an item replaces it and clears the stale mark while an idle engine keeps the remembered track and does not overwrite the saved one (`an_idle_engine_keeps_the_remembered_track_paused_and_does_not_overwrite_the_saved_one`, `real_playback_replaces_the_remembered_track_and_clears_the_stale_marks`), home and library survive stale and are replaced quietly, an opened playlist is saved and comes back stale. `mod.rs` window tests: the remembered page and its held commands.
 
 ## Known limits
 

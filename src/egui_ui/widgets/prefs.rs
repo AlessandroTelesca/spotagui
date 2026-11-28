@@ -160,6 +160,12 @@ pub fn is_stacked(width: f32, control_width: f32, name_only: bool) -> bool {
   width < STACK_BELOW || width - control_width - ROW_GAP < label_min
 }
 
+/// The widest control a row `width` wide can hold next to a name and a description without
+/// stacking.
+pub fn control_room(width: f32) -> f32 {
+  width - ROW_GAP - LABEL_MIN
+}
+
 /// A quiet raised block (the notice, the startup question): the fill tone, radius 12, padding 14.
 pub fn card<R>(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
   egui::Frame::new()
