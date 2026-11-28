@@ -236,6 +236,27 @@ impl State {
     self.scroll = (self.scroll - delta).clamp(0.0, max_scroll);
   }
 
+  /// A page key: the view goes to `target` (a glide when the lines are synced) and following
+  /// pauses, exactly as after a turn of the wheel.
+  pub fn page_to(&mut self, target: f32, max_scroll: f32, time: f64, glide: bool) {
+    let target = target.clamp(0.0, max_scroll);
+    if (target - self.scroll).abs() < 0.5 {
+      return;
+    }
+    self.follow = false;
+    self.resumed = false;
+    if glide {
+      self.glide = Some(Glide {
+        from: self.scroll,
+        to: target,
+        since: time,
+      });
+    } else {
+      self.glide = None;
+      self.scroll = target;
+    }
+  }
+
   /// A click on a line: seek to it (the command), keep what was asked on screen until the
   /// engine catches up, and follow again.
   fn clicked(
@@ -473,6 +494,13 @@ fn lines(
     by += ui.input(|input| input.smooth_scroll_delta.y);
   }
   state.scrolled(by, max_scroll);
+  // PageUp, PageDown, Home and End (about nine tenths of the view a page).
+  if let Some(mv) = crate::egui_ui::pagescroll::take_move_for(&ctx, area) {
+    let target =
+      crate::egui_ui::pagescroll::key_target(mv, state.scroll, max_scroll, view_height, None);
+    state.page_to(target, max_scroll, time, synced);
+    ctx.request_repaint();
+  }
   if synced {
     let target = layout.centred(active.unwrap_or(0), view_height);
     state.follow_step(active, target, max_scroll, time);
@@ -783,6 +811,45 @@ mod tests {
     // A new aim mid-way starts from where it is.
     tween.aim(0.0, 10.4);
     assert!((tween.value(10.4) - mid).abs() < 1e-4);
+  }
+
+  #[test]
+  fn a_page_key_moves_the_view_nine_tenths_of_a_page_and_pauses_following_like_the_wheel() {
+    use crate::egui_ui::pagescroll::{key_target, Move};
+    let mut state = State::default();
+    state.follow_step(Some(3), 300.0, 2000.0, 1.0);
+    assert_eq!(state.scroll, 300.0);
+    let target = key_target(Move::PageDown, state.scroll, 2000.0, 500.0, None);
+    assert_eq!(target, 750.0);
+    state.page_to(target, 2000.0, 2.0, true);
+    assert!(state.is_paused(), "following pauses");
+    state.follow_step(Some(4), 360.0, 2000.0, 2.0 + SCROLL_SECONDS + 0.1);
+    assert_eq!(
+      state.scroll, 750.0,
+      "it got there, and the line changing did not pull it back"
+    );
+    // Home and End are the ends; a view already there does nothing; an unsynced page jumps.
+    state.page_to(
+      key_target(Move::Top, 750.0, 2000.0, 500.0, None),
+      2000.0,
+      5.0,
+      false,
+    );
+    assert_eq!(state.scroll, 0.0);
+    state.page_to(
+      key_target(Move::Top, 0.0, 2000.0, 500.0, None),
+      2000.0,
+      6.0,
+      true,
+    );
+    assert!(state.glide.is_none());
+    state.page_to(
+      key_target(Move::Bottom, 0.0, 2000.0, 500.0, None),
+      2000.0,
+      7.0,
+      false,
+    );
+    assert_eq!(state.scroll, 2000.0);
   }
 
   #[test]

@@ -110,6 +110,21 @@ pub fn take_keys(ctx: &Context) {
   }
 }
 
+/// A page that scrolls itself (the Lyrics page) takes the pending key, when the pointer is not
+/// over another part of the window than the page's side of it (the left column's lists have
+/// their own keys). The page puts the result through [`key_target`].
+pub fn take_move_for(ctx: &Context, area: Rect) -> Option<Move> {
+  let pointer = ctx.input(|input| input.pointer.hover_pos());
+  if pointer.is_some_and(|at| at.x < area.left() || at.y < area.top()) {
+    return None;
+  }
+  ctx.data_mut(|data| {
+    let found = data.get_temp::<Move>(pending_id());
+    data.remove::<Move>(pending_id());
+    found
+  })
+}
+
 /// What the window remembers of one scroll area.
 #[derive(Debug, Clone, Copy, Default)]
 struct Tween {
