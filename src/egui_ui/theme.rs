@@ -698,7 +698,8 @@ impl Surround {
     self.tone.shown(now)
   }
 
-  pub fn running(&self, now: Instant) -> bool {
+  #[cfg(test)]
+  fn running(&self, now: Instant) -> bool {
     self.tone.running(now)
   }
 }
