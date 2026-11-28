@@ -174,7 +174,6 @@ pub fn artists_line(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
   use super::*;
   use crate::core::plugin_api::ArtistRef;
@@ -255,7 +254,7 @@ mod tests {
         title_line(
           ui,
           TITLE_BOX,
-          Id::new("t"),
+          Id::unique("t"),
           view,
           &palette,
           "A Song",
@@ -269,7 +268,7 @@ mod tests {
         end = artists_line(
           ui,
           ARTIST_BOX,
-          Id::new("a"),
+          Id::unique("a"),
           view,
           &palette,
           "First Band, Second Act",

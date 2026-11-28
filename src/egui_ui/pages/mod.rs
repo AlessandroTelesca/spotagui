@@ -288,8 +288,10 @@ pub fn show(
     out.commands.extend(state.forward(view, at));
   }
   let page = state.nav.current().clone();
-  let busy = is_busy(&page, view);
+  let loading = view.status.loading;
+  let busy = is_busy(&page, view) || loading;
   let sync_text = strip::sync_text(
+    loading,
     busy,
     *view.phase == Phase::Running,
     view.connection.spotify_connected,

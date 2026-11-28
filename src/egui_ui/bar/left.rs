@@ -10,7 +10,7 @@ use crate::egui_ui::now::playing::{self, Out};
 use crate::egui_ui::now::words;
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{cover, Icon, IconButton, Tone};
-use eframe::egui::{self, vec2, Id, Layout, Rect, Sense, Ui};
+use eframe::egui::{self, vec2, Id, Rect, Sense, Ui};
 use std::time::Instant;
 
 const PAD_LEFT: f32 = 16.0;
@@ -269,7 +269,6 @@ fn artist_row(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
   use super::*;
   use eframe::egui::{Context, Pos2};
@@ -301,7 +300,7 @@ mod tests {
         out = Some(artist_row(
           ui,
           block,
-          Id::new("t"),
+          Id::unique("t"),
           &view,
           &Palette::NEUTRAL,
           quality,

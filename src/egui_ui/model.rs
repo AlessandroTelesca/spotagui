@@ -533,7 +533,12 @@ pub struct SearchView {
 /// The engine's quiet status line and the live API error.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusView {
+  /// The engine's message, unless it is a loading one (those are `loading`).
   pub message: Option<String>,
+  /// The engine says it is loading something ("Loading <playlist>…"): the strip's sync pill
+  /// says so instead of a line on the page.
+  #[serde(default)]
+  pub loading: bool,
   pub is_error: bool,
   pub api_error: String,
   /// The engine offers Soloist after librespot failed several tracks in a row.

@@ -13,7 +13,7 @@ use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
 use super::settings::Colouring;
 use super::theme::{Surround, Theme};
-use super::{bar, cheat, content, now, prefs, style};
+use super::{bar, cheat, content, now, prefs, style, toast};
 use crate::core::action::Action;
 use eframe::egui::{
   vec2, Area, CentralPanel, Color32, Context, Id, Margin, Order, Panel, Popup, Rect, Sense, Stroke,
@@ -70,9 +70,25 @@ pub struct State {
   tint: Option<(Color32, Color32)>,
   /// The Lyrics page's dark tone for the surfaces round it, fading in and out.
   surround: Option<Surround>,
+  /// What the engine says happened, as a pill above the bar.
+  toast: toast::Toast,
 }
 
 impl State {
+  /// The toast, centred over the part of the window right of `left`, `lift` above its bottom edge.
+  fn show_toast(
+    &mut self,
+    ctx: &Context,
+    palette: &style::Palette,
+    view: &Snapshot,
+    left: f32,
+    lift: f32,
+  ) {
+    let screen = ctx.content_rect();
+    let at = eframe::egui::pos2((left + screen.right()) / 2.0, screen.bottom() - lift);
+    self.toast.show(ctx, palette, &view.status, at);
+  }
+
   /// The pages (and their search box) are what the content area shows, not the boot screen.
   fn pages_showing(&self, view: &Snapshot) -> bool {
     *view.phase == Phase::Running && view.onboarding.pending.is_none()
@@ -388,6 +404,9 @@ pub fn show(
     state.fullscreen.show(ui, view, covers, &lyrics, viz, at);
     if state.fullscreen.is_on() {
       fullscreen_bar(ui, view, state, covers, palette, at, &mut commands);
+      // Above the progress line, and above the bar while it is shown.
+      let lift = 30.0 + (BAR_HEIGHT + toast::BAR_GAP - 30.0) * state.fullscreen.controls_amount();
+      state.show_toast(ui.ctx(), palette, view, 0.0, lift);
       if state.cheat && cheat::show(ui.ctx(), palette) {
         state.cheat = false;
       }
@@ -421,6 +440,7 @@ pub fn show(
         ));
       });
     state.finish_small(view, at, ui.ctx(), &mut commands);
+    state.show_toast(ui.ctx(), palette, view, 0.0, toast::BAR_GAP);
     state.typing = false;
     return commands;
   }
@@ -519,6 +539,14 @@ pub fn show(
     }
   }
   state.apply_pick(ui.ctx());
+  let (left, under) = if !state.form.is_small() {
+    (left_width(ui.ctx().content_rect().width()), BAR_HEIGHT)
+  } else if state.pages_showing(view) {
+    (0.0, bar::small::STRIP_HEIGHT)
+  } else {
+    (0.0, 0.0)
+  };
+  state.show_toast(ui.ctx(), palette, view, left, under + toast::BAR_GAP);
   for cmd in state
     .content
     .pages

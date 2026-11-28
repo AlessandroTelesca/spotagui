@@ -31,6 +31,7 @@ mod shell;
 mod soloist;
 mod style;
 mod theme;
+mod toast;
 mod trace;
 pub mod viz;
 pub mod volume;

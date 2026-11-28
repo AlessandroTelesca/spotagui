@@ -1052,13 +1052,20 @@ fn queue_view(app: &App) -> QueueView {
 }
 
 fn status_view(app: &App) -> StatusView {
+  let loading = !app.status_message_is_error() && app.status_message().is_some_and(is_loading);
   StatusView {
-    message: app.status_message().map(str::to_owned),
+    message: app.status_message().filter(|_| !loading).map(str::to_owned),
+    loading,
     is_error: app.status_message_is_error(),
     api_error: app.api_error().to_owned(),
     soloist_offer: app.soloist_offer_shows(),
     soloist_pairing: app.soloist_pairing_device().map(str::to_owned),
   }
+}
+
+/// Whether a status message only says something is loading ("Loading <playlist>…").
+fn is_loading(message: &str) -> bool {
+  message.starts_with("Loading")
 }
 
 /// The party as the engine holds it. A failure to start or join has no field of its own: the
