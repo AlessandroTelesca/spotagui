@@ -16,9 +16,17 @@ pub const MAX_NAME: usize = 100;
 /// The width of the card.
 const WIDTH: f32 = 380.0;
 
+/// The longest description Spotify takes, in characters.
+pub const MAX_DESCRIPTION: usize = 300;
+
 /// The name the text stands for: trimmed, cut at [`MAX_NAME`] characters, `None` when blank.
 pub fn clean(text: &str) -> Option<String> {
-  let name: String = text.trim().chars().take(MAX_NAME).collect();
+  clean_to(text, MAX_NAME)
+}
+
+/// [`clean`] with another length limit.
+pub fn clean_to(text: &str, max: usize) -> Option<String> {
+  let name: String = text.trim().chars().take(max).collect();
   let name = name.trim_end().to_owned();
   (!name.is_empty()).then_some(name)
 }
@@ -43,13 +51,22 @@ pub struct Events {
 }
 
 /// Cancel wins over confirm; a blank name cannot be confirmed (Enter and the button do nothing).
+#[cfg(test)]
 pub fn decide(text: &str, events: Events) -> Answer {
+  decide_with(text, events, false, MAX_NAME)
+}
+
+/// [`decide`] for a field that may be left empty (`allow_blank`: a description is cleared by
+/// confirming nothing) and has its own length limit.
+pub fn decide_with(text: &str, events: Events, allow_blank: bool, max: usize) -> Answer {
   if events.cancel {
     return Answer::Cancel;
   }
   if events.enter || events.confirm_clicked {
-    if let Some(name) = clean(text) {
-      return Answer::Confirm(name);
+    match clean_to(text, max) {
+      Some(name) => return Answer::Confirm(name),
+      None if allow_blank => return Answer::Confirm(String::new()),
+      None => {}
     }
   }
   Answer::Open
@@ -62,6 +79,10 @@ pub struct NameDialog {
   pub confirm: &'static str,
   pub hint: &'static str,
   pub text: String,
+  /// Confirming an empty field is an answer (a description cleared).
+  pub allow_blank: bool,
+  /// The most characters the field takes.
+  pub max: usize,
   id: Id,
 }
 
@@ -78,7 +99,18 @@ impl NameDialog {
       confirm,
       hint,
       text: initial.to_owned(),
+      allow_blank: false,
+      max: MAX_NAME,
       id: Id::unique("name-dialog"),
+    }
+  }
+
+  /// A dialog for the description: it may be emptied and takes [`MAX_DESCRIPTION`] characters.
+  pub fn description(initial: &str) -> Self {
+    NameDialog {
+      allow_blank: true,
+      max: MAX_DESCRIPTION,
+      ..NameDialog::new("Edit description", "Save", "Description", initial)
     }
   }
 
@@ -117,7 +149,7 @@ impl NameDialog {
           true,
           WIDTH - 50.0,
         );
-        if let Some((end, _)) = self.text.char_indices().nth(MAX_NAME) {
+        if let Some((end, _)) = self.text.char_indices().nth(self.max) {
           self.text.truncate(end);
         }
         if !field.has_focus() && !field.lost_focus() {
@@ -126,7 +158,7 @@ impl NameDialog {
         events.enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
         ui.add_space(16.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-          let ready = clean(&self.text).is_some();
+          let ready = self.allow_blank || clean_to(&self.text, self.max).is_some();
           events.confirm_clicked =
             prefs::pill_button(ui, palette, self.confirm, ready, prefs::Pill::Primary).clicked();
           events.cancel |=
@@ -134,7 +166,7 @@ impl NameDialog {
         });
       });
     events.cancel |= modal.should_close();
-    decide(&self.text, events)
+    decide_with(&self.text, events, self.allow_blank, self.max)
   }
 }
 
@@ -187,6 +219,28 @@ mod tests {
   fn escape_or_cancel_closes_and_wins_over_a_confirm_in_the_same_frame() {
     assert_eq!(decide("Road", pressed(false, false, true)), Answer::Cancel);
     assert_eq!(decide("Road", pressed(true, true, true)), Answer::Cancel);
+  }
+
+  #[test]
+  fn a_description_dialog_confirms_an_empty_field_as_a_clear_and_cuts_at_its_own_limit() {
+    let mut dialog = NameDialog::description("old words");
+    assert_eq!(dialog.text, "old words");
+    assert!(dialog.allow_blank);
+    assert_eq!(
+      decide_with("  ", pressed(true, false, false), true, MAX_DESCRIPTION),
+      Answer::Confirm(String::new())
+    );
+    assert_eq!(
+      decide_with("  ", pressed(true, false, false), false, MAX_NAME),
+      Answer::Open
+    );
+    dialog.text = "é".repeat(MAX_DESCRIPTION + 20);
+    let Answer::Confirm(text) =
+      decide_with(&dialog.text, pressed(true, false, false), true, dialog.max)
+    else {
+      panic!("confirms")
+    };
+    assert_eq!(text.chars().count(), MAX_DESCRIPTION);
   }
 
   #[test]

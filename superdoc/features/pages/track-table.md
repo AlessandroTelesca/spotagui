@@ -43,6 +43,10 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 
 `sorting_by_a_column_orders_the_rows_and_a_second_click_reverses_them`, `filtering_keeps_the_rows_holding_every_word_in_the_title_artists_or_album`, `double_clicking_a_row_of_an_untouched_playlist_plays_it_inside_its_context`, `a_sorted_or_filtered_list_plays_the_uris_in_the_order_shown_from_the_row`, `a_middle_click_or_the_queue_button_queues_the_track_and_an_episode_by_its_uri`, `the_heart_saves_the_track_and_adding_names_the_playlist_and_the_track`, `removing_sends_the_tracks_position_in_the_playlist_and_only_from_an_editable_one`, `the_album_column_goes_when_the_table_is_narrow_and_the_title_takes_its_room`, `the_number_column_is_sized_from_the_row_count_and_never_shifts_within_a_list`, `an_album_row_shows_its_track_number_and_other_rows_their_place_in_the_list`, `at_360_wide_every_column_including_time_ends_inside_the_row`, `a_click_on_the_hover_play_slot_plays_that_row_as_a_double_click_would`, `the_slot_of_the_playing_row_toggles_playback_instead_of_restarting_it`, `a_row_menu_knows_its_place_and_its_removal_position`, `the_hash_header_shows_no_arrow_in_the_default_order_and_the_others_show_the_sorted_one`, `a_paused_playing_row_shows_its_number_lit_and_only_a_playing_one_shows_the_bars`, `an_artists_popular_list_has_no_header_row_so_its_first_row_starts_at_the_top`; `model.rs` `tests`: `a_row_without_a_cover_of_its_own_falls_back_to_the_page_picture_only_on_album_and_show_pages`. The pointer tests drive a headless egui context through `Rig` in the same file.
 
+## List keys
+
+`Props.keys` carries the page's Delete / Ctrl+C / Ctrl+X / Ctrl+V result out of the table (`table::keyed`, `delete_rows`); the page sends the commands. Rules and tests: [track-clipboard.md](track-clipboard.md).
+
 ## Header colour
 
 The header row blends into the page: `table.rs:head_fill` mixes `window_top` to `window_bottom`

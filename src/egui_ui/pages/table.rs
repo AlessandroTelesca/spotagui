@@ -13,6 +13,7 @@ use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
 use crate::egui_ui::model::{Card, CollectionView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
+use crate::egui_ui::widgets::clip::{self, Keyed, Press};
 use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
 use crate::egui_ui::widgets::{dnd, middle_click_command, paint_cover, Icon, IconButton, Tone};
@@ -214,6 +215,105 @@ pub fn remove(view: &CollectionView, index: usize) -> Option<Command> {
   }))
 }
 
+/// The Spotify track uris of the `rows` (indexes into the view), in the order given.
+fn track_uris(view: &CollectionView, rows: &[usize]) -> Vec<String> {
+  rows
+    .iter()
+    .filter_map(|&row| view.tracks.get(row)?.uri.clone())
+    .filter(|uri| uri.starts_with("spotify:track:"))
+    .collect()
+}
+
+/// What Delete does to the selected `rows`: an own playlist takes them out (the last position
+/// first, so the positions still to go stay true, and one "Removed N tracks" notice), the liked
+/// songs unlike them; nothing anywhere else. Empty when nothing can go.
+pub fn delete_rows(view: &CollectionView, rows: &[usize]) -> Vec<Command> {
+  let mut commands = Vec::new();
+  if view.kind == Kind::Playlist && view.editable {
+    let mut rows: Vec<usize> = rows.to_vec();
+    let position = |row: usize| {
+      view
+        .positions
+        .as_ref()
+        .and_then(|all| all.get(row))
+        .copied()
+    };
+    rows.sort_by_key(|&row| std::cmp::Reverse(position(row)));
+    commands.extend(rows.iter().filter_map(|&row| remove(view, row)));
+  } else if view.kind == Kind::Liked {
+    commands.extend(
+      track_uris(view, rows)
+        .into_iter()
+        .map(|uri| Command::act(Action::ToggleSaveTrack(uri))),
+    );
+  }
+  if !commands.is_empty() {
+    commands.push(clip::removed_notice(
+      commands
+        .iter()
+        .filter(|c| matches!(c, Command::Act(_)))
+        .count(),
+    ));
+  }
+  commands
+}
+
+/// What a list key does on a collection page with the selected `rows` (indexes into the view):
+/// Delete removes (see [`delete_rows`]), Ctrl+C copies the tracks, Ctrl+X copies then removes
+/// where Delete would, Ctrl+V in an own playlist inserts the copied tracks after the last
+/// selected row (at the end with no selection), in one request: the engine splits it into
+/// requests of 100.
+pub fn keyed(view: &CollectionView, rows: &[usize], held: &clip::Held, press: &Press) -> Keyed {
+  if view.kind == Kind::Podcast {
+    return Keyed::default();
+  }
+  match press {
+    Press::Delete => Keyed {
+      commands: delete_rows(view, rows),
+      copy: None,
+    },
+    Press::Copy | Press::Cut => {
+      let uris = track_uris(view, rows);
+      let commands = if *press == Press::Cut {
+        delete_rows(view, rows)
+      } else {
+        Vec::new()
+      };
+      Keyed {
+        commands,
+        copy: (!uris.is_empty()).then_some(uris),
+      }
+    }
+    Press::Paste(text) => {
+      if view.kind != Kind::Playlist || !view.editable {
+        return Keyed::default();
+      }
+      let uris = clip::pasted(held, text);
+      if uris.is_empty() {
+        return Keyed::default();
+      }
+      let at_row = |row: &usize| {
+        view
+          .positions
+          .as_ref()
+          .and_then(|all| all.get(*row))
+          .copied()
+          .unwrap_or(*row)
+      };
+      let marked: Vec<usize> = rows.iter().map(at_row).collect();
+      let len = view.tracks.len().max(view.total as usize);
+      Keyed {
+        commands: vec![Command::Call(Call::AddTracksAt {
+          playlist: view.key.clone(),
+          uris,
+          position: clip::insert_at(&marked, len),
+        })],
+        copy: None,
+      }
+    }
+  }
+}
+
 /// Whether the row's track may go to a playlist or the liked songs (a Spotify track).
 fn is_spotify_track(line: &Line) -> bool {
   line
@@ -348,6 +448,8 @@ pub struct Props<'a> {
   pub menu_key: bool,
   /// Ctrl+A went down over the page: every row shown is selected.
   pub select_all: bool,
+  /// The list keys that went down over the page (Delete, Ctrl+C, Ctrl+X, Ctrl+V), see [`keyed`].
+  pub keys: &'a [clip::Press],
   /// The table is an own playlist in its own order with no filter: dragged rows show where they
   /// would land, and a drop moves or inserts them.
   pub reorder: bool,
@@ -591,6 +693,17 @@ pub fn show(
     select::with(ui.ctx(), |selection| {
       selection.select_all(props.id, props.shown, |index| key_of(view, index));
     });
+  }
+  if !props.keys.is_empty() {
+    let rows = selected_rows(ui, props);
+    let held = clip::held(ui.ctx());
+    for press in props.keys {
+      let keyed = keyed(view, &rows, &held, press);
+      out.commands.extend(keyed.commands);
+      if let Some(uris) = keyed.copy {
+        clip::copy(ui.ctx(), uris);
+      }
+    }
   }
   let width = ui.available_width();
   // A fixed column (the mock's 104 px), so Time sits at the same x on every page.
@@ -1734,6 +1847,7 @@ mod tests {
           id: Id::unique("test-table"),
           menu_key: false,
           select_all: false,
+          keys: &[],
           reorder: false,
         };
         out = show(ui, &Palette::NEUTRAL, &Covers::off(), &props, selected);
@@ -1884,6 +1998,105 @@ mod tests {
     assert_eq!(picked(&rig, &view), [2, 3, 4], "from the anchor, replacing");
     click_with(&mut rig, &view, 0, M::NONE);
     assert_eq!(picked(&rig, &view), [0]);
+  }
+
+  fn keyed_view(kind: Kind, editable: bool) -> CollectionView {
+    let tracks: Vec<TrackInfo> = (0..6)
+      .map(|n| crate::egui_ui::demo::track("S", "A", n))
+      .collect();
+    CollectionView {
+      kind,
+      key: "spotify:playlist:p".into(),
+      positions: Some((0..tracks.len()).collect()),
+      total: tracks.len() as u32,
+      tracks,
+      editable,
+      ..CollectionView::default()
+    }
+  }
+
+  fn removal_positions(commands: &[Command]) -> Vec<usize> {
+    commands
+      .iter()
+      .filter_map(|command| match command {
+        Command::Act(action) => match &**action {
+          Action::RemoveTrackFromPlaylist { position, .. } => Some(*position),
+          _ => None,
+        },
+        _ => None,
+      })
+      .collect()
+  }
+
+  #[test]
+  fn delete_takes_the_selected_rows_out_of_an_own_playlist_last_position_first_with_one_notice() {
+    let view = keyed_view(Kind::Playlist, true);
+    let done = keyed(&view, &[1, 4, 2], &clip::Held::default(), &Press::Delete);
+    assert_eq!(removal_positions(&done.commands), [4, 2, 1]);
+    assert!(matches!(done.commands.last(), Some(Command::Notice(_))));
+    let none = keyed(
+      &keyed_view(Kind::Playlist, false),
+      &[1],
+      &clip::Held::default(),
+      &Press::Delete,
+    );
+    assert_eq!(none, clip::Keyed::default(), "not editable: nothing");
+    let album = keyed(
+      &keyed_view(Kind::Album, false),
+      &[1],
+      &clip::Held::default(),
+      &Press::Delete,
+    );
+    assert_eq!(album, clip::Keyed::default());
+  }
+
+  #[test]
+  fn delete_in_the_liked_songs_unlikes_the_selected_tracks() {
+    let view = keyed_view(Kind::Liked, false);
+    let done = keyed(&view, &[0, 2], &clip::Held::default(), &Press::Delete);
+    let toggled: Vec<&Command> = done
+      .commands
+      .iter()
+      .filter(|command| {
+        matches!(command, Command::Act(action) if matches!(&**action, Action::ToggleSaveTrack(_)))
+      })
+      .collect();
+    assert_eq!(toggled.len(), 2);
+  }
+
+  #[test]
+  fn copy_keeps_the_playlist_and_cut_also_removes_where_delete_would() {
+    let view = keyed_view(Kind::Playlist, true);
+    let held = clip::Held::default();
+    let copy = keyed(&view, &[1, 2], &held, &Press::Copy);
+    assert!(copy.commands.is_empty());
+    assert_eq!(copy.copy.as_ref().map(Vec::len), Some(2));
+    let cut = keyed(&view, &[1, 2], &held, &Press::Cut);
+    assert_eq!(removal_positions(&cut.commands), [2, 1]);
+    assert_eq!(cut.copy, copy.copy);
+    let theirs = keyed(&keyed_view(Kind::Album, false), &[1, 2], &held, &Press::Cut);
+    assert!(
+      theirs.commands.is_empty(),
+      "a cut from a list that cannot lose tracks only copies"
+    );
+    assert!(theirs.copy.is_some());
+  }
+
+  #[test]
+  fn paste_inserts_after_the_last_selected_row_or_at_the_end_and_only_in_an_own_playlist() {
+    let view = keyed_view(Kind::Playlist, true);
+    let held = clip::Held::default();
+    let text = Press::Paste("spotify:track:aaa spotify:track:bbb".into());
+    let at = |rows: &[usize]| match keyed(&view, rows, &held, &text).commands.as_slice() {
+      [Command::Call(Call::AddTracksAt { uris, position, .. })] => (uris.len(), *position),
+      other => panic!("{other:?}"),
+    };
+    assert_eq!(at(&[1, 3]), (2, 4));
+    assert_eq!(at(&[]), (2, 6));
+    let no = keyed(&keyed_view(Kind::Playlist, false), &[], &held, &text);
+    assert_eq!(no, clip::Keyed::default());
+    let nothing = keyed(&view, &[], &held, &Press::Paste("hello".into()));
+    assert_eq!(nothing, clip::Keyed::default());
   }
 
   #[test]

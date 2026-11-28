@@ -401,7 +401,13 @@ pub enum Pill {
   Quiet,
   /// The accent-filled call to action.
   Primary,
+  /// A red fill for what cannot be undone (a delete's confirm button).
+  Danger,
 }
+
+/// The fill of [`Pill::Danger`]: a fixed red, because the palette follows the cover's colours and
+/// a destructive button must look the same on every page.
+const DANGER: Color32 = Color32::from_rgb(0xc9, 0x3b, 0x3b);
 
 /// `.mini-btn`: padding 6 by 12, `fill2`, lighter under the pointer. A disabled one does not click.
 pub fn pill_button(
@@ -414,6 +420,7 @@ pub fn pill_button(
   let font: FontId = style::medium(12.9);
   let colour = match (look, enabled) {
     (Pill::Primary, true) => palette.on_accent,
+    (Pill::Danger, true) => Color32::WHITE,
     (_, true) => palette.text,
     (_, false) => palette.text_3,
   };
@@ -434,6 +441,8 @@ pub fn pill_button(
     (_, false, _) => palette.raised,
     (Pill::Primary, true, false) => palette.accent,
     (Pill::Primary, true, true) => mix(palette.accent, Color32::WHITE, 0.1),
+    (Pill::Danger, true, false) => DANGER,
+    (Pill::Danger, true, true) => mix(DANGER, Color32::WHITE, 0.12),
     (Pill::Quiet, true, false) => palette.raised_hover,
     (Pill::Quiet, true, true) => palette.track,
   };

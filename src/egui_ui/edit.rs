@@ -59,6 +59,52 @@ fn rename_node(nodes: &mut [Node], uri: &str, name: &str) {
   }
 }
 
+fn drop_node(nodes: &mut Vec<Node>, uri: &str) {
+  nodes.retain(|node| node.card.uri != uri);
+  for node in nodes {
+    drop_node(&mut node.children, uri);
+  }
+}
+
+/// Takes a deleted playlist out of everything the snapshot shows of it: the Library's tree and
+/// lists, Home's shelf, the pages held in memory.
+pub fn forget_playlist(snapshot: &mut Snapshot, uri: &str) {
+  let library = Arc::make_mut(&mut snapshot.library);
+  drop_node(&mut library.playlists, uri);
+  library.editable.retain(|held| held != uri);
+  library.owned.retain(|held| held != uri);
+  library.played.remove(uri);
+  Arc::make_mut(&mut snapshot.home)
+    .jump_back
+    .retain(|card| card.uri != uri);
+  let collections = Arc::make_mut(&mut snapshot.collections);
+  if collections
+    .playlist
+    .as_ref()
+    .is_some_and(|view| view.kind == Kind::Playlist && view.key == uri)
+  {
+    collections.playlist = None;
+  }
+  let cached = Arc::make_mut(&mut snapshot.cached);
+  cached.retain(|held| !(held.view.kind == Kind::Playlist && held.view.key == uri));
+}
+
+/// Where Spotify's entry `uri` is in the queue's own list: at `index` when it is still there, else
+/// its first place (the engine's rule: the index is only a guard).
+pub fn spotify_entry(queue: &super::model::QueueView, uri: &str, index: usize) -> Option<usize> {
+  let is = |at: usize| {
+    queue
+      .row(queue.native.len() + at)
+      .and_then(|row| row.uri)
+      .as_deref()
+      == Some(uri)
+  };
+  if is(index) {
+    return Some(index);
+  }
+  (0..queue.spotify.items.len()).find(|&at| is(at))
+}
+
 /// Applies the visible part of `call` to the snapshot. `lookup` finds a track by uri for an
 /// insert (the dragged rows came from somewhere the window knows).
 pub fn optimistic(
@@ -95,6 +141,31 @@ pub fn optimistic(
       let library = Arc::make_mut(&mut snapshot.library);
       rename_node(&mut library.playlists, playlist, name);
       on_playlist(snapshot, playlist, |view| view.title = name.clone());
+    }
+    Call::DescribePlaylist {
+      playlist,
+      description,
+      ..
+    } => on_playlist(snapshot, playlist, |view| {
+      view.description = description.clone();
+    }),
+    Call::ForgetPlaylist { uri } => forget_playlist(snapshot, uri),
+    Call::RemoveQueueEntry { uri, index } => {
+      let queue = Arc::make_mut(&mut snapshot.queue);
+      if let Some(at) = spotify_entry(queue, uri, *index) {
+        queue.spotify.items.remove(at);
+        if at < queue.manual {
+          queue.manual -= 1;
+        }
+      }
+    }
+    Call::PlayQueueEntry { uri, index } => {
+      // The entries before it, and it, are behind: the list is what is left after it.
+      let queue = Arc::make_mut(&mut snapshot.queue);
+      if let Some(at) = spotify_entry(queue, uri, *index) {
+        queue.spotify.items.drain(..=at);
+        queue.manual = queue.manual.saturating_sub(at + 1);
+      }
     }
     Call::RemoveFromPlaylist { playlist, uris, .. } => on_playlist(snapshot, playlist, |view| {
       let gone: Vec<usize> = view
@@ -194,6 +265,78 @@ mod tests {
     move_block(&mut list, 0, 1, 9);
     move_block(&mut list, 0, 0, 2);
     assert_eq!(list, names(&["a", "b", "c"]));
+  }
+
+  #[test]
+  fn a_forgotten_playlist_leaves_the_library_the_shelf_and_the_open_page() {
+    let library = crate::egui_ui::demo::library();
+    let uri = library.playlists[0].card.uri.clone();
+    let page = crate::egui_ui::demo::playlist_page();
+    let mut snapshot = Snapshot {
+      library: Arc::new(library),
+      collections: Arc::new(crate::egui_ui::model::Collections {
+        playlist: Some(Arc::new(CollectionView {
+          key: uri.clone(),
+          ..page
+        })),
+        ..Default::default()
+      }),
+      ..Snapshot::default()
+    };
+    forget_playlist(&mut snapshot, &uri);
+    assert!(snapshot.library.playlists.iter().all(|n| n.card.uri != uri));
+    assert!(snapshot.collections.playlist.is_none());
+    // Another playlist stays.
+    assert!(!snapshot.library.playlists.is_empty());
+  }
+
+  #[test]
+  fn a_removed_or_started_spotify_entry_leaves_the_list_at_once() {
+    let mut snapshot = Snapshot {
+      queue: Arc::new(crate::egui_ui::demo::queue()),
+      ..Snapshot::default()
+    };
+    let queue = Arc::clone(&snapshot.queue);
+    let native = queue.native.len();
+    let uri = |at: usize| queue.row(native + at).unwrap().uri.unwrap();
+    let call = Call::RemoveQueueEntry {
+      uri: uri(1),
+      index: 1,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    assert_eq!(snapshot.queue.spotify.items.len(), 24);
+    assert_eq!(snapshot.queue.manual, 1, "one of the two hand-queued went");
+    // A stale index falls back to the uri's own place.
+    let call = Call::PlayQueueEntry {
+      uri: uri(5),
+      index: 0,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    assert_eq!(snapshot.queue.spotify.items.len(), 19);
+    assert_eq!(snapshot.queue.manual, 0);
+    assert_eq!(snapshot.queue.row(native).unwrap().uri.unwrap(), uri(6));
+  }
+
+  #[test]
+  fn a_new_description_shows_on_the_open_playlist_before_the_engine_answers() {
+    let mut snapshot = Snapshot::default();
+    let view = CollectionView {
+      kind: Kind::Playlist,
+      key: "p".into(),
+      description: "old".into(),
+      ..CollectionView::default()
+    };
+    Arc::make_mut(&mut snapshot.collections).playlist = Some(Arc::new(view));
+    let call = Call::DescribePlaylist {
+      playlist: "p".into(),
+      name: "P".into(),
+      description: "new".into(),
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    assert_eq!(
+      snapshot.collections.playlist.as_ref().unwrap().description,
+      "new"
+    );
   }
 
   fn holding(playlist: &str, uris: &[&str]) -> Membership {

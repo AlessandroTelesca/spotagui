@@ -888,7 +888,8 @@ fn button_sized(
   let fill = match (look, enabled, hover) {
     (_, false, _) => palette.raised,
     (Pill::Primary, true, false) => palette.accent,
-    (Pill::Primary, true, true) => mix(palette.accent, Color32::WHITE, 0.1),
+    (Pill::Primary | Pill::Danger, true, true) => mix(palette.accent, Color32::WHITE, 0.1),
+    (Pill::Danger, true, false) => palette.accent,
     (Pill::Quiet, true, false) => palette.raised_hover,
     (Pill::Quiet, true, true) => palette.track,
   };

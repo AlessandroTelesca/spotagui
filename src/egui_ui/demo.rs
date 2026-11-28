@@ -210,6 +210,7 @@ pub fn queue() -> QueueView {
     // Two of the Spotify entries were queued by hand, the rest is the playing playlist.
     manual: 2,
     loaded: true,
+    editable: true,
   }
 }
 
@@ -514,6 +515,12 @@ pub fn library() -> LibraryView {
     liked_total: 482,
     // The demo user owns every playlist but the one made by "Marlowe".
     editable: [
+      "pl0", "pl1", "pl2", "pl3", "pl4", "pl5", "pl6", "rt1", "rt2",
+    ]
+    .iter()
+    .map(|id| format!("spotify:playlist:{id}"))
+    .collect(),
+    owned: [
       "pl0", "pl1", "pl2", "pl3", "pl4", "pl5", "pl6", "rt1", "rt2",
     ]
     .iter()

@@ -149,7 +149,20 @@ pub fn tile(
   );
   // The menu hangs on the resting cover: a lifted rectangle would change its id mid-click.
   let resting = Rect::from_min_size(rect.min, vec2(width, width));
-  cover_art(ui, palette, covers, card, cover, resting, radius);
+  let managed = super::playlist_manage::playlist_of(ui.ctx(), card).is_some();
+  cover_art(
+    ui,
+    palette,
+    covers,
+    card,
+    cover,
+    (resting, !managed),
+    radius,
+  );
+  if managed {
+    // A playlist's right-click menu: rename, describe, delete, and "Open image" among them.
+    super::playlist_manage::context_menu(&response, palette, card);
+  }
   if card.pinned {
     let inset = if round { 4.0 } else { 8.0 };
     let centre = cover.min + vec2(inset + 12.0, inset + 12.0);
@@ -227,7 +240,7 @@ fn cover_art(
   covers: &Covers,
   card: &Card,
   rect: Rect,
-  menu_rect: Rect,
+  (menu_rect, image_menu_on): (Rect, bool),
   radius: f32,
 ) {
   paint_cover(
@@ -239,13 +252,15 @@ fn cover_art(
     rect,
     radius,
   );
-  image_menu(
-    ui,
-    palette,
-    menu_rect,
-    card.image_url.as_deref(),
-    &card.name,
-  );
+  if image_menu_on {
+    image_menu(
+      ui,
+      palette,
+      menu_rect,
+      card.image_url.as_deref(),
+      &card.name,
+    );
+  }
   if card.image_url.is_none() {
     let glyph = match card.kind {
       CardKind::Folder => Some(Icon::Folder),

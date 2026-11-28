@@ -54,6 +54,13 @@ impl Recents {
     }
   }
 
+  /// The playlist is gone: its time goes. Returns whether it had one.
+  pub fn forget(&mut self, uri: &str) -> bool {
+    let before = self.entries.len();
+    self.entries.retain(|touched| touched.uri != uri);
+    self.entries.len() != before
+  }
+
   /// [`touch`](Self::touch) at the wall clock's time.
   pub fn touch_now(&mut self, uri: &str) {
     let secs = SystemTime::now()
@@ -83,6 +90,17 @@ impl Recents {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_forgotten_playlist_has_no_time_any_more() {
+    let mut recents = Recents::default();
+    recents.touch("a", 100);
+    recents.touch("b", 200);
+    assert!(recents.forget("a"));
+    assert!(!recents.forget("a"));
+    assert!(!recents.times().contains_key("a"));
+    assert!(recents.times().contains_key("b"));
+  }
 
   #[test]
   fn a_touch_moves_the_playlist_to_the_newest_place_with_strictly_rising_times() {

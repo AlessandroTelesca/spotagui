@@ -81,6 +81,8 @@ pub struct State {
   scroll: scroll::Gate,
   /// The page the last frame had open, to tell that something navigated ([`State::follow_page`]).
   seen_page: Option<Page>,
+  /// The rename, description and delete dialogs of playlists, asked for by menus anywhere.
+  manage: crate::egui_ui::pages::playlist_manage::Dialogs,
 }
 
 impl State {
@@ -239,6 +241,23 @@ impl State {
     }
   }
 
+  /// The playlist dialogs (rename, description, delete): their commands go out, and a deleted
+  /// playlist leaves the history, the open page stepping back to the page before it.
+  fn manage_playlists(
+    &mut self,
+    ctx: &Context,
+    palette: &style::Palette,
+    view: &Snapshot,
+    at: Instant,
+    out: &mut Vec<Command>,
+  ) {
+    let done = self.manage.show(ctx, palette);
+    out.extend(done.commands);
+    if let Some(uri) = done.deleted {
+      out.extend(self.content.pages.forget_playlist(&uri, view, at));
+    }
+  }
+
   /// Back to the player screen; what is open over the content area closes with it.
   fn go_to_player(&mut self, ctx: &Context) {
     self.screen = Screen::Player;
@@ -345,6 +364,7 @@ impl State {
       Cmd::Escape => {
         // A selection in a list on screen takes the Escape that clears it.
         let taken = Popup::is_any_open(ctx)
+          || self.manage.is_open()
           || self.content.pages.escape_taken()
           || crate::egui_ui::widgets::select::clear_for_escape(ctx);
         if pages && !taken {
@@ -387,6 +407,7 @@ pub fn show(
   now::next::preload(view, covers, at, &mut state.preloaded);
   state.fullscreen.settle(ui.ctx());
   state.follow_size(ui.ctx());
+  crate::egui_ui::pages::playlist_manage::share(ui.ctx(), view);
   // A wheel scroll stays with the area it started in, whatever the pointer moves over after.
   let left_edge = if state.form.is_small() {
     0.0
@@ -496,7 +517,8 @@ pub fn show(
       });
     state.finish_small(view, at, ui.ctx(), &mut commands);
     state.show_toast(ui.ctx(), palette, view, 0.0, toast::BAR_GAP, &mut commands);
-    state.typing = false;
+    state.manage_playlists(ui.ctx(), palette, view, at, &mut commands);
+    state.typing = ui.ctx().text_edit_focused();
     return commands;
   }
   // Panels take their space from the parent in the order they are shown: the bar first, so it
@@ -621,6 +643,7 @@ pub fn show(
     state.run(cmd, view, at, ui.ctx(), &mut commands);
   }
   state.open_asked(view, at, ui.ctx(), &mut commands);
+  state.manage_playlists(ui.ctx(), palette, view, at, &mut commands);
   if state.cheat && cheat::show(ui.ctx(), palette) {
     state.cheat = false;
   }
@@ -852,6 +875,23 @@ mod tests {
     state.cheat = false;
     run(&mut state, &view, Cmd::Escape);
     assert_eq!(*state.content.pages.nav.current(), Page::Home);
+  }
+
+  #[test]
+  fn escape_over_a_playlist_dialog_does_not_also_leave_the_page() {
+    let mut state = State::default();
+    let view = running();
+    run(&mut state, &view, Cmd::Library);
+    state
+      .manage
+      .open_delete_for_test(crate::egui_ui::pages::playlist_manage::Playlist {
+        uri: "spotify:playlist:x".into(),
+        name: "X".into(),
+        description: String::new(),
+        owned: true,
+      });
+    run(&mut state, &view, Cmd::Escape);
+    assert_eq!(*state.content.pages.nav.current(), Page::Library);
   }
 
   #[test]

@@ -176,6 +176,9 @@ pub struct QueueView {
   /// Spotify's queue was fetched successfully (an empty answer is then an answer, not a gap).
   #[serde(default)]
   pub loaded: bool,
+  /// Spotify's entries can be started and removed one by one (`App::spotify_queue_is_editable`).
+  #[serde(default)]
+  pub editable: bool,
 }
 
 impl QueueView {
@@ -302,6 +305,10 @@ pub struct LibraryView {
   /// The URIs of the playlists the user may add tracks to (their own and collaborative ones).
   #[serde(default)]
   pub editable: Vec<String>,
+  /// The URIs of the playlists the user created (a collaborative one is editable but not owned):
+  /// only those may be renamed, described and deleted; the others are removed from the library.
+  #[serde(default)]
+  pub owned: Vec<String>,
   /// When each playlist was last played from this app (seconds): what the "Recently
   /// played" sort reads. Playlists never touched are absent.
   #[serde(default)]

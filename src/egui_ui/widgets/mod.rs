@@ -2,6 +2,7 @@
 //! from the mock's own icon paths and colours (passed in as a `Palette`).
 
 mod button;
+pub mod clip;
 mod cover;
 pub mod dnd;
 pub mod icons;
@@ -15,10 +16,12 @@ mod svg;
 
 pub use button::{IconButton, Tone};
 pub use cover::{
-  cover, cover_swapping, image_menu, menu_took_click, open_image, paint as paint_cover,
-  paint_reveal, viewer as image_viewer,
+  cover, cover_swapping, image_menu, menu_took_click, note_menu_click, open_image,
+  paint as paint_cover, paint_reveal, viewer as image_viewer,
 };
 pub use icons::Icon;
 pub use kbd::{kbd, size as kbd_size};
-pub use row::{middle_click_command, track_row, RowOut, Trailing, HEIGHT as ROW_HEIGHT};
+pub use row::{
+  middle_click_command, track_row, track_row_with, RowOut, Trailing, HEIGHT as ROW_HEIGHT,
+};
 pub use slider::{Slide, Slider, TRACK_HEIGHT};

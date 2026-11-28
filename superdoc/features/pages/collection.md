@@ -52,14 +52,10 @@ The playlist picker (`Popup::Add`) opens from a row's folder button: filter fiel
   text on hover. HTML is stripped and entities decoded (`collections.rs:plain_text`); the engine
   delivers it for owned/followed playlists and `made_for_you_description` for Made-For-You.
 - A right click on the hero cover offers "Open image" (`widgets::image_menu`).
-- Rename and change cover are not built: the engine has no call for either. The Spotify router
-  (`src/infra/spotify/router.rs:Route::parse`) has no `PUT playlists/{id}` route, and no
-  `Action`/`IoEvent` carries a playlist name or picture; only creating one exists
-  (`Action::CreatePlaylist`). *Minimal engine change for a rename:* a route for
-  `PUT playlists/{id}` that posts `rename_op(name, description)` (`infra/spotify/playlists.rs`,
-  already written for `create`) as list changes, plus an `IoEvent` and `Action` variant. A cover
-  upload needs a Spotify image-upload endpoint on the librespot session that the fork does not
-  expose yet. `pages/name_dialog.rs` (prefilled, Enter/Escape) is ready for a rename.
+- Rename, edit description and delete are in the "More" menu of a playlist page
+  ([playlist-management.md](playlist-management.md)); "Change cover" is not built (a cover upload
+  needs a Spotify image-upload endpoint on the librespot session that the fork does not expose).
+- Delete, Ctrl+C, Ctrl+X and Ctrl+V act on the selected rows ([track-clipboard.md](track-clipboard.md)).
 
 ## Known limits
 

@@ -245,6 +245,29 @@ impl History {
     true
   }
 
+  /// A playlist was deleted: its pages leave the history, so Back and Forward never land on it.
+  /// When the open page was one, the history stands on the page before it (or the first left).
+  /// Returns whether the open page changed.
+  pub fn forget_playlist(&mut self, uri: &str) -> bool {
+    let is = |page: &Page| matches!(page, Page::Playlist(target) if target.id == uri);
+    let was_open = is(self.current());
+    let keep: Vec<bool> = self.pages.iter().map(|page| !is(page)).collect();
+    if keep.iter().all(|kept| *kept) {
+      return false;
+    }
+    let up_to_here = keep[..=self.at].iter().filter(|kept| **kept).count();
+    let mut flags = keep.iter();
+    self.pages.retain(|_| *flags.next().unwrap_or(&true));
+    let mut flags = keep.iter();
+    self.folders.retain(|_| *flags.next().unwrap_or(&true));
+    if self.pages.is_empty() {
+      *self = History::default();
+      return true;
+    }
+    self.at = up_to_here.saturating_sub(1).min(self.pages.len() - 1);
+    was_open
+  }
+
   pub fn back(&mut self) -> bool {
     let can = self.can_back();
     if can {
@@ -297,6 +320,42 @@ mod tests {
 
   fn path(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
+  }
+
+  #[test]
+  fn a_deleted_playlist_leaves_the_history_and_the_open_page_steps_back() {
+    let mut history = History::default();
+    history.push(playlist("a"));
+    history.push(Page::Library);
+    history.push(playlist("a"));
+    history.push(playlist("b"));
+    assert!(!history.forget_playlist("x"), "unknown: nothing");
+    // On "b" while "a" goes: the open page stays "b".
+    assert!(!history.forget_playlist("a"));
+    assert_eq!(*history.current(), playlist("b"));
+    assert!(history.back());
+    assert_eq!(*history.current(), Page::Library);
+    assert!(history.back());
+    assert_eq!(*history.current(), Page::Home, "the pages of 'a' are gone");
+    assert!(history.forward() && history.forward());
+    assert_eq!(*history.current(), playlist("b"));
+  }
+
+  #[test]
+  fn deleting_the_open_playlist_lands_on_the_page_before_it() {
+    let mut history = History::default();
+    history.push(Page::Library);
+    history.push(playlist("a"));
+    assert!(history.forget_playlist("a"));
+    assert_eq!(*history.current(), Page::Library);
+    assert!(!history.can_forward());
+    let mut only = History::starting_at(playlist("a"));
+    assert!(only.forget_playlist("a"));
+    assert_eq!(
+      *only.current(),
+      Page::Home,
+      "an empty history starts over at Home"
+    );
   }
 
   #[test]

@@ -479,6 +479,9 @@ pub fn show(
         && ui.input(|input| {
           input.key_pressed(Key::Menu) || (input.modifiers.shift && input.key_pressed(Key::F10))
         });
+      // Delete, Ctrl+C, Ctrl+X, Ctrl+V over the page act on the selected rows.
+      let keys =
+        crate::egui_ui::widgets::clip::pressed(ui.ctx(), ui.rect_contains_pointer(ui.clip_rect()));
       let props = table::Props {
         view,
         shown,
@@ -497,6 +500,7 @@ pub fn show(
         menu_key,
         // Ctrl+A over the page selects the rows shown.
         select_all: select::select_all_pressed(ui.ctx(), ui.rect_contains_pointer(ui.clip_rect())),
+        keys: &keys,
         reorder: view.kind == Kind::Playlist
           && view.editable
           && state.sort.is_original()
@@ -1049,6 +1053,16 @@ pub fn drop_commands(
   out
 }
 
+/// Whether the playlist is one of the library's (a playlist opened from a search or a link may
+/// not be, and has nothing to rename or leave).
+fn in_library(snapshot: &Snapshot, uri: &str) -> bool {
+  snapshot
+    .library
+    .playlist_cards()
+    .iter()
+    .any(|card| card.uri == uri)
+}
+
 /// The "Rename playlist" dialog, when open: a confirmed name renames the playlist (the title
 /// follows at once, the engine settles it).
 fn rename_dialog(
@@ -1149,17 +1163,19 @@ fn popups(
               commands.extend(queue_all(view));
               close = true;
             }
-            if view.kind == Kind::Playlist
-              && snapshot.library.editable.contains(&view.key)
-              && more_row(ui, Icon::Lyrics, "Rename")
-            {
-              state.renaming = Some(NameDialog::new(
-                "Rename playlist",
-                "Rename",
-                "Playlist name",
-                &view.title,
-              ));
-              close = true;
+            // Rename, Edit description and Delete (Remove from library for a playlist that is
+            // not the user's own), for a playlist of the library; the dialogs are the shell's.
+            if view.kind == Kind::Playlist && in_library(snapshot, &view.key) {
+              let playlist = super::playlist_manage::Playlist {
+                uri: view.key.clone(),
+                name: view.title.clone(),
+                description: view.description.clone(),
+                owned: snapshot.library.owned.contains(&view.key),
+              };
+              let ctx = ui.ctx().clone();
+              close |= super::playlist_manage::page_items(&ctx, &playlist, |item| {
+                more_row(ui, item.icon(), item.label())
+              });
             }
             if more_row(ui, Icon::Copy, "Copy link") {
               ui.ctx().copy_text(link_of(view));

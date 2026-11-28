@@ -216,7 +216,12 @@ fn line(
         tile,
         7.0,
       );
-      image_menu(ui, palette, tile, card.image_url.as_deref(), &card.name);
+      if crate::egui_ui::pages::playlist_manage::playlist_of(ui.ctx(), &card).is_some() {
+        // The row's own menu: rename, describe, delete, "Open image".
+        crate::egui_ui::pages::playlist_manage::context_menu(&response, palette, &card);
+      } else {
+        image_menu(ui, palette, tile, card.image_url.as_deref(), &card.name);
+      }
     }
   }
   let sub = match row {

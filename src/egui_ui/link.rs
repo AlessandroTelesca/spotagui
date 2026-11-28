@@ -73,6 +73,20 @@ pub enum Call {
   },
   /// `App::rename_playlist`, the description left as it is.
   RenamePlaylist { playlist: String, name: String },
+  /// `App::rename_playlist` with a new description (empty clears it); the name stays.
+  DescribePlaylist {
+    playlist: String,
+    name: String,
+    description: String,
+  },
+  /// A playlist was deleted or left: the window's own records of it (play time, mosaic, saved
+  /// page, membership) go. Run by the runtime, which owns them.
+  ForgetPlaylist { uri: String },
+  /// `App::play_spotify_queue_entry`: start the upcoming Spotify queue entry now. `index` is its
+  /// place in Spotify's list (the native queue's rows are not counted).
+  PlayQueueEntry { uri: String, index: usize },
+  /// `App::remove_spotify_queue_entry`, addressed the same way.
+  RemoveQueueEntry { uri: String, index: usize },
   /// Takes these tracks out of a playlist, every occurrence of each (the removal by uri, which
   /// needs no position). Run by the runtime's own request, not by an `App` method.
   RemoveFromPlaylist {
@@ -138,8 +152,7 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
       uris,
       position,
     } => {
-      for (n, chunk) in uris.chunks(ADD_BATCH).enumerate() {
-        let at = position + n * ADD_BATCH;
+      for (at, chunk) in add_requests(&uris, position) {
         log::debug!(
           "[playlist] add {}: count={} insert_before={at}",
           short(&playlist),
@@ -152,13 +165,39 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
       log::debug!("[playlist] rename {}", short(&playlist));
       app.rename_playlist(playlist, name, None);
     }
+    Call::DescribePlaylist {
+      playlist,
+      name,
+      description,
+    } => {
+      log::debug!("[playlist] describe {}", short(&playlist));
+      app.rename_playlist(playlist, name, Some(description));
+    }
+    Call::PlayQueueEntry { uri, index } => {
+      app.play_spotify_queue_entry(uri, index);
+      app.note_display_changes();
+    }
+    Call::RemoveQueueEntry { uri, index } => {
+      app.remove_spotify_queue_entry(uri, index);
+      app.note_display_changes();
+    }
     // The runtime runs this one itself (it is an async request): see `runtime::egui`.
-    Call::RemoveFromPlaylist { .. } => {}
+    Call::RemoveFromPlaylist { .. } | Call::ForgetPlaylist { .. } => {}
   }
 }
 
 /// How many uris one add request carries.
 const ADD_BATCH: usize = 100;
+
+/// The requests an insert of `uris` before row `position` is: chunks of [`ADD_BATCH`], each with
+/// the row it goes in before (the position advances by what the earlier chunks added).
+pub fn add_requests(uris: &[String], position: usize) -> Vec<(usize, &[String])> {
+  uris
+    .chunks(ADD_BATCH)
+    .enumerate()
+    .map(|(n, chunk)| (position + n * ADD_BATCH, chunk))
+    .collect()
+}
 
 /// The latest published state, plus the handle that wakes the window when it changes.
 pub struct Shared {
@@ -279,6 +318,15 @@ mod tests {
     shared.update(|snapshot| snapshot.phase = Arc::new(Phase::Running));
     assert_eq!(*before.phase, Phase::Connecting);
     assert_eq!(*shared.snapshot().phase, Phase::Running);
+  }
+
+  #[test]
+  fn a_long_insert_is_split_into_chunks_of_100_with_advancing_positions() {
+    let uris: Vec<String> = (0..250).map(|n| format!("spotify:track:{n}")).collect();
+    let requests = add_requests(&uris, 7);
+    let shape: Vec<(usize, usize)> = requests.iter().map(|(at, c)| (*at, c.len())).collect();
+    assert_eq!(shape, [(7, 100), (107, 100), (207, 50)]);
+    assert!(add_requests(&[], 3).is_empty());
   }
 
   #[test]

@@ -39,6 +39,8 @@ pub struct RowOut {
   pub double_clicked: bool,
   pub middle_clicked: bool,
   pub trailing_clicked: bool,
+  /// The click landed on the cover of a row that offers play there (`play_on_cover`).
+  pub cover_clicked: bool,
 }
 
 /// What a middle click on `row` asks the engine for: the native queue takes a whole track, a
@@ -62,6 +64,23 @@ pub fn track_row(
   selected: bool,
   tip: &str,
 ) -> RowOut {
+  track_row_with(ui, palette, covers, id, row, trailing, selected, tip, false)
+}
+
+/// [`track_row`], and with `play_on_cover` the cover shows a play glyph under the pointer and a
+/// click on it is `cover_clicked` instead of a click on the row.
+#[allow(clippy::too_many_arguments)]
+pub fn track_row_with(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  id: Id,
+  row: &TrackRow,
+  trailing: Trailing,
+  selected: bool,
+  tip: &str,
+  play_on_cover: bool,
+) -> RowOut {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
   let response = ui.interact(rect, id, Sense::click_and_drag());
   // A row stays marked while its menu is open.
@@ -82,7 +101,7 @@ pub fn track_row(
       .layout(Layout::left_to_right(egui::Align::Center)),
   );
   inner.spacing_mut().item_spacing = vec2(GAP, 0.0);
-  cover(
+  let cover_rect = cover(
     &mut inner,
     palette,
     covers,
@@ -92,6 +111,27 @@ pub fn track_row(
     7.0,
     false,
   );
+  let on_cover = play_on_cover && ui.rect_contains_pointer(cover_rect);
+  if play_on_cover && t > 0.0 {
+    // The scrim darkens the picture so the white glyph reads on any cover.
+    let scrim = ui
+      .ctx()
+      .animate_bool_with_time(id.with("cover"), on_cover, 0.12);
+    ui.painter().rect_filled(
+      cover_rect,
+      7.0,
+      egui::Color32::from_black_alpha((150.0 * scrim.max(0.35 * t)) as u8),
+    );
+    let side = 16.0;
+    Icon::Play.paint(
+      ui.painter(),
+      egui::Rect::from_center_size(cover_rect.center(), vec2(side, side)),
+      egui::Color32::WHITE.gamma_multiply(scrim.max(0.5 * t)),
+    );
+  }
+  if on_cover {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+  }
   let reserved = if trailing == Trailing::None {
     0.0
   } else {
@@ -150,9 +190,18 @@ pub fn track_row(
     }
   }
   let response = response.on_hover_text(tip);
+  // A click on the cover only plays; the second click of a double click is dropped, because the
+  // list has moved on under the pointer after the first.
+  let on_cover_click = play_on_cover
+    && !trailing_clicked
+    && response.clicked()
+    && response
+      .interact_pointer_pos()
+      .is_some_and(|at| cover_rect.contains(at));
   RowOut {
-    clicked: response.clicked() && !trailing_clicked,
-    double_clicked: response.double_clicked() && !trailing_clicked,
+    cover_clicked: on_cover_click && !response.double_clicked(),
+    clicked: response.clicked() && !trailing_clicked && !on_cover_click,
+    double_clicked: response.double_clicked() && !trailing_clicked && !on_cover_click,
     middle_clicked: response.middle_clicked(),
     trailing_clicked,
     response,

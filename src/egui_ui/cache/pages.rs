@@ -202,6 +202,14 @@ impl Pages {
     }
   }
 
+  /// Deletes a page's saved snapshot (a deleted playlist must not come back at the next start).
+  /// What is still waiting in the writer goes to the disk first, so it cannot be written after.
+  pub fn remove(&self, key: &PageKey) {
+    let Some(folders) = &self.folders else { return };
+    self.flush();
+    folders.of(key).remove(&key.file_name());
+  }
+
   /// Writes everything pending now (bounded wait).
   pub fn flush(&self) {
     let Some(Writer { tx: Some(tx), .. }) = self.writer.get() else {
