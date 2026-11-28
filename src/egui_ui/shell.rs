@@ -13,7 +13,7 @@ use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
 use super::settings::Colouring;
 use super::theme::{Surround, Theme};
-use super::{bar, cheat, content, now, prefs, style, toast};
+use super::{bar, cheat, content, now, prefs, scroll, style, toast};
 use crate::core::action::Action;
 use eframe::egui::{
   vec2, Area, CentralPanel, Color32, Context, Id, Margin, Order, Panel, Popup, Rect, Sense, Stroke,
@@ -74,6 +74,8 @@ pub struct State {
   surround: Option<Surround>,
   /// What the engine says happened, as a pill above the bar.
   toast: toast::Toast,
+  /// Which region the running wheel scroll belongs to ([`scroll`]).
+  scroll: scroll::Gate,
   /// The page the last frame had open, to tell that something navigated ([`State::follow_page`]).
   seen_page: Option<nav::Page>,
 }
@@ -382,6 +384,13 @@ pub fn show(
   now::next::preload(view, covers, at, &mut state.preloaded);
   state.fullscreen.settle(ui.ctx());
   state.follow_size(ui.ctx());
+  // A wheel scroll stays with the area it started in, whatever the pointer moves over after.
+  let left_edge = if state.form.is_small() {
+    0.0
+  } else {
+    left_width(ui.ctx().content_rect().width())
+  };
+  scroll::gate(ui.ctx(), &mut state.scroll, left_edge);
   // The keys go first, so a widget that still holds the focus never also acts on them.
   for cmd in keys::poll(ui.ctx(), state.typing) {
     state.run(cmd, view, at, ui.ctx(), &mut commands);

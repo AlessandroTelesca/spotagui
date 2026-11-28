@@ -524,15 +524,17 @@ fn lines(
       vec2(column * scale, line.height * scale),
     );
     if synced {
+      // Only the part of the line inside the page takes the pointer: a line scrolled up under
+      // the top strip must not be clicked (or lit) through the strip's buttons.
       let id = Id::unique(("lyrics-line", k));
-      let response = ui.interact(hit, id, Sense::click());
-      let hover =
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), FADE_SECONDS as f32);
+      let response = clipped_hit(hit, area).map(|hit| ui.interact(hit, id, Sense::click()));
+      let hovered = response.as_ref().is_some_and(|response| response.hovered());
+      let hover = ctx.animate_bool_with_time(id.with("hover"), hovered, FADE_SECONDS as f32);
       opacity += (HOVER_OPACITY - opacity) * timing::ease(hover);
-      if response.clicked() {
+      if response.as_ref().is_some_and(|response| response.clicked()) {
         asked = Some(k);
       }
-      if response.hovered() {
+      if hovered {
         ctx.set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
       }
     }
@@ -568,6 +570,12 @@ fn lines(
   if let Some(wait) = Held::expires_in(state.held, at) {
     ctx.request_repaint_after(wait + Duration::from_millis(5));
   }
+}
+
+/// The part of a line's hit box that lies inside the page `area`, none when nothing does.
+fn clipped_hit(hit: Rect, area: Rect) -> Option<Rect> {
+  let inside = hit.intersect(area);
+  (inside.width() > 0.0 && inside.height() > 0.0).then_some(inside)
 }
 
 /// The soft sweep over a row: left of the edge the text is full white, right of it 58%, with a
@@ -682,6 +690,17 @@ mod tests {
     }
     // At 1200 the mock's text starts 80 points from the page edge, 8 of them the centring.
     assert_eq!(column_box(280.0, 920.0, side_room(1200.0)).0, 360.0);
+  }
+
+  #[test]
+  fn a_line_scrolled_under_the_top_strip_has_no_hit_box_and_a_cut_one_keeps_its_inside() {
+    let area = Rect::from_min_size(pos2(280.0, 90.0), vec2(600.0, 400.0));
+    let above = Rect::from_min_size(pos2(300.0, 20.0), vec2(500.0, 40.0));
+    assert_eq!(clipped_hit(above, area), None);
+    let cut = Rect::from_min_size(pos2(300.0, 70.0), vec2(500.0, 40.0));
+    assert_eq!(clipped_hit(cut, area).map(|r| r.top()), Some(90.0));
+    let inside = Rect::from_min_size(pos2(300.0, 200.0), vec2(500.0, 40.0));
+    assert_eq!(clipped_hit(inside, area), Some(inside));
   }
 
   #[test]

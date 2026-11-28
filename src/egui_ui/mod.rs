@@ -28,6 +28,7 @@ mod pages;
 mod prefs;
 pub mod publish;
 mod remember;
+mod scroll;
 mod settings;
 mod shell;
 mod soloist;
