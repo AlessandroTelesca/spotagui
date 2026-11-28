@@ -281,7 +281,11 @@ fn line(
     }
   }
   if let dnd::Over::Drop(tracks) = dnd::over(ui, &response, rect, 10.0, palette, takes) {
-    return Click::Added(dnd::add_commands(&tracks, row.uri()));
+    let title = match row {
+      Row::Folder { card, .. } | Row::Playlist { card, .. } => card.name.as_str(),
+      Row::Liked(_) => "Liked Songs",
+    };
+    return Click::Added(dnd::add_checked(ui.ctx(), &tracks, row.uri(), title));
   }
   if !response.clicked() || menu_took_click(ui.ctx()) {
     return Click::None;

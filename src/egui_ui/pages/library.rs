@@ -388,7 +388,7 @@ pub fn show(
             let out = card::tile(ui, palette, covers, card, grid.width, Tile::Grid, takes);
             if out.dropped {
               if let Some(tracks) = dnd::payload(ui.ctx()) {
-                commands.extend(dnd::add_commands(&tracks, &card.uri));
+                commands.extend(dnd::add_checked(ui.ctx(), &tracks, &card.uri, &card.name));
               }
             }
             if card.kind == CardKind::Folder && out.open {

@@ -16,6 +16,7 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::menu::{self, Act, Place, Subject};
 use crate::egui_ui::style::{self, Palette};
+use crate::egui_ui::toast::Notice;
 use eframe::egui::{
   self, pos2, vec2, Area, Color32, Context, CornerRadius, Id, Order, Rect, Response, Sense, Stroke,
   StrokeKind, Ui,
@@ -124,6 +125,55 @@ pub fn add_commands(tracks: &Tracks, playlist: &str) -> Vec<Command> {
       menu::run(&Act::AddTo(playlist.to_owned()), &subject, &Place::Search).commands
     })
     .collect()
+}
+
+/// What dropping `tracks` on the playlist card or row `playlist` (called `title`) sends, checked
+/// against the membership record: tracks the playlist already holds are skipped, with the
+/// "Already in <playlist>" notice and its "Add anyway" action. Where the record does not know the
+/// playlist, everything is added.
+pub fn add_checked(ctx: &Context, tracks: &Tracks, playlist: &str, title: &str) -> Vec<Command> {
+  let record = crate::egui_ui::cache::membership_of(ctx);
+  checked(tracks, playlist, title, |uri| {
+    record
+      .as_ref()
+      .and_then(|record| record.contains(playlist, uri))
+  })
+}
+
+fn checked(
+  tracks: &Tracks,
+  playlist: &str,
+  title: &str,
+  held: impl Fn(&str) -> Option<bool>,
+) -> Vec<Command> {
+  let (already, new): (Vec<String>, Vec<String>) = tracks
+    .uris
+    .iter()
+    .cloned()
+    .partition(|uri| held(uri) == Some(true));
+  let with = |uris: Vec<String>| Tracks {
+    uris,
+    ..tracks.clone()
+  };
+  let mut out = Vec::new();
+  if !new.is_empty() {
+    out.extend(add_commands(&with(new), playlist));
+  }
+  if !already.is_empty() {
+    let text = if out.is_empty() {
+      format!("Already in {title}")
+    } else {
+      format!("{} already there", already.len())
+    };
+    out.push(Command::Notice(Box::new(Notice {
+      text,
+      action: Some((
+        "Add anyway".to_owned(),
+        add_commands(&with(already), playlist),
+      )),
+    })));
+  }
+  out
 }
 
 /// What a target sees of a drag over it.
@@ -281,6 +331,45 @@ mod tests {
     assert!(accepts(&editable, "spotify:playlist:mine"));
     assert!(!accepts(&editable, "spotify:playlist:theirs"));
     assert!(!accepts(&[], "spotify:playlist:mine"));
+  }
+
+  fn two_tracks() -> Tracks {
+    let mut tracks = Tracks::one("spotify:track:a", "A", None);
+    tracks.uris.push("spotify:track:b".into());
+    tracks
+  }
+
+  #[test]
+  fn a_drop_of_tracks_the_playlist_holds_is_skipped_with_an_add_anyway_notice() {
+    let sent = checked(&two_tracks(), "spotify:playlist:p", "Mine", |_| Some(true));
+    assert_eq!(sent.len(), 1);
+    match &sent[0] {
+      Command::Notice(notice) => {
+        assert_eq!(notice.text, "Already in Mine");
+        assert_eq!(
+          notice.action.as_ref().map(|(label, _)| label.as_str()),
+          Some("Add anyway")
+        );
+      }
+      _ => panic!("expected a notice"),
+    }
+  }
+
+  #[test]
+  fn a_drop_with_unknown_membership_adds_everything_without_a_notice() {
+    let sent = checked(&two_tracks(), "spotify:playlist:p", "Mine", |_| None);
+    assert_eq!(sent, add_commands(&two_tracks(), "spotify:playlist:p"));
+  }
+
+  #[test]
+  fn a_mixed_drop_adds_the_new_track_and_counts_the_ones_already_there() {
+    let sent = checked(&two_tracks(), "spotify:playlist:p", "Mine", |uri| {
+      Some(uri == "spotify:track:a")
+    });
+    let new = Tracks::one("spotify:track:b", "B", None);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], add_commands(&new, "spotify:playlist:p")[0]);
+    assert!(matches!(&sent[1], Command::Notice(n) if n.text == "1 already there"));
   }
 
   #[test]
