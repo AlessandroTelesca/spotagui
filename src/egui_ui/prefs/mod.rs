@@ -385,7 +385,7 @@ fn tab_scroll(
         .inner_margin(Margin {
           left: padding as i8,
           right: padding as i8,
-          top: 6,
+          top: 14,
           bottom: 28,
         })
         .show(ui, |ui| {
