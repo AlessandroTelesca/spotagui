@@ -14,7 +14,7 @@ use crate::egui_ui::model::{NowPlaying, Snapshot};
 use crate::egui_ui::settings::VizStyle;
 use crate::egui_ui::shell::BAR_HEIGHT;
 use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::widgets::paint_cover;
+use crate::egui_ui::widgets::paint_reveal;
 use chrono::{NaiveDateTime, Timelike};
 use eframe::egui::{
   pos2, vec2, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Label, Layout,
@@ -32,7 +32,7 @@ const CONTROLS_FADE: f32 = 0.5;
 /// The clock's glide between the middle and the top (`.9s`).
 const CLOCK_GLIDE: f32 = 0.9;
 /// The cover's fade on a new track (`.layer`).
-const COVER_FADE: f64 = 0.8;
+const COVER_FADE: f64 = 0.45;
 /// The card's cover and the gap after it.
 const COVER_SIDE: f32 = 110.0;
 const COVER_GAP: f32 = 20.0;
@@ -340,25 +340,17 @@ impl Fullscreen {
       // The mock's spread is -8: a smaller box with the same offset and blur.
       .as_shape(side.shrink(8.0), 18.0),
     );
-    paint_cover(
+    // The new cover comes in inside a circle growing from the middle over the old one.
+    paint_reveal(
       &card,
       palette,
       covers,
       self.cover.from.as_deref(),
-      Size::Large,
-      side,
-      18.0,
-    );
-    let mut layer = card.new_child(UiBuilder::new().max_rect(side));
-    layer.set_opacity(self.cover.progress(time));
-    paint_cover(
-      &layer,
-      palette,
-      covers,
       self.cover.shown.as_deref(),
       Size::Large,
       side,
       18.0,
+      self.cover.progress(time),
     );
     card.add_space(COVER_GAP);
     let text = vec2(card.available_width(), COVER_SIDE);
@@ -369,18 +361,20 @@ impl Fullscreen {
         fonts.row_height(&style::semibold(27.0)) + fonts.row_height(&style::regular(19.0))
       });
       ui.add_space(((COVER_SIDE - lines - 14.0 - 5.0) / 2.0).max(0.0));
+      let artists = item.artists.join(", ");
+      let (shown_title, shown_artists) =
+        crate::egui_ui::now::typing::visible(ui.ctx(), &item.title, &artists);
       ui.add(
         Label::new(
-          RichText::new(&item.title)
+          RichText::new(shown_title)
             .font(style::semibold(27.0))
             .color(palette.text),
         )
         .truncate(),
       );
-      let artists = item.artists.join(", ");
       ui.add(
         Label::new(
-          RichText::new(artists)
+          RichText::new(shown_artists)
             .font(style::regular(19.0))
             .color(Color32::from_white_alpha(0xb3)),
         )

@@ -1,11 +1,11 @@
 //! The top of the left column: the big cover and the 44 point title block under it.
 
 use super::playing::{self, Out};
-use super::words;
+use super::{typing, words};
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::model::{Card, Snapshot};
 use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::widgets::cover as paint_cover;
+use crate::egui_ui::widgets::cover_swapping;
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Layout, Rect, Sense, Ui};
 use eframe::epaint::text::{LayoutJob, TextFormat};
 
@@ -28,7 +28,18 @@ pub fn cover(
     .item
     .as_ref()
     .and_then(|item| item.image_url.as_deref());
-  let rect = paint_cover(ui, palette, covers, url, Size::Large, edge, 18.0, true);
+  let swap = ui.scope_id().with("playing-cover-swap");
+  let rect = cover_swapping(
+    ui,
+    palette,
+    covers,
+    url,
+    Size::Large,
+    edge,
+    18.0,
+    true,
+    swap,
+  );
   // A click opens the album, a right click the song menu, a drag carries the track.
   let id = ui.scope_id().with("playing-cover");
   playing::spot(ui, id, rect, view, palette, playing::Link::Album, out);
@@ -98,6 +109,7 @@ pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette, out: Out) {
     vec2(width, ARTIST_LINE),
   );
   let Some(item) = &view.playback.item else {
+    typing::visible(ui.ctx(), "", "");
     let galley = words::lay(
       ui,
       "Nothing playing",
@@ -116,13 +128,14 @@ pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette, out: Out) {
   let artists = item.artists.join(", ");
   let tip = format!("{}\n{artists}", item.title);
   let id = ui.scope_id().with("playing-title");
+  let (shown_title, shown_artists) = typing::visible(ui.ctx(), &item.title, &artists);
   words::title_line(
     ui,
     title_box,
     id,
     view,
     palette,
-    &item.title,
+    &shown_title,
     &style::semibold(17.0),
     &tip,
     Out {
@@ -136,7 +149,7 @@ pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette, out: Out) {
     id.with("artists"),
     view,
     palette,
-    &artists,
+    &shown_artists,
     &style::regular(13.5),
     &tip,
     out,

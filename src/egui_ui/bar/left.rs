@@ -7,9 +7,9 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{quality_label, Snapshot};
 use crate::egui_ui::now::playing::{self, Out};
-use crate::egui_ui::now::words;
+use crate::egui_ui::now::{typing, words};
 use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::widgets::{cover, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{cover_swapping, Icon, IconButton, Tone};
 use eframe::egui::{self, vec2, Id, Rect, Sense, Ui};
 use std::time::Instant;
 
@@ -43,7 +43,8 @@ pub fn show(
 ) {
   let item = view.playback.item.as_ref();
   ui.add_space(PAD_LEFT);
-  let thumb = cover(
+  let swap = ui.scope_id().with("bar-cover-swap");
+  let thumb = cover_swapping(
     ui,
     palette,
     covers,
@@ -52,6 +53,7 @@ pub fn show(
     THUMB,
     8.0,
     false,
+    swap,
   );
   playing::spot(
     ui,
@@ -106,15 +108,17 @@ pub(super) fn text(
   );
   match view.playback.item.as_ref() {
     Some(item) => {
-      let tip = format!("{}\n{}", item.title, item.artists.join(", "));
+      let artists = item.artists.join(", ");
+      let tip = format!("{}\n{artists}", item.title);
       let id = ui.scope_id().with("bar-title");
+      let (shown_title, shown_artists) = typing::visible(ui.ctx(), &item.title, &artists);
       words::title_line(
         ui,
         title_box,
         id,
         view,
         palette,
-        &item.title,
+        &shown_title,
         &style::semibold(title_size),
         &tip,
         Out {
@@ -129,12 +133,13 @@ pub(super) fn text(
         id.with("artists"),
         view,
         palette,
-        quality,
+        (&shown_artists, quality),
         &tip,
         out,
       );
     }
     None => {
+      typing::visible(ui.ctx(), "", "");
       let galley = words::lay(
         ui,
         "Nothing playing",
@@ -222,7 +227,7 @@ fn artist_row(
   id: Id,
   view: &Snapshot,
   palette: &Palette,
-  quality: Option<&str>,
+  (shown, quality): (&str, Option<&str>),
   tip: &str,
   out: Out,
 ) -> (Rect, Option<Rect>) {
@@ -241,19 +246,13 @@ fn artist_row(
     (None, 0.0)
   };
   let budget = artist_budget(rect.width(), quality_width);
-  let shown = view
-    .playback
-    .item
-    .as_ref()
-    .map(|item| item.artists.join(", "))
-    .unwrap_or_default();
   let end = words::artists_line(
     ui,
     Rect::from_min_size(rect.min, vec2(budget, rect.height())),
     id,
     view,
     palette,
-    &shown,
+    shown,
     &font,
     tip,
     out,
@@ -303,7 +302,7 @@ mod tests {
           Id::unique("t"),
           &view,
           &Palette::NEUTRAL,
-          quality,
+          (artists, quality),
           "",
           Out {
             commands: &mut commands,

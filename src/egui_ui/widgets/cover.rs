@@ -28,6 +28,48 @@ pub fn cover(
   radius: f32,
   lifted: bool,
 ) -> Rect {
+  cover_with(ui, palette, covers, url, bucket, side, radius, lifted, None)
+}
+
+/// [`cover`] for the playing track's cover: when `url` changes, the new picture comes in inside a
+/// circle growing from the middle over the old one (`swap` names this cover's state).
+#[allow(clippy::too_many_arguments)]
+pub fn cover_swapping(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  url: Option<&str>,
+  bucket: Size,
+  side: f32,
+  radius: f32,
+  lifted: bool,
+  swap: Id,
+) -> Rect {
+  cover_with(
+    ui,
+    palette,
+    covers,
+    url,
+    bucket,
+    side,
+    radius,
+    lifted,
+    Some(swap),
+  )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cover_with(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  url: Option<&str>,
+  bucket: Size,
+  side: f32,
+  radius: f32,
+  lifted: bool,
+  swap: Option<Id>,
+) -> Rect {
   let side = side.max(0.0);
   let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
   if !ui.is_rect_visible(rect) {
@@ -42,8 +84,213 @@ pub fn cover(
     };
     ui.painter().add(shadow.as_shape(rect, radius));
   }
-  paint(ui, palette, covers, url, bucket, rect, radius);
+  match swap {
+    Some(id) => paint_swapping(ui, palette, covers, url, bucket, rect, radius, id),
+    None => paint(ui, palette, covers, url, bucket, rect, radius),
+  }
   rect
+}
+
+/// How long the new cover takes to grow over the old one.
+pub const REVEAL_SECS: f64 = 0.45;
+
+/// The reveal's easing: fast at first, settling at the end.
+pub fn ease_out(t: f32) -> f32 {
+  let rest = 1.0 - t.clamp(0.0, 1.0);
+  1.0 - rest * rest * rest
+}
+
+/// The outline (relative to the middle) of what a circle of radius `r` covers of a square with
+/// half side `half` and corner radius `corner`: every point is at `r` from the middle or on the
+/// square's rounded edge, whichever is nearer.
+pub fn reveal_outline(half: f32, corner: f32, r: f32, points: usize) -> Vec<egui::Vec2> {
+  let inner = (half - corner).max(0.0);
+  // The signed distance to the rounded square: negative inside.
+  let inside = |p: egui::Vec2| {
+    let q = vec2(p.x.abs() - inner, p.y.abs() - inner);
+    vec2(q.x.max(0.0), q.y.max(0.0)).length() + q.x.max(q.y).min(0.0) - corner
+  };
+  (0..points)
+    .map(|n| {
+      let angle = std::f32::consts::TAU * n as f32 / points as f32;
+      let dir = vec2(angle.cos(), angle.sin());
+      let (mut lo, mut hi) = (0.0f32, half * std::f32::consts::SQRT_2);
+      for _ in 0..14 {
+        let mid = (lo + hi) / 2.0;
+        if inside(dir * mid) < 0.0 {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      dir * lo.min(r)
+    })
+    .collect()
+}
+
+/// `from` painted whole, then `to` over it inside a circle that has grown to `p` (0 to 1, eased)
+/// of the way from the middle to the corners. The new picture is a textured circle, so the
+/// rounded corners stay. A `to` that is not loaded yet shows nothing of itself.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_reveal(
+  ui: &Ui,
+  palette: &Palette,
+  covers: &Covers,
+  from: Option<&str>,
+  to: Option<&str>,
+  bucket: Size,
+  rect: Rect,
+  radius: f32,
+  p: f32,
+) {
+  paint(ui, palette, covers, from, bucket, rect, radius);
+  let Some(texture) = to.and_then(|url| covers.get(url, bucket)) else {
+    return;
+  };
+  if p >= 1.0 {
+    paint(ui, palette, covers, to, bucket, rect, radius);
+    return;
+  }
+  let half = rect.width() / 2.0;
+  let reach = ease_out(p) * half * std::f32::consts::SQRT_2;
+  if reach <= 0.5 {
+    return;
+  }
+  let outline = reveal_outline(half, radius, reach, 96);
+  let mut mesh = egui::epaint::Mesh::with_texture(texture.id());
+  let vertex = |at: egui::Vec2| egui::epaint::Vertex {
+    pos: rect.center() + at,
+    uv: pos2(
+      (at.x + half) / rect.width(),
+      (at.y + rect.height() / 2.0) / rect.height(),
+    ),
+    color: Color32::WHITE,
+  };
+  mesh.vertices.push(vertex(vec2(0.0, 0.0)));
+  mesh.vertices.extend(outline.iter().copied().map(vertex));
+  let n = outline.len() as u32;
+  for k in 0..n {
+    mesh.indices.extend([0, 1 + k, 1 + (k + 1) % n]);
+  }
+  ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// What a swapping cover remembers between frames.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Swap {
+  /// The picture on show when no reveal runs.
+  shown: Option<String>,
+  /// While a reveal runs: the picture it covers, the one it brings, and when it began (it waits
+  /// for the new picture to be loaded: the circle never reveals a placeholder).
+  from: Option<String>,
+  to: Option<String>,
+  began: Option<f64>,
+}
+
+/// What to draw this frame.
+#[derive(Debug, Clone, PartialEq)]
+enum Draw {
+  Plain(Option<String>),
+  Reveal {
+    from: Option<String>,
+    to: Option<String>,
+    p: f32,
+  },
+}
+
+impl Swap {
+  /// Advances to `want` at `now`. `ready` says whether a picture can be drawn.
+  fn step(&mut self, want: Option<&str>, ready: &dyn Fn(&str) -> bool, now: f64) -> Draw {
+    let want = want.map(str::to_owned);
+    let running = self.to.is_some();
+    if !running {
+      if self.shown == want {
+        return Draw::Plain(want);
+      }
+      // A first picture, a missing one or an old one that cannot be drawn: no reveal.
+      if self.shown.as_deref().is_none_or(|old| !ready(old)) || want.is_none() {
+        self.shown = want.clone();
+        return Draw::Plain(want);
+      }
+      self.from = self.shown.take();
+      self.to = want;
+      self.began = None;
+    } else if self.to != want {
+      let Some(next) = want else {
+        *self = Swap {
+          shown: None,
+          ..Swap::default()
+        };
+        return Draw::Plain(None);
+      };
+      // Changed again mid-reveal: what shows now is the old picture, or the new one once the
+      // circle is mostly out.
+      let far = self
+        .began
+        .is_some_and(|began| (now - began) / REVEAL_SECS > 0.5);
+      if far {
+        self.from = self.to.take();
+      }
+      self.to = Some(next);
+      self.began = None;
+    }
+    if self.began.is_none() && self.to.as_deref().is_some_and(ready) {
+      self.began = Some(now);
+    }
+    let p = self
+      .began
+      .map_or(0.0, |began| ((now - began) / REVEAL_SECS) as f32);
+    if p >= 1.0 {
+      let done = self.to.take();
+      *self = Swap {
+        shown: done.clone(),
+        ..Swap::default()
+      };
+      return Draw::Plain(done);
+    }
+    Draw::Reveal {
+      from: self.from.clone(),
+      to: self.to.clone(),
+      p,
+    }
+  }
+}
+
+/// [`paint`] with the reveal between one picture and the next; the state lives in the context
+/// under `id`. Repaints only while a reveal runs.
+#[allow(clippy::too_many_arguments)]
+fn paint_swapping(
+  ui: &Ui,
+  palette: &Palette,
+  covers: &Covers,
+  url: Option<&str>,
+  bucket: Size,
+  rect: Rect,
+  radius: f32,
+  id: Id,
+) {
+  let now = ui.input(|input| input.time);
+  let mut swap: Swap = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+  let ready = |url: &str| covers.get(url, bucket).is_some();
+  let draw = swap.step(url, &ready, now);
+  ui.data_mut(|data| data.insert_temp(id, swap));
+  match draw {
+    Draw::Plain(shown) => paint(ui, palette, covers, shown.as_deref(), bucket, rect, radius),
+    Draw::Reveal { from, to, p } => {
+      paint_reveal(
+        ui,
+        palette,
+        covers,
+        from.as_deref(),
+        to.as_deref(),
+        bucket,
+        rect,
+        radius,
+        p,
+      );
+      ui.ctx().request_repaint();
+    }
+  }
 }
 
 /// The cover (or the flat placeholder) painted into `rect`, which the caller has placed.
@@ -423,5 +670,122 @@ mod tests {
       saved_text(&Err("disk full".into())),
       "Could not save the image: disk full"
     );
+  }
+}
+
+#[cfg(test)]
+mod swap_tests {
+  use super::*;
+
+  fn all(_: &str) -> bool {
+    true
+  }
+
+  #[test]
+  fn the_first_cover_and_an_unchanged_one_are_plain() {
+    let mut swap = Swap::default();
+    assert_eq!(
+      swap.step(Some("a"), &all, 0.0),
+      Draw::Plain(Some("a".into()))
+    );
+    assert_eq!(
+      swap.step(Some("a"), &all, 1.0),
+      Draw::Plain(Some("a".into()))
+    );
+  }
+
+  #[test]
+  fn a_new_cover_grows_over_the_old_one_for_the_reveal_time_and_then_is_plain() {
+    let mut swap = Swap::default();
+    swap.step(Some("a"), &all, 0.0);
+    let Draw::Reveal { from, to, p } = swap.step(Some("b"), &all, 1.0) else {
+      panic!("a reveal starts");
+    };
+    assert_eq!(
+      (from.as_deref(), to.as_deref(), p),
+      (Some("a"), Some("b"), 0.0)
+    );
+    let Draw::Reveal { p, .. } = swap.step(Some("b"), &all, 1.0 + REVEAL_SECS / 2.0) else {
+      panic!("still running");
+    };
+    assert!((p - 0.5).abs() < 0.01);
+    assert_eq!(
+      swap.step(Some("b"), &all, 1.0 + REVEAL_SECS + 0.01),
+      Draw::Plain(Some("b".into()))
+    );
+    assert_eq!(
+      swap.step(Some("b"), &all, 5.0),
+      Draw::Plain(Some("b".into()))
+    );
+  }
+
+  #[test]
+  fn the_reveal_waits_for_the_new_picture_to_load() {
+    let mut swap = Swap::default();
+    swap.step(Some("a"), &all, 0.0);
+    let only_old = |url: &str| url == "a";
+    for t in [1.0, 2.0, 3.0] {
+      let Draw::Reveal { p, .. } = swap.step(Some("b"), &only_old, t) else {
+        panic!("waiting");
+      };
+      assert_eq!(p, 0.0, "no growth until the new cover can be drawn");
+    }
+    let Draw::Reveal { p, .. } = swap.step(Some("b"), &all, 4.0) else {
+      panic!("starts");
+    };
+    assert_eq!(p, 0.0);
+    let Draw::Reveal { p, .. } = swap.step(Some("b"), &all, 4.1) else {
+      panic!("grows");
+    };
+    assert!(p > 0.0);
+  }
+
+  #[test]
+  fn a_cover_that_changes_again_mid_reveal_starts_over_from_what_shows() {
+    let mut swap = Swap::default();
+    swap.step(Some("a"), &all, 0.0);
+    swap.step(Some("b"), &all, 1.0);
+    swap.step(Some("b"), &all, 1.0 + REVEAL_SECS * 0.8);
+    let Draw::Reveal { from, to, .. } = swap.step(Some("c"), &all, 1.0 + REVEAL_SECS * 0.8) else {
+      panic!("a new reveal");
+    };
+    assert_eq!((from.as_deref(), to.as_deref()), (Some("b"), Some("c")));
+  }
+
+  #[test]
+  fn no_cover_or_an_old_one_that_cannot_be_drawn_snaps() {
+    let mut swap = Swap::default();
+    swap.step(Some("a"), &all, 0.0);
+    assert_eq!(swap.step(None, &all, 1.0), Draw::Plain(None));
+    assert_eq!(
+      swap.step(Some("b"), &all, 2.0),
+      Draw::Plain(Some("b".into()))
+    );
+  }
+
+  #[test]
+  fn the_circle_starts_as_a_point_and_ends_on_the_rounded_squares_edge() {
+    let tiny = reveal_outline(50.0, 10.0, 0.5, 64);
+    assert!(tiny.iter().all(|point| point.length() <= 0.51));
+    let full = reveal_outline(50.0, 10.0, 80.0, 64);
+    for point in &full {
+      assert!(
+        point.x.abs() <= 50.01 && point.y.abs() <= 50.01,
+        "{point:?}"
+      );
+    }
+    // Diagonally the rounded corner cuts in: inside the plain square's corner.
+    let corner = full.iter().map(|p| p.length()).fold(0.0f32, f32::max);
+    assert!(corner < 50.0 * std::f32::consts::SQRT_2 - 2.0);
+    assert!(corner > 60.0);
+    let part = reveal_outline(50.0, 10.0, 30.0, 64);
+    assert!(part.iter().all(|point| (point.length() - 30.0).abs() < 0.1));
+  }
+
+  #[test]
+  fn the_easing_starts_fast_and_ends_exactly() {
+    assert_eq!(ease_out(0.0), 0.0);
+    assert_eq!(ease_out(1.0), 1.0);
+    assert!(ease_out(0.2) > 0.4);
   }
 }
