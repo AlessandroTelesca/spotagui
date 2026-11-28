@@ -11,8 +11,8 @@ use super::model::{Card, Phase, Snapshot};
 use super::nav::Page;
 use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
-use super::settings::Colouring;
-use super::theme::{Surround, Theme};
+use super::settings::{ColourAmount, Colouring};
+use super::theme::{self, Surround, Theme};
 use super::{bar, cheat, content, now, prefs, scroll, style, toast};
 use crate::core::action::Action;
 use eframe::egui::{
@@ -35,6 +35,9 @@ pub fn left_width(window_width: f32) -> f32 {
     LEFT_WIDTH
   }
 }
+
+/// How long the window takes to move between the Colorful and the Subtle amount.
+const AMOUNT_FADE: f32 = 0.35;
 
 /// The small layout's two screens (the mock's `.pl` class): the player, and the content area
 /// with the now-playing strip under it.
@@ -406,13 +409,23 @@ pub fn show(
     .then(|| view.playback.item.as_ref()?.image_url.as_deref())
     .flatten()
     .and_then(|url| covers.backdrop_mean(url));
-  let tone = state
-    .surround
-    .get_or_insert_with(|| Surround::new(at))
-    .frame(ui.ctx(), lyrics_visible, theme.track.as_ref(), mean, at);
+  // Subtle toned-down colour everywhere (`theme::subtle`); on the Lyrics page it is the page's own
+  // backdrop tone above. Colorful has no tone there: the page recolours like the others.
+  let subtle = ui.ctx().animate_bool_with_time(
+    Id::new("colour-amount"),
+    theme.amount == ColourAmount::Subtle,
+    AMOUNT_FADE,
+  );
+  let tone = state.surround.get_or_insert_with(|| Surround::new(at)).frame(
+    ui.ctx(),
+    lyrics_visible && theme.amount == ColourAmount::Subtle,
+    theme.track.as_ref(),
+    mean,
+    at,
+  );
   let themed = Theme {
-    app: tone.apply(&theme.app),
-    page: tone.apply(&theme.page),
+    app: tone.apply(&theme::subtle(&theme.app, subtle)),
+    page: tone.apply(&theme::subtle(&theme.page, subtle)),
     ..*theme
   };
   let theme = &themed;
@@ -567,6 +580,7 @@ pub fn show(
       page: state.content.pages.nav.current(),
       folders_first: state.content.pages.library.folders_first,
       resolved: theme.resolved,
+      amount: theme.amount,
     };
     let sheet = prefs::show(ui.ctx(), view, &mut state.prefs, palette, &env);
     commands.extend(sheet.commands);
@@ -991,6 +1005,7 @@ mod tests {
       page: Palette::NEUTRAL,
       track: None,
       resolved: Default::default(),
+      amount: Default::default(),
     };
     let viz = VizEnv {
       slot,
@@ -1065,6 +1080,7 @@ mod tests {
       page: Palette::NEUTRAL,
       track: None,
       resolved: Default::default(),
+      amount: Default::default(),
     };
     let viz = VizEnv {
       slot: &slot,
@@ -1280,6 +1296,7 @@ mod tests {
         page: crate::egui_ui::style::Palette::NEUTRAL,
         track: None,
         resolved: Default::default(),
+      amount: Default::default(),
       };
       let viz = VizEnv {
         slot: &slot,

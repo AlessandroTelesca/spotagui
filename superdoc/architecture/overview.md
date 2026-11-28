@@ -119,6 +119,8 @@ The feature indices are [features/pages/README.md](../features/pages/README.md) 
 | `cache/covers.rs`, `disk.rs`, `textures.rs`, `mod.rs` | Cover bytes, disk LRU, textures, palettes | [cover-cache](../features/shell/cover-cache.md) |
 | `cache/mosaic.rs`, `backfill.rs` | Playlist mosaics and their paced background fill | [playlist-mosaics](../features/shell/playlist-mosaics.md) |
 | `cache/pages.rs` | Page snapshots shown stale at once | [page-cache](../features/shell/page-cache.md) |
+| `toast.rs` | The pill of the engine's messages above the bar, and the notice kept out of it | [toast](../features/shell/toast.md) |
+| `scroll.rs` | A wheel scroll stays with the region it started in | [scroll](../features/shell/scroll.md) |
 | `keys.rs`, `cheat.rs` | The one key table and the cheat sheet generated from it | [keys](../features/shell/keys.md) |
 | `settings.rs`, `remember.rs`, `dirs.rs` | spotagui's own `settings.yml`, remembered size and page, its config and cache folders | [settings-and-remembered-state](../features/shell/settings-and-remembered-state.md) |
 | `offline.rs`, `demo.rs`, `trace.rs` | The in-memory echo and `SPOTAGUI_OFFLINE_*` scenarios; invented demo data; first-frame timing | [offline-demo](../features/shell/offline-demo.md) |

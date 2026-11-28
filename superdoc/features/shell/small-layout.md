@@ -20,6 +20,8 @@ The Player screen's tab switch has Playlists, Queue and History (`bar/small.rs`)
 
 ## Moving between screens (`shell.rs`)
 
+- **A page changing under the player.** `State::follow_page` (each frame, before the player is drawn): when the open page differs from the one the last frame had and the small layout shows the Player screen, the window goes to the Content screen. *Why:* navigation reaches the page history by several roads (a menu's "Go to album", a key, the mouse's back button, a restored page); a page opened behind the player left the window showing the player over a page nobody could see (round 4, N2). The Playlists tab's click no longer navigates in this layout at all: it plays (see [now-column](now-column.md)). Test: `a_page_opened_while_the_player_shows_takes_the_window_to_the_content_screen`.
+
 - Search pill: `Cmd::FocusSearch` into `bar.asked`, which takes the Content screen and focuses the omnibox. Browse: `Pick::Browse` -> Content.
 - Now-playing strip: a click on it (not on its buttons) -> `Pick::Player`, back to the player (`go_to_player` also closes overlays). Its play/pause and next send `TogglePlayback` / `NextTrack`.
 - Keys on the Player screen (`player_rule`): Lyrics, Visualizer, Party, HostParty, JoinParty, Home, Library, LikedSongs take the Content screen and then run; Cheat, Preferences, FocusFilter, GoForward and Search-while-fullscreen are swallowed; Escape/GoBack are swallowed unless the fullscreen view is on. Playback keys work everywhere.

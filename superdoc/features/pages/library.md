@@ -40,8 +40,9 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
   section has Recently played; other sections fall back to Library order.
 - "Recently played" reads `LibraryView.played` (playlist URI to last-played second), filled from
   `cache/recents.rs:Recents` (`recents.json`, newest 400): `Publisher::touch_playlist` stamps a
-  playlist when its page opens or the playing context changes to it. Why: the engine has no
-  per-playlist play time.
+  playlist when the playing context changes to it (`playing_started`). Opening its page stamps
+  nothing: a playlist that was only viewed is not "recently played" (round 4, N14); stamps saved
+  for opened pages by older versions stay. Why: the engine has no per-playlist play time.
 - "Folders first" lives in `settings.yml` (`folders_first`, default on). The sort menu entry and the
   Preferences row both send `Command::FoldersFirst`; `Window::ui` copies the setting into
   `library::State` each frame, so the settings are the single source.

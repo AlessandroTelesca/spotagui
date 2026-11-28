@@ -63,7 +63,7 @@ pub enum Sort {
   #[default]
   Library,
   Name,
-  /// The playlists played or opened most recently first (only the playlists section has it).
+  /// The playlists played most recently first (only the playlists section has it).
   Recent,
 }
 
@@ -216,7 +216,7 @@ pub fn visible<'a>(
 
 /// The order of one level: folders first and alphabetical (when `folders_first`), then the
 /// pinned playlists, then the rest; the chosen sort orders each of the last two groups on its
-/// own. `played` maps a playlist URI to when it was last played or opened here (seconds).
+/// own. `played` maps a playlist URI to when it was last played here (seconds).
 pub fn arrange<'a>(
   mut cards: Vec<&'a Card>,
   order: Order,

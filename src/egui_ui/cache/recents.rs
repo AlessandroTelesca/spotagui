@@ -1,7 +1,8 @@
-//! When each playlist was last played or opened from this app: the source of the Library's
-//! "Recently played" sort. The engine keeps no play time per playlist (its listen log holds
-//! tracks, not contexts), so spotagui records its own: the playing context when it changes and
-//! a playlist page when it opens. Saved as the `recents` page next to the mosaics map, at most
+//! When each playlist was last played from this app: the source of the Library's "Recently
+//! played" sort. The engine keeps no play time per playlist (its listen log holds tracks, not
+//! contexts), so spotagui records its own: the playing context when it changes. Opening a
+//! playlist page records nothing (round 4: a playlist that was only viewed was not listened to);
+//! stamps older versions saved for opened pages stay. Saved as the `recents` page next to the mosaics map, at most
 //! [`KEEP`] playlists (the one touched longest ago goes first).
 
 use super::pages::{PageKey, Pages};
@@ -38,7 +39,7 @@ impl Recents {
     pages.store(&PageKey::Recents, &self.entries);
   }
 
-  /// The playlist was played or opened at `at` (seconds); a time at or before the newest one is
+  /// The playlist was played at `at` (seconds); a time at or before the newest one is
   /// moved just after it, so the order of touches is the order of the times.
   pub fn touch(&mut self, uri: &str, at: u64) {
     let newest = self.entries.last().map_or(0, |touched| touched.at);

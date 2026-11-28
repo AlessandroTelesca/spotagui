@@ -471,6 +471,12 @@ impl Window {
           // The theme reads the setting each frame: one more frame shows it.
           ctx.request_repaint();
         }
+        Command::ColourAmount(amount) => {
+          self
+            .settings
+            .update(|settings| settings.colour_amount = amount);
+          ctx.request_repaint();
+        }
         Command::VizStyle(style) => {
           self.settings.update(|settings| settings.viz_style = style);
           ctx.request_repaint();
@@ -610,6 +616,7 @@ impl eframe::App for Window {
     let opened = pages::opened_cover(self.shell.content.pages.nav.current(), &view);
     let sources = theme::Sources {
       mode: self.settings.get().colouring,
+      amount: self.settings.get().colour_amount,
       opened: opened.as_deref(),
       context: now::playing::context_cover(&view),
       track: view

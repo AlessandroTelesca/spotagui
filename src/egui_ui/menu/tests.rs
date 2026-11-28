@@ -77,7 +77,7 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
   // Two groups: what changes the library, then where to go.
   assert_eq!(
     list.iter().map(Entry::group).collect::<Vec<_>>(),
-    [0, 0, 0, 0, 0, 1, 1, 1]
+    [0, 0, 0, 0, 1, 1, 1]
   );
 }
 

@@ -400,6 +400,7 @@ pub fn queue(
     row: &|at| queue.row(at),
   };
   select::sync(ui.ctx(), rows.owner, |at, uri| rows.key(at) == uri);
+  ui.spacing_mut().item_spacing.y = 0.0;
   if queue.context_start() > 0 && queue.len() > 0 {
     out.extend(queue_header(ui, palette));
   }
@@ -750,7 +751,8 @@ mod tests {
   use super::*;
   use crate::egui_ui::demo;
 
-  /// The demo queue with every Spotify row queued by hand: no group headings shift the rows.
+  /// The demo queue with every Spotify row queued by hand: no "Next from" heading shifts the rows
+  /// (the pinned "Next in queue" header sits above them all).
   fn plain_queue() -> crate::egui_ui::model::QueueView {
     let mut queue = demo::queue();
     queue.manual = queue.spotify.items.len();
@@ -971,7 +973,7 @@ mod tests {
     fn at(row: usize) -> egui::Pos2 {
       egui::pos2(
         120.0,
-        6.0 + row as f32 * crate::egui_ui::widgets::ROW_HEIGHT + 20.0,
+        6.0 + HEADER_HEIGHT + row as f32 * crate::egui_ui::widgets::ROW_HEIGHT + 20.0,
       )
     }
 

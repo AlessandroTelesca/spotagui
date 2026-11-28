@@ -53,7 +53,8 @@ thumbnail keeps the song menu and has "Show cover" in it (`menu/mod.rs:Entry::Sh
 ## Known limits
 
 - Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in.
-- Drag reordering of an own playlist's rows (insertion line, move on drop) and Ctrl+middle click for play next: see [playlist-editing](playlist-editing.md).
+- Drag reordering of an own playlist's rows (insertion line, move on drop): see [playlist-editing](playlist-editing.md).
+- A middle click on a row queues it (`table::queue`); on a row that is one of several selected, it queues every selected row in list order (`table::queue_rows`, `select::middle_targets`). The History list does the same.
 
 ## Related links
 

@@ -325,7 +325,8 @@ impl Publisher {
     self.credits_moved = true;
   }
 
-  /// A playlist was played or opened now.
+  /// A playlist was played now. Opening its page does not count: a playlist that was only looked
+  /// at is not "recently played" (round 4, N14).
   fn touch_playlist(&mut self, uri: &str) {
     if uri.starts_with("spotify:playlist:") && !self.recents.is_newest(uri) {
       self.recents.touch_now(uri);
@@ -343,6 +344,11 @@ impl Publisher {
       .0
       .as_ref()
       .and_then(|snapshot| snapshot.context_uri.clone());
+    self.playing_started(context);
+  }
+
+  /// The playing context is `context` now: a new playlist counts as played.
+  fn playing_started(&mut self, context: Option<String>) {
     if context != self.playing_context {
       if let Some(uri) = &context {
         self.touch_playlist(uri);
@@ -661,9 +667,6 @@ impl Publisher {
       // A list that is still paging in is saved when it opens (its first rows) and again once
       // complete, not after each of its pages: a long playlist would be encoded dozens of times.
       let opening = current.slot(kind).is_none_or(|held| held.key != view.key);
-      if kind == Kind::Playlist && opening {
-        self.touch_playlist(&view.key);
-      }
       if opening || !view.has_more {
         self
           .pages
@@ -1971,7 +1974,7 @@ mod tests {
   }
 
   #[test]
-  fn opening_a_playlist_records_when_it_was_played_for_the_librarys_recent_sort() {
+  fn only_playing_a_playlist_records_it_for_the_librarys_recent_sort_not_opening_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mut publisher, shared) = publisher(dir.path());
     let mut app = app_with_playlists(&[None, None]);
@@ -1988,6 +1991,14 @@ mod tests {
     app.set_track_table(rows, crate::core::app::TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("0").ok();
     app.note_display_changes();
+    publisher.publish(&app, t0);
+    assert!(
+      shared.snapshot().library.played.is_empty(),
+      "a playlist that was only opened is not played"
+    );
+    // Playback starting from it does count; the same context again changes nothing.
+    publisher.playing_started(Some("spotify:playlist:0".into()));
+    publisher.playing_started(Some("spotify:album:a".into()));
     publisher.publish(&app, t0);
     let played = shared.snapshot().library.played.clone();
     assert_eq!(played.len(), 1);
