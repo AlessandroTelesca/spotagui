@@ -53,7 +53,7 @@ thumbnail keeps the song menu and has "Show cover" in it (`menu/mod.rs:Entry::Sh
 ## Known limits
 
 - Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in.
-- No drag reordering of a playlist's rows: the engine has no move call for playlist items (see [selection](../shell/selection.md#reordering) for what is missing).
+- Drag reordering of an own playlist's rows (insertion line, move on drop) and Ctrl+middle click for play next: see [playlist-editing](playlist-editing.md).
 
 ## Related links
 

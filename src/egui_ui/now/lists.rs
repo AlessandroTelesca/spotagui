@@ -9,7 +9,9 @@ use crate::egui_ui::model::{Card, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
-use crate::egui_ui::widgets::{dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT};
+use crate::egui_ui::widgets::{
+  dnd, middle_click_command, play_next_command, track_row, RowOut, Trailing, ROW_HEIGHT,
+};
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{self, vec2, Id, Margin, RichText, ScrollArea, Sense, Ui, UiBuilder};
 
@@ -265,6 +267,61 @@ fn queue_trailing(removable: bool, always_shown: bool) -> Trailing {
   }
 }
 
+/// One line of the queue list: a track row (by its index in the queue) or a group heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Slot {
+  Row(usize),
+  /// "Next in queue": the rows queued by hand, shown only when the context's rows follow.
+  Queued,
+  /// "Next from NAME": the context's own upcoming tracks.
+  Context,
+}
+
+/// The lines of a queue of `len` rows whose context part starts at `split`.
+fn slots(len: usize, split: usize) -> Vec<Slot> {
+  let split = split.min(len);
+  let mut out = Vec::with_capacity(len + 2);
+  if split > 0 && split < len {
+    out.push(Slot::Queued);
+  }
+  out.extend((0..split).map(Slot::Row));
+  if split < len {
+    out.push(Slot::Context);
+  }
+  out.extend((split..len).map(Slot::Row));
+  out
+}
+
+/// What an empty queue says: when Spotify answered with nothing while a context plays, the player
+/// publishes no upcoming tracks (Soloist, an external device), which is not the same as empty.
+fn empty_text(view: &Snapshot) -> &'static str {
+  if view.queue.loaded && super::playing::playing_from(view).is_some() {
+    "Upcoming tracks are not available from this player."
+  } else {
+    "Queue is empty."
+  }
+}
+
+/// A group heading in a row-high slot: a hairline on top (the separator) except for the first
+/// one, then the small muted title at the bottom.
+fn heading(ui: &mut Ui, palette: &Palette, text: &str, separator: bool) {
+  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
+  if separator {
+    ui.painter().hline(
+      rect.x_range(),
+      rect.top() + 4.0,
+      egui::Stroke::new(1.0, palette.text_3.gamma_multiply(0.4)),
+    );
+  }
+  ui.painter().text(
+    egui::pos2(rect.left() + 4.0, rect.bottom() - 6.0),
+    egui::Align2::LEFT_BOTTOM,
+    text,
+    style::semibold(11.5),
+    palette.text_3,
+  );
+}
+
 pub fn queue(
   ui: &mut Ui,
   view: &Snapshot,
@@ -286,13 +343,26 @@ pub fn queue(
   let area = ui.available_rect_before_wrap();
   let mut over_row = false;
   let mut drop = Reorder::new(ui, area, queue.native.len());
+  let slots = slots(queue.len(), queue.context_start());
+  let context = super::playing::playing_from(view).map(|from| from.name);
   list(
     ui,
     "now-queue",
-    queue.len(),
-    "Queue is empty.",
+    slots.len(),
+    empty_text(view),
     palette,
-    |ui, i| {
+    |ui, slot| {
+      let i = match &slots[slot] {
+        Slot::Row(i) => *i,
+        Slot::Queued => return heading(ui, palette, "Next in queue", false),
+        Slot::Context => {
+          let text = match &context {
+            Some(name) => format!("Next from {name}"),
+            None => "Next up".to_owned(),
+          };
+          return heading(ui, palette, &text, queue.context_start() > 0);
+        }
+      };
       let Some(row) = queue.row(i) else { return };
       let id = Id::unique(("now-queue-row", i));
       let tip = format!("{}\n{}", row.title, row.artists);
@@ -386,7 +456,12 @@ impl Reorder {
     let (Some(rows), Some(pointer)) = (&self.rows, self.pointer) else {
       return;
     };
-    if pointer.y >= rect.top() && pointer.y < rect.bottom() {
+    // Only a pointer over the list itself picks a line: a drop on the page beside it is not
+    // a queue move.
+    if pointer.y >= rect.top()
+      && pointer.y < rect.bottom()
+      && self.area.x_range().contains(pointer.x)
+    {
       let gap = reorder::gap_over(i, pointer.y > rect.center().y);
       self.now = Some(gap.min(self.movable));
     }
@@ -505,7 +580,9 @@ pub fn history(
       if matches!(rows.clicked(ui, i, &result), Click::Play) {
         out.extend(play_history_item(&row));
       }
-      if result.middle_clicked || result.trailing_clicked {
+      if result.middle_clicked && ui.input(|input| input.modifiers.command) {
+        out.extend(play_next_command(&row));
+      } else if result.middle_clicked || result.trailing_clicked {
         out.extend(middle_click_command(&row));
       }
       let ctx = ui.ctx().clone();
@@ -606,6 +683,14 @@ mod tests {
   use super::*;
   use crate::egui_ui::demo;
 
+  /// The demo queue with every Spotify row queued by hand: no group headings shift the rows.
+  fn plain_queue() -> crate::egui_ui::model::QueueView {
+    let mut queue = demo::queue();
+    queue.manual = queue.spotify.items.len();
+    queue
+  }
+  use std::sync::Arc;
+
   #[test]
   fn clicking_a_queue_row_plays_it_and_removing_names_its_position() {
     let row = TrackRow::of_track(&demo::track("Song", "Artist", 7));
@@ -650,7 +735,7 @@ mod tests {
     let ctx = egui::Context::default();
     crate::egui_ui::style::install(&ctx);
     let view = Snapshot {
-      queue: std::sync::Arc::new(demo::queue()),
+      queue: std::sync::Arc::new(plain_queue()),
       ..Snapshot::default()
     };
     let at = pos2(
@@ -705,6 +790,36 @@ mod tests {
   }
 
   #[test]
+  fn the_queue_splits_into_queued_and_context_groups_with_headings() {
+    assert_eq!(
+      slots(4, 1),
+      [
+        Slot::Queued,
+        Slot::Row(0),
+        Slot::Context,
+        Slot::Row(1),
+        Slot::Row(2),
+        Slot::Row(3)
+      ]
+    );
+    // Nothing queued by hand: only the context heading; nothing from a context: no heading.
+    assert_eq!(slots(2, 0), [Slot::Context, Slot::Row(0), Slot::Row(1)]);
+    assert_eq!(slots(2, 2), [Slot::Row(0), Slot::Row(1)]);
+    assert!(slots(0, 0).is_empty());
+  }
+
+  #[test]
+  fn an_empty_answer_while_a_context_plays_says_the_player_publishes_no_upcoming_tracks() {
+    let mut view = Snapshot::default();
+    assert_eq!(empty_text(&view), "Queue is empty.");
+    Arc::make_mut(&mut view.playback).context_uri = Some("spotify:playlist:p".into());
+    Arc::make_mut(&mut view.playback).context_label = Some(("playlist".into(), "Mix".into()));
+    assert_eq!(empty_text(&view), "Queue is empty.");
+    Arc::make_mut(&mut view.queue).loaded = true;
+    assert!(empty_text(&view).starts_with("Upcoming tracks are not available"));
+  }
+
+  #[test]
   fn dropping_queue_rows_sends_one_move_per_row_that_has_to_move() {
     let native: Vec<_> = (0..5).map(|n| demo::track("Song", "Artist", n)).collect();
     let uri = |n: usize| native[n].uri.clone().unwrap();
@@ -741,7 +856,7 @@ mod tests {
       QueueRig {
         ctx,
         view: Snapshot {
-          queue: std::sync::Arc::new(demo::queue()),
+          queue: std::sync::Arc::new(plain_queue()),
           ..Snapshot::default()
         },
         time: 1.0,

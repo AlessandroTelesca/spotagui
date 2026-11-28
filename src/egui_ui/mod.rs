@@ -11,6 +11,7 @@ mod collections;
 mod content;
 pub mod demo;
 mod dirs;
+mod edit;
 pub mod engine_choice;
 mod glyphs;
 mod keys;
@@ -47,7 +48,7 @@ pub use settings::SettingsHandle;
 
 use crate::core::action::{Action, SettingInput};
 use anyhow::{anyhow, Result};
-use link::{pair, Command, UiLink};
+use link::{pair, Call, Command, UiLink};
 use model::PLAYHEAD_REPAINT;
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -136,6 +137,7 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
         .update_quietly(|snapshot| publish::restore(snapshot, &services.pages, restored));
       if offline {
         engine_link.shared.update_quietly(offline::seed);
+        offline::seed_membership(&engine_link.shared);
       }
       if let Some(Mode::Engine(start)) = mode.take() {
         let shared = Arc::clone(&engine_link.shared);
@@ -264,7 +266,13 @@ struct Window {
   page_write: remember::Debounce<nav::Page>,
   /// The probe measures and leaves no trace.
   probe: bool,
+  /// Renames sent and not yet settled: the playlist, its old name and when it was asked. An
+  /// error toast soon after puts the old name back.
+  renames: std::cell::RefCell<Vec<(String, String, Instant)>>,
 }
+
+/// How long after a rename request an error toast still counts as its failure.
+const RENAME_WINDOW: Duration = Duration::from_secs(15);
 
 /// How long the size or the page must stay as it is before it is saved, and the least time
 /// between two saves.
@@ -321,6 +329,7 @@ impl Window {
         REMEMBER_GAP,
       ),
       probe,
+      renames: Default::default(),
       repaints: trace::RepaintTrace::new(Instant::now()),
       first_frame: FirstFrame {
         probe,
@@ -328,6 +337,33 @@ impl Window {
         drawn: false,
         reported: false,
       },
+    }
+  }
+
+  /// A rename the engine refused (an error toast within [`RENAME_WINDOW`] of the request) puts the
+  /// old name back; one that is old enough has settled with the engine's refreshed list.
+  fn settle_renames(&self, view: &model::Snapshot) {
+    let mut renames = self.renames.borrow_mut();
+    if renames.is_empty() {
+      return;
+    }
+    let failed = view.status.is_error || !view.status.api_error.is_empty();
+    for (playlist, old, at) in renames.drain(..).collect::<Vec<_>>() {
+      if at.elapsed() >= RENAME_WINDOW {
+        continue;
+      }
+      if failed {
+        let call = Call::RenamePlaylist {
+          playlist,
+          name: old,
+        };
+        self
+          .link
+          .shared
+          .update(|snapshot| edit::optimistic(snapshot, &call, now::playing::known));
+      } else {
+        renames.push((playlist, old, at));
+      }
     }
   }
 
@@ -486,11 +522,66 @@ impl Window {
             .update(|snapshot| offline::echo(snapshot, &action, now));
         }
         Command::Restore(key) => self.restore(key),
+        Command::Notice(_) => {}
+        Command::Call(call) if self.offline => {
+          let now = Instant::now();
+          if let Call::RemoveFromPlaylist { playlist, uris, .. } = &call {
+            self
+              .link
+              .shared
+              .membership
+              .removed(playlist, uris.iter().map(String::as_str));
+          }
+          self
+            .link
+            .shared
+            .update(|snapshot| offline::echo_call(snapshot, &call, now));
+        }
+        Command::Call(call) => {
+          if let Call::RenamePlaylist { playlist, .. } = &call {
+            let old = self
+              .link
+              .shared
+              .snapshot()
+              .library
+              .playlist_cards()
+              .into_iter()
+              .find(|card| &card.uri == playlist)
+              .map(|card| card.name.clone());
+            if let Some(old) = old {
+              self
+                .renames
+                .borrow_mut()
+                .push((playlist.clone(), old, Instant::now()));
+            }
+          }
+          // The rows and the name are shown as the edit leaves them at once; the engine's own
+          // reload replaces them when it answers.
+          self
+            .link
+            .shared
+            .update(|snapshot| edit::optimistic(snapshot, &call, now::playing::known));
+          if let Call::AddTracksAt { playlist, uris, .. } = &call {
+            self
+              .link
+              .shared
+              .membership
+              .added(playlist, uris.iter().map(String::as_str));
+          }
+          let _ = self.link.inbox.send(Inbound::Call(call));
+        }
         Command::Load(_) if self.offline => {}
         Command::Load(load) => {
           let _ = self.link.inbox.send(Inbound::Load(load));
         }
         Command::Act(action) => {
+          if let Action::AddTrackToPlaylist { playlist, track } = &*action {
+            self
+              .link
+              .shared
+              .membership
+              .added(playlist, std::iter::once(track.as_str()));
+          }
           // Back to librespot in the panel: the startup question must not fight that choice.
           if let Action::SetSetting {
             id,
@@ -522,6 +613,7 @@ impl eframe::App for Window {
       self.restore(key);
     }
     let view = self.link.shared.snapshot();
+    self.settle_renames(&view);
     // The cover of the opened album, artist or playlist tints the page; Home and Library are no
     // collection, so they have none.
     let opened = pages::opened_cover(self.shell.content.pages.nav.current(), &view);
@@ -556,6 +648,15 @@ impl eframe::App for Window {
       &viz,
       now,
     );
+    let (notices, commands): (Vec<_>, Vec<_>) = commands
+      .into_iter()
+      .partition(|command| matches!(command, Command::Notice(_)));
+    for command in notices {
+      if let Command::Notice(notice) = command {
+        self.shell.raise_notice(ui.ctx(), *notice);
+        ui.ctx().request_repaint();
+      }
+    }
     self.dispatch(ui.ctx(), commands);
     let startup = self.release_startup(*view.phase == Phase::Running);
     self.dispatch(ui.ctx(), startup);

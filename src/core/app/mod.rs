@@ -410,6 +410,11 @@ pub struct App {
   pending_keybinding_persist: Option<PendingKeybindingPersist>,
   /// A fetch of Spotify's queue for "Up next" that has not gone out yet.
   up_next_pending: bool,
+  /// A frontend that always shows the upcoming tracks (spotagui) keeps the "Up next" fetch alive
+  /// without the terminal's now playing panel being open.
+  up_next_always: bool,
+  /// How many of the first Spotify queue entries were queued by hand (provider `queue`).
+  queue_manual_count: usize,
   pub keybinding_runtime: KeybindingRuntimeState,
 
   pub active_announcement: Option<Announcement>,

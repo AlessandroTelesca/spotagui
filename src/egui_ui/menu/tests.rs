@@ -68,6 +68,7 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
+      "Play next",
       "Remove from this playlist",
       "Go to artist",
       "Go to album",
@@ -77,7 +78,7 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
   // Two groups: what changes the library, then where to go.
   assert_eq!(
     list.iter().map(Entry::group).collect::<Vec<_>>(),
-    [0, 0, 0, 0, 1, 1, 1]
+    [0, 0, 0, 0, 0, 1, 1, 1]
   );
 }
 
@@ -111,6 +112,7 @@ fn a_row_without_an_album_target_or_artist_ids_hides_those_lines() {
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
+      "Play next",
       "Share"
     ]
   );
@@ -147,6 +149,7 @@ fn a_history_row_has_no_removal_at_all() {
       "Add to playlist",
       "Remove from Liked Songs",
       "Add to queue",
+      "Play next",
       "Go to artist",
       "Go to album",
       "Share"
@@ -368,13 +371,19 @@ fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
+      "Play next",
       "Remove from this playlist"
     ]
   );
   // Another person's playlist, an album: nothing to remove from.
   assert_eq!(
     labels(&entries(&subject, &playlist(false, Some(1)))),
-    ["Add to playlist", "Add to Liked Songs", "Add to queue"]
+    [
+      "Add to playlist",
+      "Add to Liked Songs",
+      "Add to queue",
+      "Play next"
+    ]
   );
   assert_eq!(group(&[false], &[0]).heading(), None);
 }
@@ -484,4 +493,25 @@ fn removing_group_rows_from_the_queue_skips_the_engines_own_and_goes_last_first(
     })
     .collect();
   assert_eq!(positions, [2, 1]);
+}
+
+#[test]
+fn a_checked_playlist_gives_the_track_up_a_partial_one_gets_the_rest_and_any_other_gets_all() {
+  use crate::egui_ui::cache::Mark;
+  let pick = |mark| draw::pick_for(mark, "p", "Mix", vec!["t:b".into()]);
+  assert!(matches!(pick(Mark::All), Act::RemoveFrom { .. }));
+  assert_eq!(
+    pick(Mark::Some),
+    Act::AddNew {
+      playlist: "p".into(),
+      uris: vec!["t:b".into()]
+    }
+  );
+  assert_eq!(pick(Mark::None), Act::AddTo("p".into()));
+  assert_eq!(pick(Mark::Unknown), Act::AddTo("p".into()));
+  let remove = Act::RemoveFrom {
+    playlist: "p".into(),
+    name: "Mix".into(),
+  };
+  assert!(draw::keeps_open(&remove, true) && !draw::keeps_open(&remove, false));
 }

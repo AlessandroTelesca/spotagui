@@ -13,7 +13,7 @@ pub use draw::{is_open, popup_style, row as menu_row, show, Env, WIDTH as MENU_W
 
 use crate::core::action::Action;
 use crate::core::plugin_api::{EpisodeInfo, TrackInfo};
-use crate::egui_ui::link::Command;
+use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::model::{Card, CardKind, TrackRow};
 use crate::egui_ui::widgets::{middle_click_command, Icon};
 
@@ -163,6 +163,8 @@ pub enum Entry {
     liked: bool,
   },
   AddToQueue,
+  /// Before everything the app queued (`App::queue_next`).
+  PlayNext,
   RemoveFromPlaylist,
   RemoveFromQueue,
   /// One artist is a plain line, several a submenu.
@@ -190,6 +192,7 @@ impl Entry {
       Entry::Like { liked: false } => "Add to Liked Songs",
       Entry::Like { liked: true } => "Remove from Liked Songs",
       Entry::AddToQueue => "Add to queue",
+      Entry::PlayNext => "Play next",
       Entry::RemoveFromPlaylist => "Remove from this playlist",
       Entry::RemoveFromQueue => "Remove from queue",
       Entry::GoToArtist(_) => "Go to artist",
@@ -205,6 +208,7 @@ impl Entry {
       Entry::Like { liked: false } => Icon::Heart,
       Entry::Like { liked: true } => Icon::HeartFilled,
       Entry::AddToQueue => Icon::AddToQueue,
+      Entry::PlayNext => Icon::AddToQueue,
       Entry::RemoveFromPlaylist => Icon::Minus,
       Entry::RemoveFromQueue => Icon::Close,
       Entry::GoToArtist(_) => Icon::Users,
@@ -264,6 +268,9 @@ pub fn entries(subject: &Subject, place: &Place) -> Vec<Entry> {
   }
   if subject.uri.is_some() {
     list.push(Entry::AddToQueue);
+  }
+  if subject.track.is_some() {
+    list.push(Entry::PlayNext);
   }
   if track
     && matches!(
@@ -331,6 +338,9 @@ fn group_entries(members: &[Member], place: &Place) -> Vec<Entry> {
   if members.iter().any(|member| member.subject.uri.is_some()) {
     list.push(Entry::AddToQueue);
   }
+  if members.iter().any(|member| member.subject.track.is_some()) {
+    list.push(Entry::PlayNext);
+  }
   if matches!(place, Place::Playlist { editable: true, .. })
     && spotify.iter().any(|member| member.position.is_some())
   {
@@ -351,10 +361,21 @@ fn group_entries(members: &[Member], place: &Place) -> Vec<Entry> {
 pub enum Act {
   /// A playlist, by URI.
   AddTo(String),
+  /// Adds only the given tracks (the ones a playlist that holds some of them lacks).
+  AddNew {
+    playlist: String,
+    uris: Vec<String>,
+  },
+  /// Takes the track(s) out of a playlist that holds them (the check mark's click).
+  RemoveFrom {
+    playlist: String,
+    name: String,
+  },
   /// A new playlist named after the track, holding it.
   NewPlaylist,
   Like,
   Queue,
+  PlayNext,
   RemoveFromPlaylist,
   RemoveFromQueue,
   /// The artist at this index of the entry's list.
@@ -385,6 +406,15 @@ fn queue_command(subject: &Subject) -> Option<Command> {
   })
 }
 
+/// The command that puts the whole tracks of `subjects` at the front of the queue, in order.
+fn play_next_command(subjects: &[Subject]) -> Option<Command> {
+  let tracks: Vec<_> = subjects
+    .iter()
+    .filter_map(|subject| subject.track.clone())
+    .collect();
+  (!tracks.is_empty()).then_some(Command::Call(crate::egui_ui::link::Call::QueueNext(tracks)))
+}
+
 /// What `act` sends for `subject` at `place`.
 pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
   if !subject.group.is_empty() {
@@ -410,12 +440,32 @@ pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
         })
       }));
     }
+    Act::AddNew { playlist, uris } => {
+      out.commands.extend(uris.iter().map(|track| {
+        Command::act(Action::AddTrackToPlaylist {
+          playlist: playlist.clone(),
+          track: track.clone(),
+        })
+      }));
+    }
+    Act::RemoveFrom { playlist, name } => {
+      out.commands.extend(uri.map(|track| {
+        Command::Call(Call::RemoveFromPlaylist {
+          playlist: playlist.clone(),
+          name: name.clone(),
+          uris: vec![track],
+        })
+      }));
+    }
     Act::Like => {
       out
         .commands
         .extend(uri.map(|track| Command::act(Action::ToggleSaveTrack(track))));
     }
     Act::Queue => out.commands.extend(queue_command(subject)),
+    Act::PlayNext => out
+      .commands
+      .extend(play_next_command(std::slice::from_ref(subject))),
     Act::RemoveFromPlaylist => {
       if let (
         Some(track),
@@ -494,6 +544,30 @@ fn run_group(act: &Act, members: &[Member], place: &Place) -> Outcome {
   let mut out = Outcome::default();
   let one = |member: &Member, place: &Place| run(act, &member.subject, place).commands;
   match act {
+    Act::AddNew { .. } => out
+      .commands
+      .extend(run(act, &Subject::default(), place).commands),
+    Act::RemoveFrom { playlist, name } => {
+      let uris: Vec<String> = members
+        .iter()
+        .filter(|member| member.subject.is_spotify_track())
+        .filter_map(|member| member.subject.uri.clone())
+        .collect();
+      if !uris.is_empty() {
+        out.commands.push(Command::Call(Call::RemoveFromPlaylist {
+          playlist: playlist.clone(),
+          name: name.clone(),
+          uris,
+        }));
+      }
+    }
+    Act::PlayNext => {
+      let subjects: Vec<Subject> = members
+        .iter()
+        .map(|member| member.subject.clone())
+        .collect();
+      out.commands.extend(play_next_command(&subjects));
+    }
     Act::AddTo(_) | Act::Queue => {
       for member in members {
         out.commands.extend(one(member, place));

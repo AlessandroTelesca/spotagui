@@ -69,7 +69,11 @@ impl App {
       self.set_status_message(paired, 6);
     }
     match event {
-      Event::Track { .. } | Event::Context(_) | Event::Device { .. } => self.poll_playback_soon(),
+      Event::Track { .. } | Event::Context(_) | Event::Device { .. } => {
+        self.poll_playback_soon();
+        // The new item's uri is known now: a frontend reads it at once (`soloist_reported_uri`).
+        self.display_revisions.bump(DisplayDomain::Playback);
+      }
       Event::Volume(volume) if snapshot.volume == Some(*volume) => {
         self.runtime_state.volume_percent = *volume;
         self.schedule_state_save(PersistedRuntimeState::volume_percent(*volume));

@@ -8,6 +8,7 @@
 //! engine's content counts only for the page it belongs to, so a header is never drawn over
 //! another page's rows.
 
+use super::name_dialog::{Answer, NameDialog};
 use super::table::{self, Sort};
 use super::{heading, scroll, Pick};
 use crate::core::action::{Action, ListTarget};
@@ -15,11 +16,12 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::catalogue::count_label;
 use crate::egui_ui::collections::page_key;
 use crate::egui_ui::glyphs;
-use crate::egui_ui::link::Command;
+use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
 use crate::egui_ui::nav::Page;
 use crate::egui_ui::style::{self, mix, Palette};
+use crate::egui_ui::toast::Notice;
 use crate::egui_ui::widgets::select;
 use crate::egui_ui::widgets::{cover, dnd, image_menu, prefs, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
@@ -110,6 +112,8 @@ pub struct State {
   /// The row count the next page was last asked for, so one length asks once.
   asked_at: usize,
   popup: Option<Popup>,
+  /// The "Rename playlist" dialog while it is open.
+  renaming: Option<NameDialog>,
   picker_filter: String,
   /// A press on the button that closed the popup swallows the click that follows it.
   swallow: bool,
@@ -398,7 +402,23 @@ pub fn show(
   let hero = hero(page, &content, snapshot);
   let key = key_of(page).map(|(_, key)| key).unwrap_or_default();
   scroll(ui, &format!("collection-{key}"), |ui| {
+    let renamable = matches!(page, Page::Playlist(_))
+      && content
+        .view()
+        .is_some_and(|view| snapshot.library.editable.contains(&view.key));
+    ui.data_mut(|data| data.insert_temp(Id::unique("hero-renamable"), renamable));
     hero_ui(ui, palette, covers, &hero);
+    if ui
+      .data_mut(|data| data.remove_temp::<bool>(Id::unique("hero-rename-clicked")))
+      .is_some()
+    {
+      state.renaming = Some(NameDialog::new(
+        "Rename playlist",
+        "Rename",
+        "Playlist name",
+        &hero.title,
+      ));
+    }
     let Some(view) = content.view() else {
       // Nothing cached yet: placeholder rows where the table will be, so nothing moves when the
       // rows arrive. The strip's pill says it is loading.
@@ -475,6 +495,11 @@ pub fn show(
         menu_key,
         // Ctrl+A over the page selects the rows shown.
         select_all: select::select_all_pressed(ui.ctx(), ui.rect_contains_pointer(ui.clip_rect())),
+        reorder: view.kind == Kind::Playlist
+          && view.editable
+          && state.sort.is_original()
+          && state.filter.trim().is_empty()
+          && matches!(content, Content::Live(_)),
       };
       let table_top = ui.cursor().top();
       let out = table::show(ui, palette, covers, &props, &mut state.selected);
@@ -493,8 +518,13 @@ pub fn show(
           egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), table_top..=ui.cursor().top())
             .intersect(ui.clip_rect());
         let inside = ui.rect_contains_pointer(area);
-        if let dnd::Over::Drop(tracks) = dnd::zone(ui, inside, area, 10.0, palette, true) {
-          commands.extend(dnd::add_commands(&tracks, &view.key));
+        let released = ui.input(|input| input.pointer.any_released());
+        if let Some(tracks) = dnd::payload(ui.ctx()).filter(|_| inside && released) {
+          commands.extend(drop_commands(
+            view,
+            &tracks,
+            table_gap(&props, out.drop_gap),
+          ));
         }
       }
       picks.extend(out.open.into_iter().map(Pick::Open));
@@ -544,6 +574,7 @@ pub fn show(
       super::artist::sections(ui, palette, covers, view, &mut state.shelves_open, picks);
     }
     popups(ui, palette, snapshot, view, state, commands);
+    rename_dialog(ui.ctx(), palette, view, state, commands);
   });
 }
 
@@ -701,6 +732,17 @@ fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: boo
     );
     // The line box is shorter than the glyphs: centre the text in it.
     let dy = (title_box - galley.size().y) / 2.0;
+    // The title of an own playlist is a button: a click on the words asks to rename it.
+    if ui.data(|data| data.get_temp::<bool>(Id::unique("hero-renamable"))) == Some(true) {
+      let own = Rect::from_min_size(rect.left_top() + vec2(0.0, dy), galley.size());
+      let response = ui
+        .interact(own, Id::unique("hero-title"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Rename");
+      if response.clicked() {
+        ui.data_mut(|data| data.insert_temp(Id::unique("hero-rename-clicked"), true));
+      }
+    }
     ui.painter()
       .galley(rect.left_top() + vec2(0.0, dy), galley, palette.text);
     ui.add_space(10.0);
@@ -938,6 +980,99 @@ pub(super) fn has_filter(kind: Kind) -> bool {
 /// The room the filter pill needs to sit at the right edge of the action row.
 const FILTER_WIDTH: f32 = 262.0;
 
+/// The gap a drop lands at: the table's line, or `None` when the table is sorted or filtered
+/// (rows then have no place of their own).
+fn table_gap(props: &table::Props, gap: Option<usize>) -> Option<usize> {
+  gap.filter(|_| props.reorder)
+}
+
+/// What dropping `tracks` on the table of the own playlist `view` does. In the playlist's own
+/// order a drag out of the same table moves its rows to the line, and tracks from elsewhere go in
+/// at the line (those it already holds are not added silently: a notice offers "Add anyway").
+/// Sorted or filtered, the rows have no place of their own: a hint says so and nothing is sent.
+pub fn drop_commands(
+  view: &CollectionView,
+  tracks: &dnd::Tracks,
+  gap: Option<usize>,
+) -> Vec<Command> {
+  let Some(gap) = gap else {
+    return vec![Command::Notice(Box::new(Notice::plain(
+      "Clear the sort and the filter to place tracks in this playlist",
+    )))];
+  };
+  if table::is_own_drag(view, tracks) {
+    let rows = tracks
+      .from
+      .as_ref()
+      .map(|from| from.rows.clone())
+      .unwrap_or_default();
+    return table::move_calls(view, &rows, gap)
+      .into_iter()
+      .map(Command::Call)
+      .collect();
+  }
+  let held: std::collections::HashSet<&str> = view
+    .tracks
+    .iter()
+    .filter_map(|track| track.uri.as_deref())
+    .collect();
+  let (already, new): (Vec<String>, Vec<String>) = tracks
+    .uris
+    .iter()
+    .cloned()
+    .partition(|uri| held.contains(uri.as_str()));
+  let add = |uris: Vec<String>| {
+    Command::Call(Call::AddTracksAt {
+      playlist: view.key.clone(),
+      uris,
+      position: gap,
+    })
+  };
+  let mut out = Vec::new();
+  if !new.is_empty() {
+    out.push(add(new));
+  }
+  if !already.is_empty() {
+    let text = if out.is_empty() {
+      format!("Already in {}", view.title)
+    } else {
+      format!("{} already there", already.len())
+    };
+    out.push(Command::Notice(Box::new(Notice {
+      text,
+      action: Some(("Add anyway".to_owned(), vec![add(already)])),
+    })));
+  }
+  out
+}
+
+/// The "Rename playlist" dialog, when open: a confirmed name renames the playlist (the title
+/// follows at once, the engine settles it).
+fn rename_dialog(
+  ctx: &egui::Context,
+  palette: &Palette,
+  view: &CollectionView,
+  state: &mut State,
+  commands: &mut Vec<Command>,
+) {
+  let Some(dialog) = state.renaming.as_mut() else {
+    return;
+  };
+  match dialog.show(ctx, palette) {
+    Answer::Open => {}
+    Answer::Cancel => state.renaming = None,
+    Answer::Confirm(name) => {
+      state.renaming = None;
+      if name != view.title {
+        commands.push(Command::Call(Call::RenamePlaylist {
+          playlist: view.key.clone(),
+          name,
+        }));
+      }
+    }
+  }
+}
+
 /// The open popup, drawn above the page: the "more" menu or the playlist picker.
 fn popups(
   ui: &mut Ui,
@@ -1009,6 +1144,18 @@ fn popups(
             };
             if more_row(ui, Icon::AddToQueue, "Add all to queue") {
               commands.extend(queue_all(view));
+              close = true;
+            }
+            if view.kind == Kind::Playlist
+              && snapshot.library.editable.contains(&view.key)
+              && more_row(ui, Icon::Lyrics, "Rename")
+            {
+              state.renaming = Some(NameDialog::new(
+                "Rename playlist",
+                "Rename",
+                "Playlist name",
+                &view.title,
+              ));
               close = true;
             }
             if more_row(ui, Icon::Copy, "Copy link") {
@@ -1162,6 +1309,97 @@ mod description_tests {
 #[cfg(test)]
 mod tests {
   use super::*;
+  fn own_playlist() -> CollectionView {
+    let tracks = (1..=4)
+      .map(|n| demo::track(&format!("t{n}"), "x", n))
+      .collect();
+    CollectionView {
+      kind: Kind::Playlist,
+      key: "spotify:playlist:mine".into(),
+      title: "Mine".into(),
+      editable: true,
+      tracks,
+      ..CollectionView::default()
+    }
+  }
+
+  fn dragged(view: &CollectionView, rows: &[usize], own: bool) -> dnd::Tracks {
+    let uris = rows
+      .iter()
+      .map(|&row| view.tracks[row].uri.clone().unwrap())
+      .collect();
+    dnd::Tracks {
+      uris,
+      label: "x".into(),
+      image_url: None,
+      from: own.then(|| dnd::Origin {
+        list: table::PLAYLIST_LIST,
+        rows: rows.to_vec(),
+      }),
+    }
+  }
+
+  #[test]
+  fn dropping_rows_of_the_playlist_on_itself_moves_them() {
+    let view = own_playlist();
+    let commands = drop_commands(&view, &dragged(&view, &[0], true), Some(3));
+    assert!(matches!(
+      commands.as_slice(),
+      [Command::Call(Call::MovePlaylistItems {
+        from: 0,
+        count: 1,
+        insert_before: 3,
+        ..
+      })]
+    ));
+  }
+
+  #[test]
+  fn dropping_other_tracks_inserts_them_at_the_line_and_never_appends() {
+    let view = own_playlist();
+    let other = dnd::Tracks::one("spotify:track:elsewhere", "Else", None);
+    let commands = drop_commands(&view, &other, Some(2));
+    assert_eq!(
+      commands,
+      vec![Command::Call(Call::AddTracksAt {
+        playlist: view.key.clone(),
+        uris: vec!["spotify:track:elsewhere".into()],
+        position: 2,
+      })]
+    );
+  }
+
+  #[test]
+  fn a_track_the_playlist_already_holds_is_not_added_silently() {
+    let view = own_playlist();
+    let held = view.tracks[1].uri.clone().unwrap();
+    // From the queue (not this table): offered again with "Add anyway".
+    let tracks = dnd::Tracks::one(&held, "t2", None);
+    let commands = drop_commands(&view, &tracks, Some(0));
+    match commands.as_slice() {
+      [Command::Notice(notice)] => {
+        assert_eq!(notice.text, "Already in Mine");
+        let (label, sends) = notice.action.as_ref().expect("an action");
+        assert_eq!(label, "Add anyway");
+        assert_eq!(sends.len(), 1);
+      }
+      other => panic!("expected one notice, got {other:?}"),
+    }
+    // A mixed drop adds the new one and reports the other.
+    let mut mixed = dnd::Tracks::one(&held, "t2", None);
+    mixed.uris.push("spotify:track:new".into());
+    let commands = drop_commands(&view, &mixed, Some(0));
+    assert_eq!(commands.len(), 2);
+    assert!(matches!(commands[1], Command::Notice(_)));
+  }
+
+  #[test]
+  fn a_drop_on_a_sorted_or_filtered_table_only_says_why_nothing_happened() {
+    let view = own_playlist();
+    let commands = drop_commands(&view, &dragged(&view, &[0], true), None);
+    assert!(matches!(commands.as_slice(), [Command::Notice(_)]));
+  }
+
   use crate::egui_ui::cache::PageKey;
   use crate::egui_ui::demo;
   use crate::egui_ui::model::{Cached, Collections};

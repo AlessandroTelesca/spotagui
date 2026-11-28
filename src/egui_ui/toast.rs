@@ -4,6 +4,7 @@
 //! 150 ms; the message lives as long as the engine keeps it (its TTL), and a new message replaces
 //! the one shown. Loading messages are not toasts: the strip's sync pill says "Loading…".
 
+use super::link::Command;
 use super::model::StatusView;
 use super::style::Palette;
 use eframe::egui::{
@@ -27,14 +28,108 @@ pub fn current(status: &StatusView) -> Option<(String, bool)> {
   (!status.api_error.is_empty()).then(|| (status.api_error.clone(), true))
 }
 
+/// A notice the window itself raises (the engine knows nothing of it): a line and, when there is
+/// something to take back or force, one button that sends commands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+  pub text: String,
+  /// The button's label and what it sends.
+  pub action: Option<(String, Vec<Command>)>,
+}
+
+impl Notice {
+  pub fn plain(text: impl Into<String>) -> Notice {
+    Notice {
+      text: text.into(),
+      action: None,
+    }
+  }
+}
+
+/// How long a notice with a button stays up.
+const NOTICE_SECS: f64 = 7.0;
+
 #[derive(Default)]
 pub struct Toast {
   shown: Option<(String, bool)>,
+  /// The window's own notice and the time it ends; it takes the pill over the engine's line.
+  notice: Option<(Notice, f64)>,
 }
 
 impl Toast {
-  /// Draws the toast with its bottom edge centred on `at`; call once per frame.
-  pub fn show(&mut self, ctx: &Context, palette: &Palette, status: &StatusView, at: egui::Pos2) {
+  /// Raises a notice of the window's own (it replaces the one shown).
+  pub fn raise(&mut self, ctx: &Context, notice: Notice) {
+    let until = ctx.input(|input| input.time) + NOTICE_SECS;
+    self.notice = Some((notice, until));
+  }
+
+  /// Draws the toast with its bottom edge centred on `at`; call once per frame. Returns what the
+  /// notice's button sent, when it was pressed.
+  pub fn show(
+    &mut self,
+    ctx: &Context,
+    palette: &Palette,
+    status: &StatusView,
+    at: egui::Pos2,
+  ) -> Vec<Command> {
+    let now = ctx.input(|input| input.time);
+    if self.notice.as_ref().is_some_and(|(_, until)| *until <= now) {
+      self.notice = None;
+    }
+    if let Some((notice, until)) = self.notice.clone() {
+      ctx.request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
+      let mut sent = Vec::new();
+      Area::new(Id::unique("toast-notice"))
+        .order(Order::Middle)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(at)
+        .show(ctx, |ui| {
+          ui.set_max_width(MAX_TEXT);
+          Frame::new()
+            .fill(palette.popup)
+            .stroke(Stroke::new(1.0, palette.hairline))
+            .corner_radius(CornerRadius::same(99))
+            .inner_margin(Margin::symmetric(16, 9))
+            .show(ui, |ui| {
+              ui.horizontal(|ui| {
+                ui.add(
+                  egui::Label::new(
+                    RichText::new(&notice.text)
+                      .font(super::style::regular(13.0))
+                      .color(palette.text),
+                  )
+                  .selectable(false),
+                );
+                if let Some((label, commands)) = &notice.action {
+                  let button = ui.add(
+                    egui::Label::new(
+                      RichText::new(label)
+                        .font(super::style::semibold(13.0))
+                        .color(palette.accent),
+                    )
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+                  );
+                  if button
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                  {
+                    sent = commands.clone();
+                  }
+                }
+              });
+            });
+        });
+      if !sent.is_empty() {
+        self.notice = None;
+      }
+      return sent;
+    }
+    self.show_status(ctx, palette, status, at);
+    Vec::new()
+  }
+
+  fn show_status(&mut self, ctx: &Context, palette: &Palette, status: &StatusView, at: egui::Pos2) {
     let want = current(status);
     let visible = want.is_some();
     if let Some(want) = want {

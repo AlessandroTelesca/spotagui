@@ -170,12 +170,29 @@ pub struct SavedPlayback<V> {
 pub struct QueueView {
   pub spotify: QueueSnapshot,
   pub native: Vec<TrackInfo>,
+  /// How many of the first Spotify entries were queued by hand (provider `queue`).
+  #[serde(default)]
+  pub manual: usize,
+  /// Spotify's queue was fetched successfully (an empty answer is then an answer, not a gap).
+  #[serde(default)]
+  pub loaded: bool,
 }
 
 impl QueueView {
   /// How many rows there are: the native queue first, then the Spotify queue.
   pub fn len(&self) -> usize {
     self.native.len() + self.spotify.items.len()
+  }
+
+  /// Where the context's own upcoming tracks start: the rows before are queued by hand (the
+  /// app's own queue, then Spotify's manual entries).
+  pub fn context_start(&self) -> usize {
+    self.native.len() + self.manual.min(self.spotify.items.len())
+  }
+
+  /// The track expected to play next: the app's own queue first, else Spotify's upcoming.
+  pub fn expected_next(&self) -> Option<TrackInfo> {
+    self.row(0).and_then(|row| row.track)
   }
 
   /// Row `index`, built on demand (a queue of hundreds only builds what is on screen).
@@ -1035,6 +1052,7 @@ mod tests {
         }],
       },
       native: vec![track("native")],
+      ..Default::default()
     };
     assert_eq!(view.titles(), vec!["native", "from spotify"]);
   }

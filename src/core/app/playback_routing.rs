@@ -168,7 +168,7 @@ impl App {
     if !self.up_next_pending {
       return;
     }
-    if !self.view.now_playing_panel {
+    if !self.view.now_playing_panel && !self.up_next_always {
       self.up_next_pending = false;
     } else if self.spotify_connected && self.up_next_can_follow(playing_id) {
       self.up_next_pending = false;
@@ -560,6 +560,24 @@ impl App {
       {
         self.view.settings_selected_index = index;
       }
+    }
+  }
+
+  /// The item Soloist says it plays right now. It arrives with the push at once, while the
+  /// polled playback context (title, cover) follows a moment later, so a frontend that knows
+  /// the track by URI can show it without waiting. `None` unless Soloist is the target.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn soloist_reported_uri(&self) -> Option<String> {
+    #[cfg(feature = "soloist")]
+    {
+      if !self.soloist_is_target() {
+        return None;
+      }
+      self.soloist_link.as_ref()?.snapshot().item_uri
+    }
+    #[cfg(not(feature = "soloist"))]
+    {
+      None
     }
   }
 
