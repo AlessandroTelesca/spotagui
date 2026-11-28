@@ -971,6 +971,26 @@ pub trait LibraryNetwork {
     track_id: TrackId<'static>,
     position: usize,
   );
+  async fn add_tracks_to_playlist_at(
+    &mut self,
+    playlist_id: PlaylistId<'static>,
+    uris: Vec<String>,
+    position: usize,
+  );
+  async fn move_playlist_items(
+    &mut self,
+    playlist_id: PlaylistId<'static>,
+    first_uri: String,
+    from: usize,
+    count: usize,
+    insert_before: usize,
+  );
+  async fn rename_playlist(
+    &mut self,
+    playlist_id: PlaylistId<'static>,
+    name: String,
+    description: Option<String>,
+  );
   async fn toggle_save_track(&mut self, track_id: rspotify::model::idtypes::PlayableId<'static>);
   async fn current_user_saved_tracks_contains(&mut self, ids: Vec<TrackId<'static>>);
   async fn fetch_all_playlist_tracks_and_sort(&mut self, playlist_id: PlaylistId<'static>);
@@ -2093,6 +2113,98 @@ impl LibraryNetwork for Network {
             3,
           )
           .await;
+      }
+      Err(e) => self.handle_error(anyhow!(e)).await,
+    }
+  }
+
+  async fn add_tracks_to_playlist_at(
+    &mut self,
+    playlist_id: PlaylistId<'static>,
+    uris: Vec<String>,
+    position: usize,
+  ) {
+    if uris.is_empty() {
+      return;
+    }
+    let body = json!({ "uris": uris, "position": position });
+    match spotify_api_request_json_for(
+      Method::POST,
+      &format!("playlists/{}/items", playlist_id.id()),
+      &[],
+      Some(body),
+    )
+    .await
+    {
+      Ok(_) => {
+        {
+          let mut app = self.app.lock().await;
+          // Every row from the gap on moved down: mark the cached pages
+          // stale and reload the open table, like a removal.
+          app.mark_playlist_track_pages_stale(&playlist_id);
+          app.reload_playlist_tracks(playlist_id);
+        }
+        let added = self.strings().await.status.infra.playlist_added.to_string();
+        self.show_status_message(added, 3).await;
+      }
+      Err(e) => self.handle_error(anyhow!(e)).await,
+    }
+  }
+
+  async fn move_playlist_items(
+    &mut self,
+    playlist_id: PlaylistId<'static>,
+    first_uri: String,
+    from: usize,
+    count: usize,
+    insert_before: usize,
+  ) {
+    let body = json!({
+        "uri": first_uri,
+        "range_start": from,
+        "range_length": count,
+        "insert_before": insert_before,
+    });
+    match spotify_api_request_json_for(
+      Method::PUT,
+      &format!("playlists/{}/items", playlist_id.id()),
+      &[],
+      Some(body),
+    )
+    .await
+    {
+      Ok(_) => {
+        let mut app = self.app.lock().await;
+        app.mark_playlist_track_pages_stale(&playlist_id);
+        app.reload_playlist_tracks(playlist_id);
+      }
+      Err(e) => self.handle_error(anyhow!(e)).await,
+    }
+  }
+
+  async fn rename_playlist(
+    &mut self,
+    playlist_id: PlaylistId<'static>,
+    name: String,
+    description: Option<String>,
+  ) {
+    let mut body = json!({ "name": name });
+    if let Some(description) = description {
+      body["description"] = json!(description);
+    }
+    match spotify_api_request_json_for(
+      Method::PUT,
+      &format!("playlists/{}", playlist_id.id()),
+      &[],
+      Some(body),
+    )
+    .await
+    {
+      Ok(_) => {
+        let mut app = self.app.lock().await;
+        // The sidebar list and an open page read the name from these.
+        app.dispatch(IoEvent::GetPlaylists);
+        app.reload_playlist_tracks(playlist_id);
       }
       Err(e) => self.handle_error(anyhow!(e)).await,
     }

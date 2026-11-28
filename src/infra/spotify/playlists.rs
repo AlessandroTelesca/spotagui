@@ -9,7 +9,7 @@ use librespot_core::SpotifyId;
 use librespot_metadata::{Episode, Track};
 use librespot_protocol::playlist4_external::{
   op::Kind, Add, ChangeInfo, Delta, Item, ItemAttributes, ListAttributes,
-  ListAttributesPartialState, ListChanges, MetaItem, Op, Rem, SelectedListContent,
+  ListAttributesPartialState, ListChanges, MetaItem, Mov, Op, Rem, SelectedListContent,
   UpdateListAttributes,
 };
 use protobuf::{Message, MessageField};
@@ -388,6 +388,36 @@ fn rename_op(name: Option<&str>, description: Option<&str>) -> Op {
   op
 }
 
+/// A `MOV` of `length` items from `from` so the block starts at `to` in the
+/// resulting list.
+fn mov_op(from: i32, length: i32, to: i32) -> Op {
+  let mut mov = Mov::new();
+  mov.set_from_index(from);
+  mov.set_length(length);
+  mov.set_to_index(to);
+  let mut op = Op::new();
+  op.set_kind(Kind::MOV);
+  op.mov = MessageField::some(mov);
+  op
+}
+
+/// The Web API's `insert_before` (an index into the list as it is now) as the
+/// index where the moved block starts once it has left its old place, which
+/// is what `MOV` takes. Moving down, the `length` items ahead of the gap
+/// shift it up by `length`. `None` when nothing changes: an empty range, or a
+/// gap at either edge of, or inside, the block.
+fn move_target(range_start: usize, range_length: usize, insert_before: usize) -> Option<usize> {
+  let range_end = range_start.checked_add(range_length)?;
+  if range_length == 0 || (range_start..=range_end).contains(&insert_before) {
+    return None;
+  }
+  Some(if insert_before > range_end {
+    insert_before - range_length
+  } else {
+    insert_before
+  })
+}
+
 fn playlist_id(id: &str) -> anyhow::Result<SpotifyId> {
   SpotifyId::from_base62(id).map_err(|_| api_error(StatusCode::BAD_REQUEST, "Invalid playlist id"))
 }
@@ -413,7 +443,8 @@ fn body_uris(body: Option<&Value>, key: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-/// `POST playlists/{id}/items` with `{"uris": [...]}`, added at the end.
+/// `POST playlists/{id}/items` with `{"uris": [...], "position"?}`, added at
+/// the end, or before the item at `position`.
 pub async fn add_items(
   session: &SpotifySession,
   id: &str,
@@ -428,8 +459,75 @@ pub async fn add_items(
   }
   let current = fetch_playlist(session, id, 0, 1).await?;
   let items = uris.iter().map(|uri| item(uri, true, None)).collect();
-  let changes = list_changes(session, current.revision(), vec![add_op(items, None)]);
+  let position = body
+    .and_then(|body| body["position"].as_u64())
+    .and_then(|position| i32::try_from(position).ok());
+  let changes = list_changes(session, current.revision(), vec![add_op(items, position)]);
   post_changes(session, id, &changes).await
+}
+
+/// `PUT playlists/{id}/items` with `{"range_start", "insert_before",
+/// "range_length"?, "uri"?}`: moves a block of items. `uri` is an addition to
+/// the Web API's body: when given, the item at `range_start` must be that
+/// track, or the move is refused as the list having changed under the page.
+pub async fn move_items(
+  session: &SpotifySession,
+  id: &str,
+  body: Option<&Value>,
+) -> anyhow::Result<Value> {
+  let number = |key: &str| body.and_then(|body| body[key].as_u64()).map(|n| n as usize);
+  let (Some(range_start), Some(insert_before)) = (number("range_start"), number("insert_before"))
+  else {
+    return Err(api_error(
+      StatusCode::BAD_REQUEST,
+      "range_start and insert_before are required",
+    ));
+  };
+  let range_length = number("range_length").unwrap_or(1);
+  let current = fetch_playlist(session, id, range_start, 1).await?;
+  let total = current.length().max(0) as usize;
+  if range_start.saturating_add(range_length) > total || insert_before > total {
+    return Err(api_error(StatusCode::BAD_REQUEST, "Range out of bounds"));
+  }
+  let expected = body.and_then(|body| body["uri"].as_str());
+  let held = current.contents.items.first().map(|item| item.uri());
+  anyhow::ensure!(
+    expected.is_none() || held == expected,
+    crate::core::i18n::LocalizedMessage::new(|s| s.status.infra.playlist_changed.to_string())
+  );
+  let Some(to) = move_target(range_start, range_length, insert_before) else {
+    return Ok(json!({ "snapshot_id": hex(current.revision()) }));
+  };
+  let changes = list_changes(
+    session,
+    current.revision(),
+    vec![mov_op(range_start as i32, range_length as i32, to as i32)],
+  );
+  post_changes(session, id, &changes).await
+}
+
+/// `PUT playlists/{id}` with `{"name"?, "description"?}`; a missing key is
+/// left as it is.
+pub async fn change_details(
+  session: &SpotifySession,
+  id: &str,
+  body: Option<&Value>,
+) -> anyhow::Result<Value> {
+  let name = body.and_then(|body| body["name"].as_str());
+  let description = body.and_then(|body| body["description"].as_str());
+  if name.is_none() && description.is_none() {
+    return Err(api_error(StatusCode::BAD_REQUEST, "Nothing to change"));
+  }
+  let current = fetch_playlist(session, id, 0, 1).await?;
+  let changes = list_changes(
+    session,
+    current.revision(),
+    vec![rename_op(name, description)],
+  );
+  let reply = post_changes(session, id, &changes).await?;
+  // The user's list carries each playlist's name.
+  forget_rootlist().await;
+  Ok(reply)
 }
 
 /// The positions to remove, last first so earlier removals keep later
@@ -721,6 +819,39 @@ mod tests {
     assert_eq!(op.rem.from_index(), 4);
     assert_eq!(op.rem.length(), 1);
     assert_eq!(op.rem.items[0].uri(), "spotify:track:a");
+  }
+
+  #[test]
+  fn a_move_down_lands_before_the_gap_less_the_block() {
+    // [a b c d e], move [a b] to before e: [c d a b e], block starts at 2.
+    assert_eq!(move_target(0, 2, 4), Some(2));
+    // One item to the very end of five: starts at 4.
+    assert_eq!(move_target(1, 1, 5), Some(4));
+    assert_eq!(move_target(0, 1, 2), Some(1));
+  }
+
+  #[test]
+  fn a_move_up_lands_on_the_gap() {
+    assert_eq!(move_target(3, 1, 1), Some(1));
+    assert_eq!(move_target(3, 2, 0), Some(0));
+    assert_eq!(move_target(4, 3, 2), Some(2));
+  }
+
+  #[test]
+  fn a_gap_in_or_next_to_the_block_moves_nothing() {
+    assert_eq!(move_target(2, 3, 2), None);
+    assert_eq!(move_target(2, 3, 3), None);
+    assert_eq!(move_target(2, 3, 5), None);
+    assert_eq!(move_target(2, 0, 7), None);
+  }
+
+  #[test]
+  fn a_move_op_carries_start_length_and_target() {
+    let op = mov_op(3, 2, 0);
+    assert_eq!(op.kind(), Kind::MOV);
+    assert_eq!(op.mov.from_index(), 3);
+    assert_eq!(op.mov.length(), 2);
+    assert_eq!(op.mov.to_index(), 0);
   }
 
   #[test]

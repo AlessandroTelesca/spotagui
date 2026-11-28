@@ -334,6 +334,61 @@ impl App {
     }
   }
 
+  /// Add tracks to a Spotify playlist before the row at `position` (an index
+  /// into the list as it is now; the list length appends), where
+  /// [`Self::add_track_to_playlist`] always appends. `playlist` is a bare id or
+  /// a `spotify:playlist:` URI. A local YouTube playlist has no positions and
+  /// is left alone. The open table reloads when it is this playlist.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn add_tracks_to_playlist_at(
+    &mut self,
+    playlist: String,
+    tracks: Vec<String>,
+    position: usize,
+  ) {
+    if tracks.is_empty() || playlist.starts_with(YOUTUBE_PLAYLIST_PREFIX) {
+      return;
+    }
+    self.dispatch(IoEvent::AddTracksToPlaylistAt(playlist, tracks, position));
+  }
+
+  /// Move `count` consecutive items starting at index `from` of a Spotify
+  /// playlist to the gap before row `insert_before` (an index into the list as
+  /// it is now: 0 is the top, the length the end). Positional by nature, so
+  /// `first_uri` must be the track at `from`, or the move is refused as the
+  /// list having changed. The open table reloads when it is this playlist.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn move_playlist_items(
+    &mut self,
+    playlist: String,
+    first_uri: String,
+    from: usize,
+    count: usize,
+    insert_before: usize,
+  ) {
+    if count == 0 || playlist.starts_with(YOUTUBE_PLAYLIST_PREFIX) {
+      return;
+    }
+    self.dispatch(IoEvent::MovePlaylistItems(
+      playlist,
+      first_uri,
+      from,
+      count,
+      insert_before,
+    ));
+  }
+
+  /// Change a Spotify playlist's name and, when given, its description (an
+  /// empty string clears it). The sidebar list is fetched again afterwards and
+  /// the open table reloads when it is this playlist.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn rename_playlist(&mut self, playlist: String, name: String, description: Option<String>) {
+    if name.trim().is_empty() || playlist.starts_with(YOUTUBE_PLAYLIST_PREFIX) {
+      return;
+    }
+    self.dispatch(IoEvent::RenamePlaylist(playlist, name, description));
+  }
+
   pub fn begin_add_track_to_playlist_flow_from_selection(&mut self) {
     let Some(track) = self.track_table.tracks.get(self.view.track_table_index) else {
       return;
@@ -627,6 +682,57 @@ pub fn playlist_track_info_matches_terms(track: &TrackInfo, terms: &[String]) ->
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn adding_at_a_position_dispatches_the_positioned_add() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.add_tracks_to_playlist_at(
+      "spotify:playlist:p1".to_string(),
+      vec!["spotify:track:a".to_string(), "spotify:track:b".to_string()],
+      3,
+    );
+    match rx.try_recv() {
+      Ok(IoEvent::AddTracksToPlaylistAt(playlist, uris, position)) => {
+        assert_eq!(playlist, "spotify:playlist:p1");
+        assert_eq!(uris.len(), 2);
+        assert_eq!(position, 3);
+      }
+      _other => panic!("expected AddTracksToPlaylistAt (IoEvent is not Debug)"),
+    }
+  }
+
+  #[test]
+  fn a_move_dispatches_with_the_guard_uri_and_an_empty_one_does_not() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.move_playlist_items("p1".to_string(), "spotify:track:a".to_string(), 4, 0, 1);
+    assert!(rx.try_recv().is_err());
+    app.move_playlist_items("p1".to_string(), "spotify:track:a".to_string(), 4, 2, 0);
+    match rx.try_recv() {
+      Ok(IoEvent::MovePlaylistItems(playlist, uri, from, count, before)) => {
+        assert_eq!(
+          (playlist.as_str(), uri.as_str(), from, count, before),
+          ("p1", "spotify:track:a", 4, 2, 0)
+        );
+      }
+      _other => panic!("expected MovePlaylistItems (IoEvent is not Debug)"),
+    }
+  }
+
+  #[test]
+  fn a_rename_needs_a_name_and_skips_a_youtube_playlist() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.rename_playlist("p1".to_string(), "  ".to_string(), None);
+    app.rename_playlist("youtube:playlist:y".to_string(), "Mix".to_string(), None);
+    assert!(rx.try_recv().is_err());
+    app.rename_playlist("p1".to_string(), "Mix".to_string(), Some(String::new()));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::RenamePlaylist(_, name, Some(description))) if name == "Mix" && description.is_empty()
+    ));
+  }
 
   #[cfg(feature = "streaming")]
   #[test]
