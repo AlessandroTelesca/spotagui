@@ -21,6 +21,12 @@ The top of the content area: two rows above every page. It knows nothing about t
 
 `the_tabs_shrink_their_padding_to_fit_a_narrow_row_and_keep_the_mocks_12_when_wide`, `the_box_shares_the_free_width_with_an_equal_spacer_and_stays_between_300_and_460`, `the_sync_words_follow_whether_the_page_is_stale_and_the_engine_can_refresh_it`, `a_disabled_back_button_does_not_answer_a_click`, `an_enabled_back_button_answers_a_click`.
 
+## Tab clicks (`nav.rs:Tab::click`)
+
+A tab click from another page opens the tab's page; Library or Home clicked from a page reached
+through them returns to their root as a history step; clicked on the root it scrolls to the top
+(no history step). Why: the tab is a way back, not only a way to a page.
+
 ## Known limits
 
 - The history keeps at most 100 pages (`nav.rs` `LIMIT`).

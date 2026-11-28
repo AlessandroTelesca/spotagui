@@ -31,6 +31,23 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
 
 `the_root_shows_playlists_and_folders_in_library_order`, `an_open_folder_shows_its_own_level`, `filtering_looks_through_every_folder_and_skips_the_folders_themselves`, `sorting_by_name_ignores_case_and_keeps_pinned_first`, `the_next_page_is_asked_once_per_length_and_only_near_the_end`, `the_empty_text_says_what_the_filter_missed_or_that_the_section_is_empty`, `the_section_chips_and_the_card_grid_fit_a_360_and_a_420_wide_window` (draws the page headless at both widths and checks nothing reaches past the window). `pages/mod.rs` `tests`: `the_liked_card_plays_the_liked_songs_the_way_the_liked_pages_play_button_does`. The builders are tested in `catalogue.rs` `tests`.
 
+## Sort, folders first, pinned (`library.rs`: `Order`, `arrange`)
+
+- Order of one level: folders first (when "Folders first" is on, alphabetical), then pinned
+  playlists, then the rest. The chosen sort (Library order, Name, Recently played) applies inside
+  the last two groups. With the switch off, folders sort among the rest. Only the Playlists
+  section has Recently played; other sections fall back to Library order.
+- "Recently played" reads `LibraryView.played` (playlist URI to last-played second), filled from
+  `cache/recents.rs:Recents` (`recents.json`, newest 400): `Publisher::touch_playlist` stamps a
+  playlist when its page opens or the playing context changes to it. Why: the engine has no
+  per-playlist play time.
+- "Folders first" lives in `settings.yml` (`folders_first`, default on). The sort menu entry and the
+  Preferences row both send `Command::FoldersFirst`; `Window::ui` copies the setting into
+  `library::State` each frame, so the settings are the single source.
+- Clicking the Library tab inside a folder or playlist page opens the Library root as a history step
+  (`nav.rs:Tab::click`); on the root it scrolls to the top (`pages/mod.rs:take_scroll_top`).
+- Tests: `arrange`/`visible` orders per sort, folders on/off, pinned first, `Tab::click`.
+
 ## Known limits
 
 - A filter only searches what is loaded; the paged lists load on scroll.

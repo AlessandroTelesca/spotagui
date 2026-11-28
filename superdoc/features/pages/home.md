@@ -31,6 +31,17 @@ The first page of a fresh window: a serif greeting and up to three shelves of co
 - `pages/mod.rs` `tests`: Home and Library refresh at most once a minute when opened; back from a collection to Home asks `Load::Home`.
 - `publish.rs` `tests`: `home_and_library_survive_a_restart_stale_and_the_engines_answer_replaces_them_quietly`.
 
+## Made-For-You cards that stayed empty
+
+Cause: the engine's card picture URL for Made-For-You mixes is on a host the cover allow-list
+refused (`cache/covers.rs:Policy::check`), and a non-empty URL shadowed the mosaic. Fix: the
+allow-list takes `*.scdn.co` and `*.spotifycdn.com` subdomains (strict https), and
+`mosaic::has_picture` decides "has a picture" by *fetchable*, so an unfetchable URL falls back to
+the mosaic. A card that is not a playlist-like kind without a picture shows a neutral placeholder
+icon (`card.rs:cover_art`, `Icon::Lyrics`). Test:
+`publish.rs: opening_a_made_for_you_playlist_gives_its_home_card_the_mosaic`. Not verified on the
+real engine: the actual host of the user's mix pictures.
+
 ## Known limits
 
 - Tiles are not virtualised on Home (a handful of rows); the Library virtualises its rows.
