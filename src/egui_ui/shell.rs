@@ -517,7 +517,7 @@ pub fn show(
     });
   // A page opened from the strip or a card closes the sheet too, as in the mock.
   if std::mem::take(&mut state.content.open_prefs) {
-    state.prefs.open(ui.ctx());
+    state.prefs.open_on(ui.ctx(), prefs::Tab::Playback);
   } else if *state.content.pages.nav.current() != page_before {
     state.prefs.close(ui.ctx());
   }

@@ -13,6 +13,7 @@ pub mod demo;
 mod dirs;
 pub mod engine_choice;
 mod glyphs;
+mod icon;
 mod keys;
 mod layout;
 pub mod link;
@@ -95,9 +96,7 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     .with_inner_size(remember::initial_size(
       loaded.window_size.filter(|_| !probe),
     ))
-    .with_min_inner_size(layout::MIN_WINDOW)
-    // The compositor takes the icon from the app id's desktop entry, not egui's default one.
-    .with_icon(egui::IconData::default());
+    .with_min_inner_size(layout::MIN_WINDOW);
   let options = eframe::NativeOptions {
     viewport,
     ..Default::default()
@@ -107,6 +106,13 @@ pub fn run_window(mode: Mode, began: Instant) -> Result<()> {
     options,
     Box::new(move |cc| {
       style::install(&cc.egui_ctx);
+      // The icon (`icon.rs`) is decoded off the first-frame path and sent when ready.
+      let icon_ctx = cc.egui_ctx.clone();
+      std::thread::spawn(move || {
+        if let Some(icon) = icon::decode() {
+          icon_ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
+        }
+      });
       glyphs::install(&cc.egui_ctx);
       let language = crate::core::i18n::system_language();
       // The caches open before the engine exists, so the last session's pages and covers are on

@@ -264,6 +264,17 @@ async fn engine(link: EngineLink) -> Result<()> {
     history_collector,
   } = prepare_frontend(boot).await;
   shared.update(|snapshot| snapshot.phase = Arc::new(Phase::Running));
+  // The engine's Global Song Counter became off by default; a config written earlier keeps its
+  // old `true`, so it is switched off once (the Preferences row turns it on again).
+  if settings.take_song_counter_reset() {
+    app
+      .lock()
+      .await
+      .apply(crate::core::action::Action::SetSetting {
+        id: egui_ui::publish::SONG_COUNT.to_owned(),
+        value: crate::core::action::SettingInput::Bool(false),
+      });
+  }
   let tick_rate = Duration::from_millis(user_config.behavior.tick_rate_milliseconds);
   let mut driver = Driver::new(mpris, discord);
   let mut publisher = Publisher::new(Arc::clone(&shared), pages);
@@ -620,6 +631,8 @@ const VIZ_FRAME: Duration = Duration::from_millis(33);
 /// native fast path changes it, never at start and never under Soloist, where the volume goes
 /// through the Web API path: `playerctl volume` therefore read the property's default, 1.0.
 fn sync_volume(app: &mut App, watch: &mut egui_ui::volume::Watch) {
+  // Soloist keeps the scaled volume; every other engine applies the cap inside the player.
+  egui_ui::volume::set_soloist(app.soloist_engine_selected());
   let engine = app.desired_volume().min(100) as u8;
   if let Some(resend) = watch.resend(engine, egui_ui::volume::cap()) {
     app.set_volume_percent(resend);
