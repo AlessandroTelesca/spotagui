@@ -166,7 +166,7 @@ fn added_id(id: Id) -> Id {
 
 /// A click that adds to a playlist with Ctrl held keeps the menu open, to add to the next one;
 /// every other choice closes it (a copy waits to say "Copied" first).
-pub(super) fn keeps_open(act: &Act, ctrl: bool) -> bool {
+pub fn keeps_open(act: &Act, ctrl: bool) -> bool {
   ctrl
     && matches!(
       act,
@@ -175,7 +175,7 @@ pub(super) fn keeps_open(act: &Act, ctrl: bool) -> bool {
 }
 
 /// Remembers a playlist the menu added to; true the first time.
-pub(super) fn note_added(added: &mut Vec<String>, playlist: &str) -> bool {
+pub fn note_added(added: &mut Vec<String>, playlist: &str) -> bool {
   let first = !added.iter().any(|held| held == playlist);
   if first {
     added.push(playlist.to_owned());
@@ -200,6 +200,47 @@ fn tracks_of(subject: &Subject) -> Vec<String> {
       .filter_map(|member| one(&member.subject))
       .collect()
   }
+}
+
+/// One playlist of an "Add to playlist" list, with its check mark from the membership record (full:
+/// all the tracks are in, dim: some; unknown or none: off, full once added in this opening) and
+/// its tooltip. Returns what a click on it means ([`pick_for`]). Shared by the menu and the
+/// collection page's own picker.
+pub fn playlist_row(
+  ui: &mut Ui,
+  palette: &Palette,
+  id: Id,
+  (uri, name): (&str, &str),
+  label: &str,
+  (tracks, added): (&[String], &[String]),
+  record: Option<&crate::egui_ui::cache::Membership>,
+) -> Option<Act> {
+  let mark = record.map_or(Mark::Unknown, |record| record.mark(uri, tracks));
+  let check = match mark {
+    Mark::All => Check::Full,
+    Mark::Some => Check::Dim,
+    _ if added.iter().any(|held| held == uri) => Check::Full,
+    _ => Check::Off,
+  };
+  let tip = match mark {
+    Mark::All => "Already in it: click to take it out",
+    Mark::Some => "Some of them are in it: click adds the rest",
+    _ => "",
+  };
+  let response = row_checked(ui, palette, id, (None, label), false, check);
+  let response = if tip.is_empty() {
+    response
+  } else {
+    response.on_hover_text(tip)
+  };
+  response.clicked().then(|| {
+    let missing = tracks
+      .iter()
+      .filter(|track| record.and_then(|record| record.contains(uri, track)) != Some(true))
+      .cloned()
+      .collect();
+    pick_for(mark, uri, name, missing)
+  })
 }
 
 /// What a playlist's check mark does when clicked, given what the record knows of it for the
@@ -515,45 +556,16 @@ fn playlists(
         }
         any = true;
         listed.push(card.uri.clone());
-        let mark = record
-          .as_ref()
-          .map_or(Mark::Unknown, |record| record.mark(&card.uri, &tracks));
-        let check = match mark {
-          Mark::All => Check::Full,
-          Mark::Some => Check::Dim,
-          _ if added.contains(&card.uri) => Check::Full,
-          _ => Check::Off,
-        };
-        let tip = match mark {
-          Mark::All => "Already in it: click to take it out",
-          Mark::Some => "Some of them are in it: click adds the rest",
-          _ => "",
-        };
-        let response = row_checked(
+        if let Some(chosen) = playlist_row(
           ui,
           palette,
           ui.scope_id().with(&card.uri),
-          (None, &filtered_label(&terms, &card.name, &folders)),
-          false,
-          check,
-        );
-        let response = if tip.is_empty() {
-          response
-        } else {
-          response.on_hover_text(tip)
-        };
-        if response.clicked() {
-          let missing = tracks
-            .iter()
-            .filter(|uri| {
-              record
-                .as_ref()
-                .and_then(|record| record.contains(&card.uri, uri))
-                != Some(true)
-            })
-            .cloned()
-            .collect();
-          act = Some(pick_for(mark, &card.uri, &card.name, missing));
+          (&card.uri, &card.name),
+          &filtered_label(&terms, &card.name, &folders),
+          (&tracks, &added),
+          record.as_deref(),
+        ) {
+          act = Some(chosen);
         }
       }
     });

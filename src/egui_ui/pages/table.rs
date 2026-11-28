@@ -201,6 +201,7 @@ pub fn like(view: &CollectionView, index: usize) -> Option<Command> {
 }
 
 /// The playlist picker's choice.
+#[cfg(test)]
 pub fn add_to_playlist(view: &CollectionView, index: usize, playlist: &str) -> Option<Command> {
   let track = view.tracks.get(index)?.uri.clone()?;
   Some(Command::act(Action::AddTrackToPlaylist {

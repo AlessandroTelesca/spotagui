@@ -115,6 +115,8 @@ pub struct State {
   /// The "Rename playlist" dialog while it is open.
   renaming: Option<NameDialog>,
   picker_filter: String,
+  /// Playlists added to in this opening of the picker (Ctrl+click keeps it open).
+  picker_added: Vec<String>,
   /// A press on the button that closed the popup swallows the click that follows it.
   swallow: bool,
   /// An artist's Popular list shows ten rows instead of five.
@@ -538,6 +540,7 @@ pub fn show(
         } else {
           state.popup = Some(Popup::Add(index, anchor));
           state.picker_filter.clear();
+          state.picker_added.clear();
         }
       }
       let reordered = !state.sort.is_original() || !state.filter.trim().is_empty();
@@ -1164,11 +1167,16 @@ fn popups(
             }
           }
           Popup::Add(index, _) => {
-            if let Some(command) =
-              picker(ui, palette, snapshot, view, index, &mut state.picker_filter)
-            {
-              commands.push(command);
-              close = true;
+            if let Some(chosen) = picker(
+              ui,
+              palette,
+              snapshot,
+              view,
+              index,
+              (&mut state.picker_filter, &mut state.picker_added),
+            ) {
+              commands.extend(chosen.commands);
+              close = !chosen.keep_open;
             }
           }
         }
@@ -1205,34 +1213,22 @@ pub fn link_of(view: &CollectionView) -> String {
   format!("https://open.spotify.com/{kind}/{id}")
 }
 
-/// `.morem button`: a full width row that fills under the pointer.
-fn menu_item(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
-  let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-  let response = ui.interact(rect, Id::unique(("collection-menu", label)), Sense::click());
-  if response.hovered() {
-    ui.painter()
-      .rect_filled(rect, CornerRadius::same(7), palette.raised);
-  }
-  ui.painter().text(
-    pos2(rect.left() + 10.0, rect.center().y),
-    egui::Align2::LEFT_CENTER,
-    label,
-    style::regular(14.0),
-    palette.text,
-  );
-  response.clicked()
+/// What a click in the picker sends, and whether Ctrl keeps the picker open for the next one.
+struct Chosen {
+  commands: Vec<Command>,
+  keep_open: bool,
 }
 
-/// The playlists a track may go to, filtered by what is typed; returns the add command for the
-/// one that was picked.
+/// The playlists a track may go to, filtered by what is typed, with the menu's check marks and
+/// click rules (`menu::playlist_row`); returns what the picked one sends.
 fn picker(
   ui: &mut Ui,
   palette: &Palette,
   snapshot: &Snapshot,
   view: &CollectionView,
   index: usize,
-  filter: &mut String,
-) -> Option<Command> {
+  (filter, added): (&mut String, &mut Vec<String>),
+) -> Option<Chosen> {
   let library = &snapshot.library;
   let terms = filter.trim().to_lowercase();
   let choices: Vec<&Card> = library
@@ -1269,6 +1265,10 @@ fn picker(
     );
     return None;
   }
+  let track = view.tracks.get(index).and_then(|line| line.uri.clone());
+  let tracks: Vec<String> = track.iter().cloned().collect();
+  let record = crate::egui_ui::cache::membership_of(ui.ctx());
+  let listed: Vec<String> = choices.iter().map(|card| card.uri.clone()).collect();
   let mut picked = None;
   egui::ScrollArea::vertical()
     .max_height(260.0)
@@ -1276,12 +1276,42 @@ fn picker(
     .show(ui, |ui| {
       ui.spacing_mut().item_spacing.y = 0.0;
       for card in choices {
-        if menu_item(ui, palette, &card.name) {
-          picked = table::add_to_playlist(view, index, &card.uri);
+        if let Some(act) = menu::playlist_row(
+          ui,
+          palette,
+          Id::unique(("collection-menu", &card.uri)),
+          (&card.uri, &card.name),
+          &card.name,
+          (&tracks, added),
+          record.as_deref(),
+        ) {
+          picked = Some(act);
         }
       }
     });
-  picked
+  if let Some(record) = &record {
+    record.want(listed);
+  }
+  let act = picked?;
+  let keep_open = menu::keeps_open(&act, ui.input(|input| input.modifiers.command));
+  if keep_open {
+    if let menu::Act::AddTo(playlist) = &act {
+      menu::note_added(added, playlist);
+    }
+  }
+  let subject = menu::Subject {
+    uri: track,
+    ..menu::Subject::default()
+  };
+  let place = menu::Place::Playlist {
+    uri: view.key.clone(),
+    editable: view.editable,
+    position: None,
+  };
+  Some(Chosen {
+    commands: menu::run(&act, &subject, &place).commands,
+    keep_open,
+  })
 }
 
 #[cfg(test)]

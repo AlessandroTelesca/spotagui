@@ -9,7 +9,10 @@
 
 mod draw;
 
-pub use draw::{is_open, popup_style, row as menu_row, show, Env, WIDTH as MENU_WIDTH};
+pub use draw::{
+  is_open, keeps_open, note_added, playlist_row, popup_style, row as menu_row, show, Env,
+  WIDTH as MENU_WIDTH,
+};
 
 use crate::core::action::Action;
 use crate::core::plugin_api::{EpisodeInfo, TrackInfo};
