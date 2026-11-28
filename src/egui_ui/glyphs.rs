@@ -7,7 +7,7 @@
 //!
 //! Nothing is read at startup. The first miss walks a short list of standard font folders for a
 //! short list of well-known file names, reads only the `cmap` of each candidate to see whether
-//! it has the character, and loads the one file that does. A file that is not there is skipped
+//! it has the character, and loads the one file that does (memory-mapped: `font_data`). A file that is not there is skipped
 //! silently; with none installed the box stays for a letter of a script nobody has, but an
 //! emoji, pictograph, variation selector or flag tag character gets a font of its own with one
 //! empty glyph (`blank_font`) and draws as nothing, never as the box.
@@ -205,8 +205,9 @@ impl FontProvider for SystemFallback {
       if !cmap_covers(&table, wanted) {
         continue;
       }
-      // Only the file that has the character is read whole (a CJK collection is some 20 MB).
-      let Ok(bytes) = std::fs::read(path) else {
+      // Only the file that has the character is loaded (a CJK collection is some 20 MB), and
+      // mapped when it can be: see `font_data`.
+      let Some(data) = font_data(path) else {
         continue;
       };
       let name = format!(
@@ -218,7 +219,7 @@ impl FontProvider for SystemFallback {
       );
       return Some(FontInsert::new(
         &name,
-        FontData::from_owned(bytes),
+        data,
         vec![InsertFontFamily {
           family: request.family.clone(),
           priority: FontPriority::Lowest,
@@ -239,6 +240,56 @@ impl FontProvider for SystemFallback {
       )
     })
   }
+}
+
+/// The system fallback fonts loaded so far: file name, size, whether mapped (for the memory
+/// trace, `SPOTAGUI_TRACE_MEM`).
+static LOADED: Mutex<Vec<(String, usize, bool)>> = Mutex::new(Vec::new());
+
+/// `name:size:mapped|heap` of each loaded fallback font, for the memory trace.
+pub fn loaded_fonts() -> Vec<String> {
+  let loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+  loaded
+    .iter()
+    .map(|(name, size, mapped)| format!("{name}:{size}:{}", if *mapped { "map" } else { "heap" }))
+    .collect()
+}
+
+/// A system font file as egui font data. *Why a mapping:* epaint keeps the bytes behind an
+/// `Arc<dyn AsRef<[u8]>>` and borrows from it without copying (`FontData::from_blob` names a
+/// memory-mapped system font as the use case), so a mapped file costs only the pages the text
+/// touches, and those are clean file pages the kernel drops for free, where `fs::read` put the
+/// whole file (a CJK collection is some 20 MB) on the heap for the process lifetime. The map is
+/// private (copy-on-write, `Mmap::map`); that does not stop `SIGBUS` if the file is truncated
+/// in place while mapped, but package managers replace a font by renaming a new file over it,
+/// which leaves the mapped inode intact. When mapping fails the file is read as before.
+fn font_data(path: &Path) -> Option<FontData> {
+  let name = path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or("font")
+    .to_owned();
+  let mapped = File::open(path).ok().and_then(|file| {
+    // SAFETY: see the function's comment; the file is only read through the slice.
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    (!map.is_empty()).then_some(map)
+  });
+  let (data, size, is_map) = match mapped {
+    Some(map) => {
+      let size = map.len();
+      (FontData::from_blob(Arc::new(map), 0), size, true)
+    }
+    None => {
+      let bytes = std::fs::read(path).ok()?;
+      let size = bytes.len();
+      (FontData::from_owned(bytes), size, false)
+    }
+  };
+  LOADED
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .push((name, size, is_map));
+  Some(data)
 }
 
 /// Whether a colour emoji font may draw `c`: an emoji or pictograph, a variation selector, a
@@ -489,6 +540,17 @@ mod tests {
 
   const INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
   const SERIF: &[u8] = include_bytes!("../../assets/fonts/InstrumentSerif-Regular.ttf");
+
+  #[test]
+  fn a_system_font_is_mapped_with_the_files_bytes_and_a_missing_one_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Some.ttf");
+    std::fs::write(&path, INTER).unwrap();
+    let data = font_data(&path).unwrap();
+    assert_eq!(data.bytes(), INTER);
+    assert!(loaded_fonts().contains(&format!("Some.ttf:{}:map", INTER.len())));
+    assert!(font_data(&dir.path().join("None.ttf")).is_none());
+  }
 
   fn table_of_font(bytes: &[u8]) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();

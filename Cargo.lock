@@ -6994,6 +6994,7 @@ dependencies = [
  "log",
  "md-5",
  "mdns-sd",
+ "memmap2",
  "mlua",
  "mpris-server",
  "objc2 0.6.5",
