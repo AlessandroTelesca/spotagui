@@ -104,6 +104,8 @@ pub struct Env<'a> {
   pub viz_style: VizStyle,
   pub smoothing: VizSmoothing,
   pub page: &'a Page,
+  /// The Library lists folders first.
+  pub folders_first: bool,
   /// Which sources the theme had a palette for this frame.
   pub resolved: Resolved,
 }
@@ -334,6 +336,7 @@ fn content(
   smoothing_row(ui, palette, env, &mut out.commands);
   lyrics_row(ui, palette, env, &mut out.commands);
   scroll_row(ui, palette, &mut out.commands);
+  folders_row(ui, palette, env, &mut out.commands);
   if view.prefs.song_count.is_some() || view.prefs.discord.is_some() {
     prefs::heading(ui, palette, "Sharing");
     for row in [&view.prefs.song_count, &view.prefs.discord]
@@ -600,6 +603,29 @@ fn max_volume_row(ui: &mut Ui, palette: &Palette, commands: &mut Vec<Command>) {
     "max-volume",
     |percent| Command::MaxVolume(percent as u8),
     commands,
+  );
+}
+
+/// The Library's folders-first switch (its sort menu has the same one).
+fn folders_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command>) {
+  prefs::row(
+    ui,
+    palette,
+    "Folders first",
+    "The Library lists playlist folders before the playlists, whatever the sort.",
+    &[],
+    40.0,
+    |ui| {
+      if let Some(next) = prefs::switch(
+        ui,
+        palette,
+        env.folders_first,
+        true,
+        Id::unique("prefs-folders-first"),
+      ) {
+        commands.push(Command::FoldersFirst(next));
+      }
+    },
   );
 }
 

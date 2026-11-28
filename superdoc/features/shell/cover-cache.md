@@ -30,6 +30,22 @@ Everything that turns a cover URL into pixels or a palette (`src/egui_ui/cache/c
 
 `cache/covers.rs`: one fetch then served from disk after a "restart", refused URLs (wrong scheme, port, userinfo, look-alike host, `file:`), oversize refused and nothing stored, concurrent askers make one fetch, back-off holds, a mosaic composed once and found again without its sources. `cache/disk.rs`: the cap holds and oldest go first, scan rebuilds totals and trims, day-old touch, old temp swept. `cache/textures.rs`: store cap and LRU, a texture used this frame never evicted, no double counting, backdrop is small/dim/desaturated/opaque, its mean follows the cover's brightness, bucket shrink without enlarging. `cache/mod.rs`: the FNV-1a constants.
 
+## Round 2 additions
+
+- Hosts: `*.scdn.co` and `*.spotifycdn.com` subdomains pass the strict policy; look-alikes
+  (`i.scdn.co.evil.example`, `evilscdn.co`) stay refused.
+- Square crop: `textures.rs:centre_square` cuts a wide or tall picture to its middle square in
+  `decode` for every size except `Size::Original` (never stretched).
+- Big image: `Size::Original` (up to 2048 px, keeps its shape), `Covers::bytes(url)` (blocking, for a
+  worker thread), `cache/download.rs`: `largest_url` (album cover `b273`/`1e02`/`4851` becomes
+  `82c1`), `save_unique` (file name from the picture's name, `-1`, `-2` on a clash, exclusive
+  create, never overwrites) and `dirs::downloads_dir` (`$XDG_DOWNLOAD_DIR`, else the user's
+  download folder, else `~/Downloads`).
+- `widgets/cover.rs:open_image(ctx, url, name)` opens the overlay from anywhere (the now-playing
+  task can call it); `image_menu` is the cover's right-click "Open image"; the shell calls
+  `image_viewer` last each frame. Escape or an outside click closes; a right click on the picture
+  offers "Download image" and a status pill names the saved file.
+
 ## Known limits
 
 - Only Spotify CDN hosts load; other URLs stay as the placeholder. The offline window still builds the normal `Covers` (see [offline-demo.md](offline-demo.md)).

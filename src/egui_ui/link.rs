@@ -38,6 +38,8 @@ pub enum Command {
   MaxVolume(u8),
   /// How far the wheel scrolls, in percent of the standard speed, spotagui's own setting.
   ScrollSpeed(u16),
+  /// The Library's "Folders first", spotagui's own setting.
+  FoldersFirst(bool),
   /// The name the guest joined a party with, remembered as spotagui's own setting.
   PartyName(String),
   /// Dismiss the engine's live error (a failed party start or join), through its own call.

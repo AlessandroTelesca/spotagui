@@ -29,6 +29,23 @@ const CDN_HOSTS: [&str; 7] = [
   "thisis-images.spotifycdn.com",
 ];
 
+/// Spotify serves its generated covers (daylist, mixes, "This is", news) from hosts of its own
+/// that change over time (`daily-mix.scdn.co`, `newjams-images.scdn.co`, `pickasso.spotifycdn.com`...):
+/// any subdomain of the two image domains counts, which `i.scdn.co.evil.example` is not.
+fn is_spotify_cdn(host: &str) -> bool {
+  ["scdn.co", "spotifycdn.com"].iter().any(|domain| {
+    host
+      .strip_suffix(domain)
+      .is_some_and(|rest| rest.ends_with('.'))
+  })
+}
+
+/// Whether the cover cache would fetch this URL at all: a card holding one it refuses must be
+/// treated like a card without a picture, so its playlist's mosaic shows instead of an empty tile.
+pub fn fetchable(url: &str) -> bool {
+  Policy::spotify().check(url).is_some()
+}
+
 /// Which URLs may be fetched.
 #[derive(Clone)]
 pub struct Policy {
@@ -57,7 +74,7 @@ impl Policy {
   fn check(&self, url: &str) -> Option<Url> {
     let url = Url::parse(url).ok()?;
     let host = url.host_str()?;
-    if !self.hosts.iter().any(|h| h == host) {
+    if !self.hosts.iter().any(|h| h == host) && !(self.strict && is_spotify_cdn(host)) {
       return None;
     }
     let strict_ok = url.scheme() == "https"
@@ -306,12 +323,21 @@ mod tests {
       "https://i.scdn.co:8443/image/abc",
       "https://user:pw@i.scdn.co/image/abc",
       "https://i.scdn.co.evil.example/image/abc",
+      "https://evilscdn.co/image/abc",
       "file:///etc/passwd",
       "not a url",
     ] {
       assert_eq!(strict.bytes(url), Err(FetchError::Refused), "{url}");
     }
     assert!(strict.policy.check("https://i.scdn.co/image/abc").is_some());
+    for url in [
+      "https://daylist.spotifycdn.com/x",
+      "https://newjams-images.scdn.co/image/x",
+      "https://dailymix-images.scdn.co/v2/img/x",
+    ] {
+      assert!(fetchable(url), "{url}");
+    }
+    assert!(!fetchable("https://example.com/a.jpg"));
     assert!(strict
       .policy
       .check("https://image-cdn-ak.spotifycdn.com/image/x")

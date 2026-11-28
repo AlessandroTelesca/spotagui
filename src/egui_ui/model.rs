@@ -275,6 +275,10 @@ pub struct LibraryView {
   /// The URIs of the playlists the user may add tracks to (their own and collaborative ones).
   #[serde(default)]
   pub editable: Vec<String>,
+  /// When each playlist was last played or opened from this app (seconds): what the "Recently
+  /// played" sort reads. Playlists never touched are absent.
+  #[serde(default)]
+  pub played: std::collections::HashMap<String, u64>,
 }
 
 impl LibraryView {
@@ -346,6 +350,10 @@ pub struct CollectionView {
   /// next start shows its hearts before the engine says which songs are liked.
   #[serde(default)]
   pub liked: Vec<String>,
+  /// What the playlist says about itself, as plain text. Only Spotify's own playlists (the Made
+  /// For You shelves) arrive with one: the engine's library list has no description field.
+  #[serde(default)]
+  pub description: String,
 }
 
 /// One row of a collection as the table draws it.

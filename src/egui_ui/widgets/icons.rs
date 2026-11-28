@@ -174,6 +174,38 @@ fn share_paths(centre: f32) -> (String, String) {
   (box_path, arrow)
 }
 
+/// The dots' radius and the distance between two neighbouring centres, in viewBox units.
+const DOT_RADIUS: f32 = 1.5;
+const DOT_PITCH: f32 = 6.5;
+/// A dot is a polygon of this many points: smooth at 20 px, and exact about its centre.
+const DOT_POINTS: usize = 48;
+
+/// The three dots of "More options": equal circles, equal gaps, the middle one on the viewBox's
+/// centre. Every point is a centre plus a radius at an angle, so the spacing is exact by
+/// construction instead of depending on how an arc path is flattened.
+fn more_paths(centre: f32) -> [String; 3] {
+  [-1.0f32, 0.0, 1.0].map(|n| {
+    let x = centre + n * DOT_PITCH;
+    let mut path = String::new();
+    for k in 0..DOT_POINTS {
+      let angle = std::f32::consts::TAU * k as f32 / DOT_POINTS as f32;
+      path.push_str(&format!(
+        "{}{:.4} {:.4}",
+        if k == 0 { "M" } else { "L" },
+        x + DOT_RADIUS * angle.cos(),
+        centre + DOT_RADIUS * angle.sin()
+      ));
+    }
+    path.push('z');
+    path
+  })
+}
+
+fn more() -> &'static [String; 3] {
+  static MORE: OnceLock<[String; 3]> = OnceLock::new();
+  MORE.get_or_init(|| more_paths(12.0))
+}
+
 fn share() -> &'static (String, String) {
   static SHARE: OnceLock<(String, String)> = OnceLock::new();
   SHARE.get_or_init(|| share_paths(12.0))
@@ -255,11 +287,9 @@ impl Icon {
         line("M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"),
       ],
       Icon::Share => vec![line(share().0.as_str()), line(share().1.as_str())],
-      Icon::More => vec![
-        dot("M7 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
-        dot("M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
-        dot("M20 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"),
-      ],
+      // Generated like the gear (see `more_paths`): the mock's three arc paths were meant to be
+      // evenly spaced but were not drawn so.
+      Icon::More => more().iter().map(|d| dot(d.as_str())).collect(),
     }
   }
 
@@ -340,6 +370,42 @@ mod tests {
     };
     assert!((range(|p| p.x) - 12.0).abs() < 0.02);
     assert!((range(|p| p.y) - 12.0).abs() < 0.02);
+  }
+
+  #[test]
+  fn the_three_dots_are_equal_equally_spaced_and_centred_on_the_viewbox() {
+    let parsed = Icon::More.parsed();
+    assert_eq!(parsed.len(), 3);
+    let centres: Vec<(f32, f32)> = parsed.iter().map(centre_of).collect();
+    for (x, y) in &centres {
+      assert!((y - 12.0).abs() < 0.01, "{y}");
+      let _ = x;
+    }
+    let first_gap = centres[1].0 - centres[0].0;
+    let second_gap = centres[2].0 - centres[1].0;
+    assert!(
+      (first_gap - second_gap).abs() < 0.01,
+      "{first_gap} {second_gap}"
+    );
+    assert!(
+      (centres[1].0 - 12.0).abs() < 0.01,
+      "the middle dot is on the centre"
+    );
+    let widths: Vec<f32> = parsed
+      .iter()
+      .map(|part| {
+        let xs: Vec<f32> = part
+          .subs
+          .iter()
+          .flat_map(|s| s.points.iter().map(|p| p.x))
+          .collect();
+        xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min)
+      })
+      .collect();
+    assert!(
+      widths.iter().all(|w| (w - widths[0]).abs() < 0.01),
+      "{widths:?}"
+    );
   }
 
   #[test]

@@ -31,6 +31,8 @@ pub enum Size {
   Card,
   /// The left column (about 248 points) and later the backdrop.
   Large,
+  /// The big image view: as large as the picture is (up to 2048 pixels) and not cut square.
+  Original,
 }
 
 impl Size {
@@ -39,6 +41,7 @@ impl Size {
       Size::Thumb => 112,
       Size::Card => 320,
       Size::Large => 512,
+      Size::Original => 2048,
     }
   }
 }
@@ -197,6 +200,13 @@ impl Covers {
       }
     }
     Covers(Some((inner, tx)))
+  }
+
+  /// The picture's bytes as the cache holds them (the file as downloaded, or the composed JPEG
+  /// of a mosaic), fetched now: it blocks, so call it from a thread of its own.
+  pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+    let (inner, _) = self.0.as_ref().ok_or("no cover cache")?;
+    inner.fetcher.bytes(url).map_err(|e| format!("{e:?}"))
   }
 
   /// The texture for `url` at `size` when it is ready. Otherwise `None`, and the load starts;
@@ -439,9 +449,25 @@ pub fn blurred(bytes: &[u8]) -> Result<egui::ColorImage, String> {
   ))
 }
 
-/// Decodes and shrinks to fit the bucket's edge (never enlarges).
+/// The picture's middle square: a wide one loses its sides, a tall one its top and bottom.
+fn centre_square(image: image::DynamicImage) -> image::DynamicImage {
+  let (w, h) = (image.width(), image.height());
+  if w == h {
+    return image;
+  }
+  let side = w.min(h);
+  image.crop_imm((w - side) / 2, (h - side) / 2, side, side)
+}
+
+/// Decodes, cuts the middle square out of a picture that is not one (a cover is never stretched)
+/// and shrinks to fit the bucket's edge (never enlarges).
 pub fn decode(bytes: &[u8], size: Size) -> Result<egui::ColorImage, String> {
   let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+  let image = if size == Size::Original {
+    image
+  } else {
+    centre_square(image)
+  };
   let edge = size.edge();
   let image = if image.width() > edge || image.height() > edge {
     image.thumbnail(edge, edge)
@@ -563,5 +589,46 @@ mod tests {
       .unwrap();
     assert_eq!(decode(&small, Size::Large).unwrap().size, [50, 50]);
     assert!(decode(b"not an image", Size::Card).is_err());
+  }
+
+  #[test]
+  fn the_big_view_keeps_the_pictures_own_shape() {
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(300, 100)
+      .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+      .unwrap();
+    assert_eq!(decode(&png, Size::Original).unwrap().size, [300, 100]);
+    assert_eq!(decode(&png, Size::Large).unwrap().size, [100, 100]);
+  }
+
+  #[test]
+  fn a_wide_or_tall_picture_is_cut_to_its_middle_square_never_stretched() {
+    // Left third red, middle green, right third blue: a 300 x 100 picture keeps the green.
+    let mut wide = image::RgbaImage::new(300, 100);
+    for (x, _, pixel) in wide.enumerate_pixels_mut() {
+      *pixel = match x / 100 {
+        0 => image::Rgba([255, 0, 0, 255]),
+        1 => image::Rgba([0, 255, 0, 255]),
+        _ => image::Rgba([0, 0, 255, 255]),
+      };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(wide)
+      .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+      .unwrap();
+    let cover = decode(&png, Size::Large).unwrap();
+    assert_eq!(cover.size, [100, 100]);
+    assert!(cover
+      .pixels
+      .iter()
+      .all(|p| *p == Color32::from_rgb(0, 255, 0)));
+    let mut tall = Vec::new();
+    image::DynamicImage::new_rgba8(60, 200)
+      .write_to(
+        &mut std::io::Cursor::new(&mut tall),
+        image::ImageFormat::Png,
+      )
+      .unwrap();
+    assert_eq!(decode(&tall, Size::Large).unwrap().size, [60, 60]);
   }
 }

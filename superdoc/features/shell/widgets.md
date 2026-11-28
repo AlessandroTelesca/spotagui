@@ -30,6 +30,16 @@
 
 Add the variant to `Icon` and to `ALL` (the count `[Icon; 34]` must match) and give it `Part`s in `Icon::parts` (`line`, `solid`, `dot` helpers). The viewBox test then checks it. Path data comes from `design/mockup.html`.
 
+## More options dots and colour emoji
+
+- `Icon::More` is generated (`icons.rs:more_paths`: three 48-point circles, equal size and gap,
+  centred; test pins it), not a copied path.
+- Colour emoji: egui 0.37 renders only outline glyphs, and a colour-only font gives a white
+  block. `glyphs.rs:blank_font` offers a zero-width blank glyph for emoji-range characters no
+  system font covers, so no box shows; `CANDIDATES` also lists NotoEmoji (mono), Symbola,
+  OpenMoji-black, unifont. Real colour emoji needs epaint's `color_fonts` feature
+  (Cargo.toml, outside this frontend's files) plus a colour font (COLR/CBDT): not built.
+
 ## Related
 
 [player-bar.md](player-bar.md), [now-column.md](now-column.md), [preferences.md](preferences.md), [keys.md](keys.md), [cover-cache.md](cover-cache.md), [../../architecture/overview.md](../../architecture/overview.md)

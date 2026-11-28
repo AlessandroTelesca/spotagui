@@ -281,6 +281,7 @@ impl Window {
     let mut shell = shell::State::default();
     let saved = settings.get();
     shell.content.pages.seed_party_name(&saved.party_name);
+    shell.content.pages.library.folders_first = saved.folders_first;
     // The last session's page opens instead of Home; the history holds just it.
     let mut startup = Vec::new();
     let mut restores = Vec::new();
@@ -455,6 +456,10 @@ impl Window {
             .update(|settings| settings.lyrics_offset_ms = ms);
           ctx.request_repaint();
         }
+        Command::FoldersFirst(on) => {
+          self.settings.update(|settings| settings.folders_first = on);
+          ctx.request_repaint();
+        }
         Command::PartyName(name) => {
           self.settings.update(|settings| settings.party_name = name);
         }
@@ -537,6 +542,8 @@ impl eframe::App for Window {
     };
     let theme = self.themer.frame(ui.ctx(), &self.covers, sources, now);
     let settings = self.settings.get();
+    // The settings hold the value; the Library page reads it from its own state.
+    self.shell.content.pages.library.folders_first = settings.folders_first;
     let viz = pages::VizEnv {
       slot: &self.link.shared.viz,
       style: settings.viz_style,

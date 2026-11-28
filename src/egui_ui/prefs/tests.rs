@@ -84,6 +84,7 @@ impl Harness {
         viz_style: self.viz_style,
         smoothing: self.smoothing,
         page: &self.page,
+        folders_first: true,
         resolved: self.resolved,
       };
       out = show(
@@ -863,6 +864,7 @@ fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its
       viz_style: h.viz_style,
       smoothing: h.smoothing,
       page: &h.page,
+      folders_first: true,
       resolved: h.resolved,
     };
     let mut output = h.ctx.run_ui(input, |ui| {

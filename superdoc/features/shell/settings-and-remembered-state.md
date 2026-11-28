@@ -30,6 +30,9 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 - **Saving.** `SettingsHandle::update(change)` applies the change and, only when something changed, saves on a background thread: a temp file `.settings.yml.<pid>.tmp` in the same folder, then rename; saves run one at a time, each writing the latest value; a failure logs a warning. The write is a plain atomic replace (no private-permission helper; the folder itself is private). `wait_saved_for(limit)` bounds the wait at shutdown (2 s in `on_exit`).
 - **Who writes.** Only commands from the window: `Command::Colour`, `VizStyle`, `ToggleVizStyle`, `LyricsOffset`, `MaxVolume`, `ScrollSpeed`, `PartyName` (`Window::dispatch`), `keep_librespot` (the startup question and the engine row), and the remembered size and page below.
 
+`folders_first` (bool, default on, a damaged value reads as on) is the Library's "Folders first";
+`Command::FoldersFirst` saves it and `Window::ui` feeds it to the Library page each frame.
+
 ## Remembered window size and last page (`remember.rs`, `mod.rs`)
 
 - **Size.** `normal_size(inner, maximized, fullscreen, previous)` keeps the last normal size while the window is maximised or fullscreen, ignores missing, non-finite or sub-1 values, rounds, and clamps to `MIN_WINDOW` (320 x 400) .. 7680. `initial_size(stored)` is the clamped stored size or the default 1200 x 750. The size is read from `ctx.content_rect()` (Wayland gives no inner position). The viewport also takes `MIN_WINDOW` as its minimum.

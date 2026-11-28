@@ -57,7 +57,7 @@ fn reset(ctx: &egui::Context, id: Id) {
 }
 
 /// `.morem`'s look for the popup and every submenu it opens (they inherit this style).
-fn popup_style(palette: Palette) -> StyleModifier {
+pub fn popup_style(palette: Palette) -> StyleModifier {
   StyleModifier::new(move |style| {
     style.spacing.menu_margin = Margin::same(6);
     style.spacing.item_spacing = Vec2::ZERO;
@@ -125,6 +125,9 @@ pub fn show(
     let mut outcome = run(&act, &subject, &place);
     if let Some(text) = outcome.copy.take() {
       ui.ctx().copy_text(text);
+    }
+    if let Some((url, name)) = outcome.show.take() {
+      crate::egui_ui::widgets::open_image(ui.ctx(), &url, &name);
     }
     Some(outcome)
   })?;
@@ -291,6 +294,7 @@ fn entry_ui(
       sub_body(ui, env, id, entry, place, !by_arrow, false)
     }),
     Entry::GoToAlbum { .. } => response.clicked().then_some(Act::Album),
+    Entry::ShowCover { .. } => response.clicked().then_some(Act::ShowCover),
   }
 }
 

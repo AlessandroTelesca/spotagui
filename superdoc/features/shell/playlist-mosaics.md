@@ -38,6 +38,13 @@ One small read per image-less playlist through the engine's request funnel, so t
 
 `cache/mosaic.rs`: the first four distinct covers make the square, fewer make the first alone once complete, composition puts each cover in its quadrant and one cover fills the square, a non-image source fails, remembered covers survive a restart and stay bounded, a damaged map file is ignored, an own picture never shows a mosaic, a playlist that got its own picture is forgotten. `cache/backfill.rs`: library order, nothing when all known, one at a time a second apart, once a session, a failure ends the run unmarked, an unreadable playlist is skipped, nothing while opening and the budget bound. `publish.rs`: only image-less, mosaic-less playlists are looked up one at a time; a background mosaic reaches the library and an opened playlist replaces it; a failed lookup ends the run. `collections.rs`: a playlist without a picture shows its first four, with its own picture never. `catalogue.rs`: cards without a picture get their mosaic, others keep theirs, and the same for the Made For You cards (`made_for_you_cards_without_a_picture_get_their_mosaic_too`). `cache/mosaic.rs` `pick_partial`: two or three covers alternate, one waits. `publish.rs`: `the_made_for_you_playlists_without_a_picture_are_looked_up_after_the_library_and_dressed`. `cache/covers.rs`: composed once, stored, found again without sources.
 
+## Allow-list and `has_picture`
+
+`mosaic::has_picture(own)` is true only for a `mosaic:` key or a URL `covers::fetchable` accepts.
+`Mosaics::dress`, `collections.rs:dress_playlist` and the Publisher's `imageless` check use it, so
+a card whose own picture URL the cover allow-list refuses still gets its mosaic. See
+`features/pages/home.md`.
+
 ## Known limits
 
 - A mosaic can be stale until the playlist is opened.

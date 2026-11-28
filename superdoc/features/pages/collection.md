@@ -46,6 +46,15 @@ The playlist picker (`Popup::Add`) opens from a row's folder button: filter fiel
 
 `a_page_shows_the_engines_content_for_its_key_and_otherwise_its_snapshot_then_nothing`, `an_engine_answer_with_no_rows_yet_does_not_hide_a_snapshot_that_has_them`, `each_page_kind_looks_in_its_own_slot_and_the_liked_songs_have_a_fixed_key`, `opening_a_page_reads_its_snapshot_under_the_key_the_engines_view_is_saved_under`, `the_hero_uses_the_engines_title_when_it_has_one_and_the_cards_until_then`, `the_meta_line_counts_tracks_and_adds_the_time_only_once_every_row_is_loaded`, `play_starts_the_context_and_shuffle_switches_shuffle_on_first`, `the_keep_button_saves_or_removes_an_album_follows_an_artist_and_saves_a_show`, `an_artist_page_plays_its_artist_context_and_follow_toggles_with_the_saved_flag`, `an_artist_snapshot_keeps_its_release_types_and_an_old_one_without_them_still_loads`, `the_demo_artist_has_every_section_and_the_bare_one_has_none`, `more_of_a_long_list_is_asked_once_per_length_when_the_last_rows_are_built`, `the_link_of_a_page_is_the_spotify_web_address`, `a_page_state_starts_over_on_another_page`, `an_artist_page_has_no_filter_and_every_other_page_has_one`, `the_hero_stacks_its_picture_above_the_title_below_a_480_wide_window`. Builders: `collections.rs` `tests` (`the_window_shows_a_view_only_on_the_page_it_belongs_to`, playlist-view and non-playlist-table cases). Page history and restore: `pages/mod.rs` and `nav.rs` `tests`.
 
+## Description and cover image (`collection.rs`: `hero_text`, `describe`)
+
+- A playlist's description shows under the title, muted, up to 3 lines (`DESCRIPTION_LINES`), full
+  text on hover. HTML is stripped and entities decoded (`collections.rs:plain_text`); the engine
+  delivers it for owned/followed playlists and `made_for_you_description` for Made-For-You.
+- A right click on the hero cover offers "Open image" (`widgets::image_menu`).
+- Rename, change cover and "New playlist": the engine has no rename or cover-upload call, so
+  nothing was built (see the report of row 68).
+
 ## Known limits
 
 - The engine holds one album/artist/show/playlist at a time, so a page that is not the engine's current one only has its saved snapshot (stale) until reopened.

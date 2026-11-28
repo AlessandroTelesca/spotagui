@@ -8,8 +8,11 @@
 //! Nothing is read at startup. The first miss walks a short list of standard font folders for a
 //! short list of well-known file names, reads only the `cmap` of each candidate to see whether
 //! it has the character, and loads the one file that does. A file that is not there is skipped
-//! silently; with none installed the box stays, as it did. Colour emoji fonts (bitmap or colour
-//! outlines) are not in the list: egui draws monochrome outlines only.
+//! silently; with none installed the box stays for a letter of a script nobody has, but an
+//! emoji, pictograph, variation selector or flag tag character gets a font of its own with one
+//! empty glyph (`blank_font`) and draws as nothing, never as the box. Colour emoji fonts (bitmap
+//! or colour outlines) are not in the list: egui draws monochrome outlines unless its
+//! `color_fonts` feature is on (see the report in `superdoc`'s widgets page).
 
 use eframe::egui::{
   Context, FallbackRequest, FontData, FontInsert, FontPriority, FontProvider, InsertFontFamily,
@@ -29,6 +32,11 @@ const CANDIDATES: &[&str] = &[
   "NotoSansMath-Regular.ttf",
   "DejaVuSans.ttf",
   "NotoEmoji-Regular.ttf",
+  "NotoEmoji[wght].ttf",
+  "Symbola.ttf",
+  "Symbola_hint.ttf",
+  "OpenMoji-black-glyf.ttf",
+  "OpenMoji-Black.ttf",
   "seguisym.ttf",
   "Apple Symbols.ttf",
   "NotoSansCJK-Regular.ttc",
@@ -51,6 +59,10 @@ const CANDIDATES: &[&str] = &[
   "NotoSansHebrew-Regular.ttf",
   "NotoSansThai-Regular.ttf",
   "NotoSansDevanagari-Regular.ttf",
+  // The last resorts: GNU Unifont covers nearly the whole basic plane (its `_upper` file the
+  // emoji planes) in outlines.
+  "unifont.ttf",
+  "unifont_upper.ttf",
 ];
 
 /// How deep below a font folder the walk looks (`/usr/share/fonts/truetype/dejavu/` is 2).
@@ -155,8 +167,92 @@ impl FontProvider for SystemFallback {
         }],
       ));
     }
-    None
+    // No monochrome font has it. An emoji or pictograph (a colour-only emoji font does not
+    // count: egui draws outlines) is better missing than as the hollow box: a font of its own
+    // with one empty glyph, which adds no width.
+    blankable(wanted).then(|| {
+      FontInsert::new(
+        &format!("blank-{:X}", u32::from(wanted)),
+        FontData::from_owned(blank_font(wanted)),
+        vec![InsertFontFamily {
+          family: request.family.clone(),
+          priority: FontPriority::Lowest,
+        }],
+      )
+    })
   }
+}
+
+/// Characters that are drawn as nothing when no font has them: emoji and pictographs, the
+/// variation selectors and the tag characters of flag sequences.
+pub fn blankable(c: char) -> bool {
+  matches!(
+    u32::from(c),
+    0x2600..=0x2668 | 0x2670..=0x27BF | 0x2B00..=0x2BFF | 0xFE00..=0xFE0F | 0x1F000..=0x1FAFF | 0xE0000..=0xE01EF
+  )
+}
+
+/// A minimal TrueType font whose only character is `c`, mapped to a glyph with no outline and
+/// no advance. Seven tables, all the smallest valid form, so egui's font parser accepts it.
+fn blank_font(c: char) -> Vec<u8> {
+  fn u16s(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_be_bytes()).collect()
+  }
+  let mut head = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  head.extend(0x5F0F_3CF5u32.to_be_bytes());
+  head.extend(u16s(&[0, 1000]));
+  head.extend([0u8; 16]); // created, modified
+  head.extend(u16s(&[0, 0, 0, 0, 0, 8, 2, 0, 0])); // bounds, macStyle, ppem, direction, loca, format
+  let mut hhea = vec![0, 1, 0, 0];
+  hhea.extend(u16s(&[
+    800, 0xFF38, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2,
+  ]));
+  let mut maxp = vec![0, 1, 0, 0];
+  maxp.extend(u16s(&[2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]));
+  let hmtx = u16s(&[500, 0, 0, 0]);
+  let loca = u16s(&[0, 0, 0]);
+  let glyf = vec![0u8; 4];
+  let mut cmap = u16s(&[0, 1, 3, 10, 0, 12, 12, 0]);
+  cmap.extend(28u32.to_be_bytes());
+  cmap.extend(0u32.to_be_bytes());
+  cmap.extend(1u32.to_be_bytes());
+  for value in [u32::from(c), u32::from(c), 1] {
+    cmap.extend(value.to_be_bytes());
+  }
+  // Sorted by tag, as the directory must be.
+  let tables: [(&[u8; 4], Vec<u8>); 7] = [
+    (b"cmap", cmap),
+    (b"glyf", glyf),
+    (b"head", head),
+    (b"hhea", hhea),
+    (b"hmtx", hmtx),
+    (b"loca", loca),
+    (b"maxp", maxp),
+  ];
+  let mut out = u16s(&[1, 0 /* version 1.0 */, 7, 64, 2, 48]);
+  let mut offset = 12 + 16 * tables.len();
+  let mut body = Vec::new();
+  for (tag, data) in &tables {
+    let checksum = data
+      .chunks(4)
+      .map(|chunk| {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        u32::from_be_bytes(word)
+      })
+      .fold(0u32, u32::wrapping_add);
+    out.extend(*tag);
+    out.extend(checksum.to_be_bytes());
+    out.extend((offset as u32).to_be_bytes());
+    out.extend((data.len() as u32).to_be_bytes());
+    body.extend(data);
+    while body.len() % 4 != 0 {
+      body.push(0);
+    }
+    offset = 12 + 16 * tables.len() + body.len();
+  }
+  out.extend(body);
+  out
 }
 
 /// The first existing file of each wanted name (compared without case) under `folders`, in
@@ -387,8 +483,62 @@ mod tests {
   }
 
   #[test]
-  fn without_any_system_font_nothing_is_offered() {
+  fn without_any_system_font_a_plain_symbol_is_not_offered() {
     assert!(request(&FontFamily::Proportional, "\u{266A}").is_none());
+  }
+
+  #[test]
+  fn an_emoji_no_font_has_is_offered_a_blank_glyph_instead_of_the_box() {
+    for cluster in [
+      "\u{1F410}",
+      "\u{FE0F}",
+      "\u{1F3F4}\u{E0067}",
+      "\u{2764}\u{FE0F}",
+    ] {
+      let insert = request(&FontFamily::Proportional, cluster).expect(cluster);
+      assert!(insert.name.starts_with("blank-"));
+    }
+    assert!(blankable('\u{1F468}') && !blankable('A') && !blankable('漢'));
+  }
+
+  /// The width egui lays `text` out at, with the provider installed and no system fonts.
+  fn width_of(text: &str) -> f32 {
+    use eframe::egui::{Color32, Context, FontId, RawInput};
+    let ctx = Context::default();
+    // Only Inter: egui's bundled fonts carry a few emoji of their own.
+    let mut fonts = eframe::egui::FontDefinitions::empty();
+    fonts
+      .font_data
+      .insert("inter".into(), Arc::new(FontData::from_static(INTER)));
+    fonts
+      .families
+      .insert(FontFamily::Proportional, vec!["inter".into()]);
+    ctx.set_fonts(fonts);
+    ctx.add_font_provider(Arc::new(SystemFallback::new(vec![])));
+    let mut width = 0.0;
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
+      width = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE)
+        .size()
+        .x;
+    });
+    output.textures_delta.clear();
+    width
+  }
+
+  #[test]
+  fn the_blank_font_is_accepted_by_egui_and_adds_no_width() {
+    // The goat, a flag's tag characters and a heart with its variation selector: no box.
+    let plain = width_of("2");
+    assert!(plain > 1.0);
+    for text in ["\u{1F410}2", "2\u{1F410}", "\u{1F3F4}\u{E0067}\u{E007F}2"] {
+      assert!(
+        (width_of(text) - plain).abs() < 0.01,
+        "{text:?}: {} vs {plain}",
+        width_of(text)
+      );
+    }
   }
 
   #[test]

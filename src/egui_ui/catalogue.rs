@@ -548,7 +548,11 @@ mod tests {
       children: Vec::new(),
     };
     let mut view = LibraryView {
-      playlists: vec![card("a", None), card("b", Some("own")), card("c", None)],
+      playlists: vec![
+        card("a", None),
+        card("b", Some("https://i.scdn.co/image/own")),
+        card("c", None),
+      ],
       ..LibraryView::default()
     };
     dress(&mut view, &mosaics);
@@ -561,7 +565,7 @@ mod tests {
       shown,
       vec![
         Some(crate::egui_ui::cache::mosaic_key(&covers)),
-        Some("own".into()),
+        Some("https://i.scdn.co/image/own".into()),
         None
       ]
     );
@@ -583,7 +587,11 @@ mod tests {
     let mut home = HomeView {
       made_for_you: vec![Shelf {
         title: "Daily".into(),
-        cards: vec![card(0, None), card(1, Some("own")), card(2, None)],
+        cards: vec![
+          card(0, None),
+          card(1, Some("https://i.scdn.co/image/own")),
+          card(2, None),
+        ],
       }],
       ..HomeView::default()
     };
@@ -597,7 +605,7 @@ mod tests {
       shown,
       vec![
         Some(crate::egui_ui::cache::mosaic_key(&covers)),
-        Some("own".into()),
+        Some("https://i.scdn.co/image/own".into()),
         None
       ]
     );

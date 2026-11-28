@@ -511,6 +511,7 @@ pub fn library() -> LibraryView {
     .iter()
     .map(|id| format!("spotify:playlist:{id}"))
     .collect(),
+    played: Default::default(),
   }
 }
 
