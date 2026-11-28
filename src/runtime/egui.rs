@@ -41,6 +41,8 @@ const RUNTIME_WIND_DOWN: Duration = Duration::from_secs(2);
 /// closed and the engine has saved its state and stopped.
 pub fn run_spotagui() -> Result<()> {
   let began = Instant::now();
+  // Before any thread exists: glibc's arena limit.
+  mem::tune();
   let args: Vec<String> = std::env::args().skip(1).collect();
   // Everything that is not a start is answered before the lock, the log, the config, the login
   // or any window: a mistyped flag must never start the real player.
@@ -65,10 +67,14 @@ pub fn run_spotagui() -> Result<()> {
     // the real cover URLs of its pages over the network (plain HTTPS, no credentials);
     // `--write-demo-pages` touches no network.
     Args::WriteDemo(dir) => egui_ui::demo::write_pages(std::path::Path::new(&dir)),
-    Args::Offline(dir) => egui_ui::run_window(Mode::Offline(dir), began),
+    Args::Offline(dir) => {
+      mem::start();
+      egui_ui::run_window(Mode::Offline(dir), began)
+    }
     Args::Start { debug } => {
       super::start_logging(debug)?;
       log::info!("spotagui {} starting up", env!("CARGO_PKG_VERSION"));
+      mem::start();
       egui_ui::run_window(Mode::Engine(Box::new(spawn_engine)), began)
     }
   }
@@ -913,4 +919,172 @@ fn probe_viz(seconds: u64) -> Result<()> {
   drop(capture);
   println!("[probe-viz] closed; heard audio = {seen_audio}; opened = {opened}");
   Ok(())
+}
+
+/// Memory housekeeping of the window process (glibc malloc on Linux) and the optional
+/// `SPOTAGUI_TRACE_MEM` log. Why: the start-up peaks (cover decodes on four workers, the library
+/// JSON, mosaics) are freed inside the app but glibc keeps the pages in per-thread arenas, and
+/// with ~40 threads that left ~130 MB of anonymous memory, nearly all of it untouched in swap.
+mod mem {
+  use std::time::{Duration, Instant};
+
+  /// The arena limit when `SPOTAGUI_MALLOC_ARENAS` does not say otherwise; 0 there turns the
+  /// whole tuning (limit and trims) off.
+  const ARENAS: i32 = 2;
+  /// The first trim comes this long after start, then at most one per [`TRIM_EVERY`].
+  const FIRST_TRIM: Duration = Duration::from_secs(10);
+  const TRIM_EVERY: Duration = Duration::from_secs(60);
+  /// The thread looks at the process this often (and writes the trace line).
+  const LOOK: Duration = Duration::from_secs(10);
+  /// A trim waits while the process used more than this share of one CPU in the last look:
+  /// it is not idle (a backfill, a decode burst, playback startup).
+  const BUSY_SHARE: f64 = 0.05;
+  const TRACE_ENV: &str = "SPOTAGUI_TRACE_MEM";
+
+  fn arenas() -> i32 {
+    std::env::var("SPOTAGUI_MALLOC_ARENAS")
+      .ok()
+      .and_then(|v| v.parse().ok())
+      .unwrap_or(ARENAS)
+  }
+
+  /// Limits the malloc arenas. Call before any thread exists (a thread's arena is chosen when
+  /// it first allocates), so first thing in `run_spotagui`.
+  pub fn tune() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if arenas() > 0 {
+      // SAFETY: `mallopt` only sets a process-wide tunable.
+      unsafe { libc::mallopt(libc::M_ARENA_MAX, arenas()) };
+    }
+  }
+
+  /// Gives free heap pages back to the kernel; the time it took, None where unsupported.
+  fn trim() -> Option<Duration> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+      let began = Instant::now();
+      // SAFETY: `malloc_trim` is safe to call from any thread at any time.
+      unsafe { libc::malloc_trim(0) };
+      Some(began.elapsed())
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
+  }
+
+  /// CPU time this process has used, all threads.
+  fn cpu() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+      let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+      };
+      // SAFETY: `ts` is a valid out pointer.
+      if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) } == 0 {
+        return Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32);
+      }
+    }
+    Duration::ZERO
+  }
+
+  /// The value in kB of `key` in a `/proc` file of the `Key:   N kB` form.
+  fn kb(text: &str, key: &str) -> Option<u64> {
+    text
+      .lines()
+      .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?
+      .split_whitespace()
+      .next()?
+      .parse()
+      .ok()
+  }
+
+  /// One trace line: `RssAnon`, `RssFile`, `Pss_Anon`, `VmSwap` (kB), the malloc heap in use and
+  /// free (kB), the last trim's duration (a loaded fallback font logs its own line, `glyphs.rs`).
+  fn line(trim: Option<Duration>) -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+    let n = |v: Option<u64>| v.map_or("?".to_owned(), |v| v.to_string());
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let heap = {
+      // SAFETY: `mallinfo2` only reads the allocator's counters.
+      let info = unsafe { libc::mallinfo2() };
+      format!(
+        "heap_used_kb={} heap_free_kb={} mmapped_kb={}",
+        info.uordblks / 1024,
+        info.fordblks / 1024,
+        info.hblkhd / 1024
+      )
+    };
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    let heap = String::new();
+    format!(
+      "RssAnon_kb={} RssFile_kb={} Pss_Anon_kb={} VmSwap_kb={} {heap} trim_ms={}",
+      n(kb(&status, "RssAnon")),
+      n(kb(&status, "RssFile")),
+      n(kb(&rollup, "Pss_Anon")),
+      n(kb(&status, "VmSwap")),
+      trim.map_or("-".to_owned(), |d| format!(
+        "{:.2}",
+        d.as_secs_f64() * 1000.0
+      )),
+    )
+  }
+
+  /// Starts the housekeeping thread: a trim 10 s in, then at most one a minute while the
+  /// process is idle, and the trace line every 10 s when `SPOTAGUI_TRACE_MEM=<file>` is set.
+  /// *Why a thread of its own:* the trim takes the arena locks for a few ms, and here it can
+  /// stall neither the window's frame nor the engine's tick.
+  pub fn start() {
+    let trace = std::env::var_os(TRACE_ENV).map(std::path::PathBuf::from);
+    let trimming = arenas() > 0 && cfg!(all(target_os = "linux", target_env = "gnu"));
+    if trace.is_none() && !trimming {
+      return;
+    }
+    let _ = std::thread::Builder::new()
+      .name("spotagui-mem".into())
+      .spawn(move || {
+        let began = Instant::now();
+        let mut last_trim: Option<Instant> = None;
+        let mut last_took = None;
+        let mut last_cpu = cpu();
+        loop {
+          std::thread::sleep(LOOK);
+          let used = cpu();
+          let idle = used.saturating_sub(last_cpu).as_secs_f64() / LOOK.as_secs_f64() < BUSY_SHARE;
+          last_cpu = used;
+          let due = match last_trim {
+            None => began.elapsed() >= FIRST_TRIM,
+            Some(at) => at.elapsed() >= TRIM_EVERY && idle,
+          };
+          if trimming && due {
+            last_trim = Some(Instant::now());
+            last_took = trim();
+            log::debug!("malloc_trim took {last_took:?}");
+          }
+          if let Some(file) = &trace {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+              .create(true)
+              .append(true)
+              .open(file)
+            {
+              let _ = writeln!(f, "{:>5}s {}", began.elapsed().as_secs(), line(last_took));
+            }
+          }
+        }
+      });
+  }
+
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proc_status_value_is_read_by_its_key() {
+      let text = "Name:\tx\nRssAnon:\t   1234 kB\nRssFile:\t 55 kB\nVmSwap:\t0 kB\n";
+      assert_eq!(kb(text, "RssAnon"), Some(1234));
+      assert_eq!(kb(text, "VmSwap"), Some(0));
+      assert_eq!(kb(text, "Pss_Anon"), None);
+    }
+  }
 }

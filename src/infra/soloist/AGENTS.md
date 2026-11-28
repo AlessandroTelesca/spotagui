@@ -31,6 +31,10 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   (found by `supervisor::child_pid` and its descendants; `pactl`, else `pw-dump` + `wpctl`),
   because Soloist has no gain. The tools take cubic-scaled volumes: `volume_for` is the
   cube root of the wanted amplitude. No stream found: the window scales the volume instead.
+  The stream method counts only once a run's `pactl`/`wpctl` set exited successfully
+  (`Status::Stream`); until then, for a new Soloist pid (`Controller::process`) and after a
+  lost stream, the status is `Pending` and the window keeps the scaled volume, so the first
+  half-second of playback is never louder than the cap.
 - State comes from WebSocket events, never from `command_result`, which only
   means "dispatched".
 - The key reaches Soloist through `soloist setup-api-key` (stdin; it stores the key in

@@ -246,8 +246,9 @@ impl FontProvider for SystemFallback {
 /// trace, `SPOTAGUI_TRACE_MEM`).
 static LOADED: Mutex<Vec<(String, usize, bool)>> = Mutex::new(Vec::new());
 
-/// `name:size:mapped|heap` of each loaded fallback font, for the memory trace.
-pub fn loaded_fonts() -> Vec<String> {
+/// `name:size:mapped|heap` of each loaded fallback font.
+#[cfg(test)]
+fn loaded_fonts() -> Vec<String> {
   let loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
   loaded
     .iter()
@@ -269,11 +270,15 @@ fn font_data(path: &Path) -> Option<FontData> {
     .and_then(|n| n.to_str())
     .unwrap_or("font")
     .to_owned();
-  let mapped = File::open(path).ok().and_then(|file| {
-    // SAFETY: see the function's comment; the file is only read through the slice.
-    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
-    (!map.is_empty()).then_some(map)
-  });
+  // `SPOTAGUI_FONTS_ON_HEAP` (any value) reads the file instead: the old behaviour, to compare.
+  let mapped = File::open(path)
+    .ok()
+    .filter(|_| std::env::var_os("SPOTAGUI_FONTS_ON_HEAP").is_none())
+    .and_then(|file| {
+      // SAFETY: see the function's comment; the file is only read through the slice.
+      let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+      (!map.is_empty()).then_some(map)
+    });
   let (data, size, is_map) = match mapped {
     Some(map) => {
       let size = map.len();
@@ -285,6 +290,18 @@ fn font_data(path: &Path) -> Option<FontData> {
       (FontData::from_owned(bytes), size, false)
     }
   };
+  // `SPOTAGUI_TRACE_MEM=<file>` also gets one line per loaded font (see `runtime/egui.rs`).
+  if let Some(file) = std::env::var_os("SPOTAGUI_TRACE_MEM") {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(file)
+    {
+      let how = if is_map { "mapped" } else { "heap" };
+      let _ = writeln!(f, "      font loaded: {name} {size} bytes, {how}");
+    }
+  }
   LOADED
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
