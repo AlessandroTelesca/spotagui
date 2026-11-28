@@ -328,6 +328,9 @@ fn content(
   }
   prefs::heading(ui, palette, "Audio");
   max_volume_row(ui, palette, &mut out.commands);
+  if let Some(row) = &view.prefs.normalize_volume {
+    switch_row(ui, palette, row, &[], &mut out.commands);
+  }
   prefs::heading(ui, palette, "Cache");
   cache_rows(ui, view, state, palette, &mut out.commands);
   prefs::heading(ui, palette, "Appearance");
