@@ -114,3 +114,7 @@ and app icons elsewhere in the repo are copied from their masters, never redrawn
 
 **Why:** the code comment on `gear_paths` gives the technical reason for generating the gear (the
 mock's own gear path is not symmetric, which put its hole off centre). Icons are only copied because the owner supplies them, and agent-drawn or resized icons were judged broken; the gear is the one exception, generated geometry after a traced path turned out off centre.
+
+## Round 4 additions (row 87)
+
+Engine calls the window now makes beyond `Action`s, all through `link::Call` (an `App` method with no `Action`): `request_track_details` (Track info, album footer), `move_library_item` (card menu "Move to folder", Custom order drag), plus the runtime-owned `SmartDj`. The Smart DJ session lives in `runtime/smart_dj.rs`, not in `App`: it reads the playlist through the same request funnel as the membership read, uses `request_track_features` / `track_features` / `seed_track_features` (row 86), and plays through `Action::PlayUris` and `Action::PlayContext`. Commands a deep widget cannot return (card menus) are parked in `widgets::pending` and taken by the shell. No `src/core` or `src/infra` file was changed by row 87. See [../features/shell/smart-dj.md](../features/shell/smart-dj.md), [../features/pages/card-menu.md](../features/pages/card-menu.md).
