@@ -95,8 +95,28 @@ fn fonts() -> FontDefinitions {
   fonts
 }
 
+/// Points one wheel notch scrolls at 100 %: three of the tables' 36 point rows. egui's own 40
+/// is barely more than one row; winit reports a notch as one line, which egui multiplies by this.
+/// A touchpad reports pixels, which are never multiplied.
+pub const NOTCH_POINTS: f32 = 108.0;
+
+/// The distance one wheel notch scrolls at `percent` of the standard speed.
+pub fn notch_points(percent: u16) -> f32 {
+  NOTCH_POINTS * f32::from(percent) / 100.0
+}
+
+/// Sets egui's wheel speed to the setting. Cheap: it only writes when the value changed, so the
+/// bar calls it every frame and a change in Preferences shows on the next one.
+pub fn sync_scroll(ctx: &egui::Context) {
+  let want = notch_points(super::settings::scroll_percent());
+  if ctx.options(|options| options.input_options.line_scroll_speed) != want {
+    ctx.options_mut(|options| options.input_options.line_scroll_speed = want);
+  }
+}
+
 /// Installs the fonts, the dark base theme and the text sizes. Call once, before the first frame.
 pub fn install(ctx: &egui::Context) {
+  sync_scroll(ctx);
   ctx.set_fonts(fonts());
   ctx.set_theme(egui::ThemePreference::Dark);
   ctx.all_styles_mut(|style| {
@@ -334,6 +354,67 @@ pub const MIN_TEXT_CONTRAST: f32 = 4.5;
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// How far a scroll area of the app's style moves after `event`, over a few settled frames.
+  fn scrolled_by(event: egui::Event) -> f32 {
+    let ctx = egui::Context::default();
+    install(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let mut offset = 0.0;
+    for frame in 0..8 {
+      let mut events = vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))];
+      if frame == 1 {
+        events.push(event.clone());
+      }
+      let input = egui::RawInput {
+        screen_rect: Some(screen),
+        time: Some(f64::from(frame) * 0.1),
+        events,
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        let out =
+          egui::ScrollArea::vertical().show(ui, |ui| ui.allocate_space(egui::vec2(100.0, 5000.0)));
+        offset = out.state.offset().y;
+      });
+      output.textures_delta.clear();
+    }
+    offset
+  }
+
+  fn wheel(unit: egui::MouseWheelUnit, y: f32, phase: egui::TouchPhase) -> egui::Event {
+    egui::Event::MouseWheel {
+      unit,
+      delta: egui::vec2(0.0, y),
+      phase,
+      source: egui::MouseWheelSource::Unknown,
+      modifiers: egui::Modifiers::NONE,
+    }
+  }
+
+  #[test]
+  fn one_wheel_notch_scrolls_three_table_rows_and_a_pixel_touchpad_stays_one_to_one() {
+    // (A `Start` phase carries no movement in egui: the delta rides on the `Move` events.)
+    let notch = scrolled_by(wheel(
+      egui::MouseWheelUnit::Line,
+      -1.0,
+      egui::TouchPhase::Move,
+    ));
+    assert!((notch - NOTCH_POINTS).abs() < 1.0, "{notch}");
+    let pixels = scrolled_by(wheel(
+      egui::MouseWheelUnit::Point,
+      -30.0,
+      egui::TouchPhase::Move,
+    ));
+    assert!((pixels - 30.0).abs() < 1.0, "{pixels}");
+  }
+
+  #[test]
+  fn the_scroll_speed_setting_scales_the_notch() {
+    assert_eq!(notch_points(100), 108.0);
+    assert_eq!(notch_points(50), 54.0);
+    assert_eq!(notch_points(300), 324.0);
+  }
 
   #[test]
   fn the_contrast_ratio_of_black_on_white_is_21_and_of_a_colour_on_itself_is_1() {

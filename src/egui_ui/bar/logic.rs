@@ -1,6 +1,7 @@
 //! The bar's decisions, as plain functions and small state machines over scalars: what time to
 //! show, when a seek or a volume change is sent, what a mute does. No `egui` in here.
 
+use crate::egui_ui::volume::{self, user_volume};
 use crate::egui_ui::widgets::Slide;
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,8 @@ pub const VOLUME_EVERY: Duration = Duration::from_millis(80);
 pub const VOLUME_STEP: i32 = 5;
 /// The engine's position counts as having reached a seek target within this many milliseconds.
 const SEEK_NEAR_MS: u64 = 800;
-/// Points of wheel movement that make one step.
+/// Points of pixel-precise wheel movement (a touchpad) that make one step. A mouse wheel's
+/// notch is reported in lines and is one step by itself.
 const SCROLL_NOTCH: f32 = 50.0;
 /// The volume restored by un-muting when nothing was remembered.
 const DEFAULT_VOLUME: u8 = 50;
@@ -139,9 +141,20 @@ pub struct Volume {
 }
 
 impl Volume {
-  /// The level to draw before the slider has been asked.
+  /// The level to draw before the slider has been asked: what the user chose until the engine
+  /// echoes it, else the engine's volume as the user's own scale shows it ([`user_volume`]).
   pub fn shown(&self, actual: u8, now: Instant) -> u8 {
-    Held::shown(self.held, actual, now, |target, actual| target == actual)
+    self.shown_with(actual, volume::cap(), now)
+  }
+
+  /// [`Volume::shown`] under the maximum volume `cap`.
+  pub fn shown_with(&self, actual: u8, cap: u8, now: Instant) -> u8 {
+    match self.held {
+      // Held while fresh, echoed or not: reading the echo back through the cap would move the
+      // knob by a rounding step (37 sent, 15 echoed, 38 read back).
+      Some(held) if now < held.until => held.value,
+      _ => user_volume(actual, cap),
+    }
   }
 
   /// A level the user chose (the slider, the wheel, the mute button): the one to send now, if
@@ -184,13 +197,27 @@ impl Volume {
       .flatten()
   }
 
-  /// Wheel movement in points (positive is up): a notch of 50 is one step.
-  pub fn scrolled(&mut self, current: u8, delta: f32, now: Instant) -> Option<u8> {
-    self.scroll += delta / SCROLL_NOTCH;
-    let steps = self.scroll.trunc();
-    self.scroll -= steps;
-    (steps != 0.0)
-      .then(|| self.wheel(current, steps as i32, now))
+  /// One wheel event over the slider (positive is up). A mouse wheel's notch (`line`) is one
+  /// step at once, in either direction, from the very first one; pixel movement (a touchpad)
+  /// adds up to a step per [`SCROLL_NOTCH`] points and starts over when the direction turns.
+  pub fn wheel_event(&mut self, current: u8, line: bool, delta: f32, now: Instant) -> Option<u8> {
+    if delta == 0.0 || !delta.is_finite() {
+      return None;
+    }
+    let steps = if line {
+      self.scroll = 0.0;
+      delta.signum() as i32 * (delta.abs().round().max(1.0) as i32)
+    } else {
+      if self.scroll != 0.0 && self.scroll.signum() != delta.signum() {
+        self.scroll = 0.0;
+      }
+      self.scroll += delta / SCROLL_NOTCH;
+      let steps = self.scroll.trunc();
+      self.scroll -= steps;
+      steps as i32
+    };
+    (steps != 0)
+      .then(|| self.wheel(current, steps, now))
       .flatten()
   }
 
@@ -323,13 +350,43 @@ mod tests {
   }
 
   #[test]
-  fn small_wheel_movements_add_up_to_a_step() {
+  fn small_pixel_wheel_movements_add_up_to_a_step_and_start_over_when_the_direction_turns() {
     let now = Instant::now();
     let mut volume = Volume::default();
-    assert_eq!(volume.scrolled(50, 20.0, now), None);
-    assert_eq!(volume.scrolled(50, 20.0, now), None);
-    assert_eq!(volume.scrolled(50, 20.0, now), Some(55));
-    assert_eq!(volume.scrolled(55, -60.0, now), Some(50));
+    assert_eq!(volume.wheel_event(50, false, 20.0, now), None);
+    assert_eq!(volume.wheel_event(50, false, 20.0, now), None);
+    assert_eq!(volume.wheel_event(50, false, 20.0, now), Some(55));
+    assert_eq!(volume.wheel_event(55, false, -60.0, now), Some(50));
+    // 40 up then 40 down: the turn drops what was gathered, so neither side makes a step.
+    assert_eq!(volume.wheel_event(50, false, 40.0, now), None);
+    assert_eq!(volume.wheel_event(50, false, -40.0, now), None);
+  }
+
+  #[test]
+  fn every_line_notch_is_one_step_at_once_in_either_direction() {
+    let now = Instant::now();
+    let mut volume = Volume::default();
+    let mut level = 50;
+    let mut seen = Vec::new();
+    for notch in [1.0, 1.0, -1.0, -1.0] {
+      if let Some(next) = volume.wheel_event(level, true, notch, now) {
+        level = next;
+        seen.push(next);
+      }
+    }
+    assert_eq!(seen, vec![55, 60, 55, 50]);
+  }
+
+  #[test]
+  fn the_slider_shows_the_users_scale_and_holds_a_chosen_value_until_the_engine_agrees() {
+    let now = Instant::now();
+    let mut volume = Volume::default();
+    assert_eq!(volume.shown_with(20, 40, now), 50);
+    volume.choose(37, now, true);
+    // The engine got 15 (37 % of 40): that is the echo, so no flicker to 38.
+    assert_eq!(volume.shown_with(15, 40, now), 37);
+    assert_eq!(volume.shown_with(30, 40, now), 37);
+    assert_eq!(volume.shown_with(30, 40, now + HOLD), 75);
   }
 
   #[test]

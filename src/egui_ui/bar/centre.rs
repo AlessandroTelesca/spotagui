@@ -164,6 +164,7 @@ pub(super) fn scrubber(
   ui.add_space(TIME_GAP);
   let slider_width = (ui.max_rect().width() - 2.0 * (TIME_WIDTH + TIME_GAP)).max(0.0);
   let out = Slider {
+    vertical: false,
     width: slider_width,
     fraction,
     enabled,

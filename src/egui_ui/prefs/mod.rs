@@ -20,7 +20,7 @@ use super::soloist;
 use super::style::{self, Palette};
 use super::theme::Resolved;
 use super::widgets::prefs::{self, Note, Pill, Tone};
-use super::widgets::{Icon, IconButton, Tone as ButtonTone};
+use super::widgets::{Icon, IconButton, Slide, Slider, Tone as ButtonTone};
 use crate::core::action::{Action, SettingInput};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
@@ -324,6 +324,8 @@ fn content(
     // No Soloist build for this system: the built-in player's bitrate is the only quality.
     soloist::quality_section(ui, palette, &view.settings, &mut out.commands);
   }
+  prefs::heading(ui, palette, "Audio");
+  max_volume_row(ui, palette, &mut out.commands);
   prefs::heading(ui, palette, "Cache");
   cache_rows(ui, view, state, palette, &mut out.commands);
   prefs::heading(ui, palette, "Appearance");
@@ -331,6 +333,7 @@ fn content(
   viz_row(ui, palette, env, &mut out.commands);
   smoothing_row(ui, palette, env, &mut out.commands);
   lyrics_row(ui, palette, env, &mut out.commands);
+  scroll_row(ui, palette, &mut out.commands);
   if view.prefs.song_count.is_some() || view.prefs.discord.is_some() {
     prefs::heading(ui, palette, "Sharing");
     for row in [&view.prefs.song_count, &view.prefs.discord]
@@ -529,6 +532,90 @@ fn smoothing_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<C
         }
       }
     },
+  );
+}
+
+/// A row with a percentage slider from `low` to `high` (whole percents) and its value at the
+/// right. Dragging shows the value under the knob; letting go (or a click) makes `command`.
+#[allow(clippy::too_many_arguments)]
+fn percent_row(
+  ui: &mut Ui,
+  palette: &Palette,
+  name: &str,
+  description: &str,
+  (low, high): (u32, u32),
+  value: u32,
+  id: &'static str,
+  command: impl Fn(u32) -> Command,
+  commands: &mut Vec<Command>,
+) {
+  const SLIDER: f32 = 150.0;
+  const VALUE: f32 = 46.0;
+  prefs::row(
+    ui,
+    palette,
+    name,
+    description,
+    &[],
+    SLIDER + VALUE + 8.0,
+    |ui| {
+      ui.spacing_mut().item_spacing.x = 8.0;
+      let (text, _) = ui.allocate_exact_size(vec2(VALUE, 20.0), Sense::hover());
+      let span = (high - low).max(1) as f32;
+      let out = Slider {
+        vertical: false,
+        width: SLIDER,
+        fraction: (value.clamp(low, high) - low) as f32 / span,
+        enabled: true,
+        knob_always: true,
+      }
+      .show(ui, palette, Id::unique(("prefs-percent", id)));
+      let shown = match out.slide {
+        Slide::Idle => value,
+        Slide::Dragging(f) | Slide::Released(f) => low + (f * span).round() as u32,
+      };
+      ui.painter().text(
+        text.right_center(),
+        egui::Align2::RIGHT_CENTER,
+        format!("{shown} %"),
+        style::semibold(14.0),
+        palette.text,
+      );
+      if let Slide::Released(_) = out.slide {
+        commands.push(command(shown));
+      }
+    },
+  );
+}
+
+/// The top of the volume slider: the slider's 100 % sends this share of the engine's volume.
+fn max_volume_row(ui: &mut Ui, palette: &Palette, commands: &mut Vec<Command>) {
+  percent_row(
+    ui,
+    palette,
+    "Maximum volume",
+    "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
+    (u32::from(super::volume::MIN_CAP), 100),
+    u32::from(super::volume::cap()),
+    "max-volume",
+    |percent| Command::MaxVolume(percent as u8),
+    commands,
+  );
+}
+
+/// How far one wheel notch scrolls the pages.
+fn scroll_row(ui: &mut Ui, palette: &Palette, commands: &mut Vec<Command>) {
+  let range = super::settings::SCROLL_RANGE;
+  percent_row(
+    ui,
+    palette,
+    "Scroll speed",
+    "How far a mouse wheel notch scrolls. A touchpad always follows the fingers.",
+    (u32::from(*range.start()), u32::from(*range.end())),
+    u32::from(super::settings::scroll_percent()),
+    "scroll-speed",
+    |percent| Command::ScrollSpeed(percent as u16),
+    commands,
   );
 }
 

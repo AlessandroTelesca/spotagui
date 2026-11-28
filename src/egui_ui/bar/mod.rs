@@ -9,6 +9,7 @@ mod left;
 pub mod logic;
 mod right;
 pub mod small;
+mod vpop;
 
 use super::cache::Covers;
 use super::link::Command;
@@ -37,6 +38,8 @@ pub struct State {
   volume: Volume,
   liked: Option<Held<bool>>,
   devices: devices::State,
+  /// The vertical volume card over the speaker where the horizontal slider has no room.
+  vpop: vpop::VPop,
   /// Window commands a button asked for (the lyrics button), for the shell to run.
   asked: Vec<crate::egui_ui::keys::Cmd>,
   /// Where a click in the small layout wants to go.
@@ -110,6 +113,7 @@ pub fn show(
 ) -> Vec<Command> {
   let mut commands = Vec::new();
   let ctx = ui.ctx().clone();
+  super::style::sync_scroll(&ctx);
   if view.stale.playback {
     ui.multiply_opacity(STALE_OPACITY);
   }
@@ -179,8 +183,63 @@ pub(super) fn volume_slider(
   now: Instant,
   commands: &mut Vec<Command>,
 ) {
+  let _ = volume_slider_in(
+    ui,
+    volume,
+    level,
+    (width, false),
+    palette,
+    id,
+    now,
+    commands,
+  );
+}
+
+/// The wheel notches seen this frame, as `(is a line notch, delta)`.
+fn wheel_events(ui: &Ui) -> Vec<(bool, f32)> {
+  ui.input(|input| {
+    input
+      .events
+      .iter()
+      .filter_map(|event| match event {
+        egui::Event::MouseWheel { unit, delta, .. } => {
+          Some((*unit != egui::MouseWheelUnit::Point, delta.y))
+        }
+        _ => None,
+      })
+      .collect()
+  })
+}
+
+/// The volume the wheel asks for this frame from `level`, if any: each notch is one step at once.
+pub(super) fn wheel_volume(ui: &Ui, volume: &mut Volume, level: u8, now: Instant) -> Option<u8> {
+  let mut at = level;
+  let mut send = None;
+  for (line, delta) in wheel_events(ui) {
+    if let Some(next) = volume.wheel_event(at, line, delta, now) {
+      at = next;
+      send = Some(next);
+    }
+  }
+  send
+}
+
+/// [`volume_slider`] with its `(length, vertical)`: the popup over the speaker is vertical.
+/// Returns the slider's response.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn volume_slider_in(
+  ui: &mut Ui,
+  volume: &mut Volume,
+  level: u8,
+  (length, vertical): (f32, bool),
+  palette: &Palette,
+  id: Id,
+  now: Instant,
+  commands: &mut Vec<Command>,
+) -> egui::Response {
   let out = Slider {
-    width,
+    vertical,
+    width: length,
     fraction: f32::from(level) / 100.0,
     enabled: true,
     knob_always: true,
@@ -193,12 +252,14 @@ pub(super) fn volume_slider(
   };
   let mut send = target.and_then(|target| volume.choose(target, now, released));
   if out.response.hovered() {
-    let delta = ui.input(|input| input.smooth_scroll_delta.y);
-    send = send.or_else(|| volume.scrolled(level, delta, now));
+    // The raw wheel events, not the smoothed delta: a notch is one step at once, the first one
+    // after hovering and the first one after turning included.
+    send = wheel_volume(ui, volume, level, now).or(send);
   }
   if let Some(level) = send {
     commands.push(Command::act(Action::SetVolume(level)));
   }
+  out.response
 }
 
 /// A box of exactly `size` in the parent, with its own layout; the parent moves on by `size`
@@ -338,6 +399,62 @@ mod tests {
     // Whichever slider asks, the shown level is the chosen one until the engine echoes it.
     assert_eq!(volume.shown(10, now), 50);
     assert_eq!(volume.shown(50, now), 50);
+  }
+
+  /// Wheel notches over the volume slider as a Wayland compositor delivers them (a line delta,
+  /// with the touch phase winit gives them): up, up, down, down change the volume four times,
+  /// one step each, the first notch after hovering and the first after turning included.
+  #[test]
+  fn four_wheel_notches_up_up_down_down_change_the_volume_four_times() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let mut volume = Volume::default();
+    let mut commands = Vec::new();
+    let now = Instant::now();
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 100.0));
+    let at = Pos2::new(100.0, 2.0);
+    let mut frame = |events: Vec<egui::Event>, volume: &mut Volume| {
+      let input = egui::RawInput {
+        screen_rect: Some(screen),
+        events,
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let level = volume.shown_with(50, 100, now);
+        volume_slider(
+          ui,
+          volume,
+          level,
+          200.0,
+          &Palette::NEUTRAL,
+          Id::unique("bar-volume"),
+          now,
+          &mut commands,
+        );
+      });
+      output.textures_delta.clear();
+    };
+    let notch = |y: f32| egui::Event::MouseWheel {
+      unit: egui::MouseWheelUnit::Line,
+      delta: vec2(0.0, y),
+      phase: egui::TouchPhase::Start,
+      source: egui::MouseWheelSource::Unknown,
+      modifiers: Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(at)], &mut volume);
+    for y in [1.0, 1.0, -1.0, -1.0] {
+      frame(vec![notch(y)], &mut volume);
+    }
+    assert_eq!(
+      commands,
+      vec![
+        Command::act(Action::SetVolume(55)),
+        Command::act(Action::SetVolume(60)),
+        Command::act(Action::SetVolume(55)),
+        Command::act(Action::SetVolume(50)),
+      ]
+    );
   }
 
   #[test]

@@ -33,6 +33,7 @@ mod style;
 mod theme;
 mod trace;
 pub mod viz;
+pub mod volume;
 mod widgets;
 
 use cache::Covers;
@@ -427,6 +428,19 @@ impl Window {
           self
             .settings
             .update(|settings| settings.viz_smoothing = smoothing);
+          ctx.request_repaint();
+        }
+        Command::MaxVolume(percent) => {
+          // The runtime sees the new cap on its next tick and sends the current volume again.
+          self
+            .settings
+            .update(|settings| settings.max_volume = percent);
+          ctx.request_repaint();
+        }
+        Command::ScrollSpeed(percent) => {
+          self
+            .settings
+            .update(|settings| settings.scroll_percent = percent);
           ctx.request_repaint();
         }
         Command::ToggleVizStyle => {

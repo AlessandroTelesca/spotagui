@@ -12,6 +12,7 @@ An idle-but-playing window draws only as often as what is visible changes. Each 
 | Playing row's bars (`table.rs`, `BARS_FRAME`) | 100 ms | playing and the row's number cell on screen (`bars_wake`) |
 | Lyrics (`lyrics/mod.rs`, `FRAME`) | 33 ms | playing, synced or with a cover |
 | Visualizer scene (`visualizer/mod.rs`) | every frame while levels move, else `SWEEP_FRAME` | page open |
+| Volume card (`bar/vpop.rs`) | none while the pointer is on it; one wake-up at the end of its 250 ms grace | the card is open |
 
 **Why:** a repainted frame redraws the whole window (egui keeps no damage regions), so the cost of an idle playing window is frames per second times the cost of a frame, and a frame costs about 30 ms of CPU in software rendering. A small animation (three 3 point bars) must therefore not set the frame rate: the playing row's bars asked for 20 frames a second (50 ms) and made a playlist page cost 50% of a core in software instead of 6%; at 10 frames a second it costs 25%. The 500 ms playhead cadence is not slack: the elapsed clock changes at whole seconds and the remaining clock (`remaining_clock`, rounded to the nearest second) half a second off, so two redraws a second is the least that shows both correctly.
 

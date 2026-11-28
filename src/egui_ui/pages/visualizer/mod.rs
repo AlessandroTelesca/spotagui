@@ -102,6 +102,12 @@ impl State {
     self.last_time = None;
   }
 
+  /// The smoothed bar levels as drawn now.
+  #[cfg(test)]
+  pub(crate) fn bars(&self) -> [f32; BARS] {
+    self.levels.bars
+  }
+
   /// Another track plays: its lines take their places at once.
   pub fn reset_stack(&mut self) {
     self.stack.reset();

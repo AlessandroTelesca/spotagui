@@ -34,6 +34,10 @@ pub enum Command {
   ToggleVizStyle,
   /// How calmly the visualizer follows the music, spotagui's own setting.
   VizSmoothing(super::settings::VizSmoothing),
+  /// The top of the volume slider in percent of the engine's, spotagui's own setting.
+  MaxVolume(u8),
+  /// How far the wheel scrolls, in percent of the standard speed, spotagui's own setting.
+  ScrollSpeed(u16),
   /// The name the guest joined a party with, remembered as spotagui's own setting.
   PartyName(String),
   /// Dismiss the engine's live error (a failed party start or join), through its own call.
