@@ -75,4 +75,4 @@ The playlist picker (`Popup::Add`) opens from a row's folder button: filter fiel
 
 ## Drop target
 
-An own (editable) playlist page takes tracks dropped anywhere on its table: the table's rectangle lights up while a drag is over it and a release appends the tracks (`dnd::zone`, `dnd::add_commands`, same command as the song menu's "Add to playlist"). The table rows are drag sources of one Spotify track each. See [widgets](../shell/widgets.md).
+An own (editable) playlist page takes tracks dropped anywhere on its table: the table's rectangle lights up while a drag is over it and a release appends the tracks (`dnd::zone`, `dnd::add_commands`, same command as the song menu's "Add to playlist"). The table rows are drag sources of the selected rows (or the dragged one alone). See [widgets](../shell/widgets.md).

@@ -29,7 +29,7 @@ A row without a URI sends nothing. *Why* only native rows are `removable` in the
 
 ## Tests that pin it
 
-`now/mod.rs`: `cover_edge` in tall, short and very short windows and the 160 floor. `now/playing.rs`: the album from the history, a copy with an album id wins, the menu entries, the "Playing from" text for each context kind, the dragged payload. `now/lists.rs`: queue click and remove name the position, a history click plays that one track, a secondary click opens the menu on every queue row, `only_a_row_the_app_queued_offers_the_remove_button_and_the_others_keep_its_slot`. Row-level behaviour (middle click, URI-less rows) is tested in `widgets/row.rs`.
+`now/mod.rs`: `cover_edge` in tall, short and very short windows and the 160 floor. `now/playing.rs`: the album from the history, a copy with an album id wins, the menu entries, the "Playing from" text for each context kind, the dragged payload. `now/lists.rs`: queue click and remove name the position, a click selects and Ctrl / Shift extend (no play), a queue drag carries rows with their origin and a drop sends moves, `move_commands`, a history click plays that one track, a secondary click opens the menu on every queue row, `only_a_row_the_app_queued_offers_the_remove_button_and_the_others_keep_its_slot`. Row-level behaviour (middle click, URI-less rows) is tested in `widgets/row.rs`.
 
 ## Known limits
 
@@ -55,3 +55,5 @@ spotagui therefore shows what it remembers. The last published track, with its c
 The track is only as old as the last clean quit or track change: the playhead is saved on each playback view change and again in `Publisher::finish`. With no saved file (a first run, or a file that is damaged: `Pages::load` removes it), the column reads "Nothing playing" as before.
 
 Tests (`publish.rs`): `an_idle_engine_keeps_the_remembered_track_paused_and_does_not_overwrite_the_saved_one`, `real_playback_replaces_the_remembered_track_and_clears_the_stale_marks`, `nothing_remembered_and_nothing_playing_shows_nothing_playing`, `a_damaged_remembered_file_is_ignored`.
+
+Queue and History rows take the shared multi-selection (click selects, double click plays, Ctrl/Shift extend, Ctrl+A, Escape; the small layout keeps one tap = play and has none) and the group menu; the app's own queue rows can be dragged to a new place (insertion line, edge scroll). Full description: [selection](selection.md).

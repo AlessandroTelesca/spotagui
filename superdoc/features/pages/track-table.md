@@ -12,7 +12,7 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 - Hover slot: under the pointer the number becomes a play triangle (a pause or play glyph on the playing row); the slot is its own click target. The playing row (URI equals `Props.playing`) shows three moving bars in the highlight colour instead of its number, asking for a repaint every 100 ms (`BARS_FRAME`, ten frames a second) only while it plays and only while the bars are on screen (`bars_wake`: a playing row scrolled out of view asks for none); paused, it shows its number in the highlight colour (`number_cell`, so an idle window repaints nothing).
 - Header (`head_row`): the sorted column's arrow (`sort_arrow`) sits after its label; `#` is right aligned over the digits, so its arrow (descending only: the default order shows none, as Spotify's list) goes before it. An artist's Popular has no header row at all (`has_header`: height 0, nothing sortable); the page's filter is hidden too ([collection.md](collection.md)).
 - Artist pages draw only the first 5 rows (10 after "See more") of the table, under a "Popular" heading; `shown` is still the whole filtered and sorted list, and a click plays from it ([artist.md](artist.md)).
-- Row selection: a click selects (`selected` in `collection::State`, drawn in the hover fill).
+- Row selection: a shared multi-selection ([selection](../shell/selection.md)): click, Ctrl+click, Shift+click, Ctrl+A, Escape; selected rows are drawn in the `raised_hover` fill. `collection::State.selected` is only the cursor (the row last clicked: Enter plays it, the menu key opens its menu). `Props.select_all` carries Ctrl+A from the page.
 
 ## Using it
 
@@ -20,6 +20,7 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 | --- | --- |
 | Click the number slot on another row | `Out.play = Some(at)`, same as a double click |
 | Click the number slot on the playing row | `Command::act(Action::TogglePlayback)` (not a restart) |
+| Click, Ctrl+click, Shift+click a row | selects (only it / toggles it / the range from the anchor); drag moves the selection |
 | Double click a row | `Out.play`; the page then calls `table::play` |
 | Enter (no text field focused) | plays the selected row |
 | Middle click, or the queue button | `table::queue`: `Action::QueueTrack(track)` for a track, `Action::AddToQueue(uri)` for an episode |
@@ -52,7 +53,7 @@ thumbnail keeps the song menu and has "Show cover" in it (`menu/mod.rs:Entry::Sh
 ## Known limits
 
 - Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in.
-- No multi-select and no drag reordering.
+- No drag reordering of a playlist's rows: the engine has no move call for playlist items (see [selection](../shell/selection.md#reordering) for what is missing).
 
 ## Related links
 
