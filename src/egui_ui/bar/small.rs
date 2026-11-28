@@ -312,7 +312,7 @@ fn volume_row(
   let level = bar.volume.shown(view.playback.volume_percent, at);
   right::mute(ui, bar, level, palette, at, commands);
   ui.add_space(ROW_GAP);
-  let slider = width - MUTE_WIDTH - DEVICE_BUTTON - ICON_BUTTON - 3.0 * ROW_GAP;
+  let slider = width - MUTE_WIDTH - DEVICE_BUTTON - 2.0 * ICON_BUTTON - 4.0 * ROW_GAP;
   volume_slider(
     ui,
     &mut bar.volume,
@@ -324,6 +324,7 @@ fn volume_row(
     commands,
   );
   ui.add_space(ROW_GAP);
+  super::dj::button(ui, view, palette, ICON_BUTTON, commands);
   devices::button(
     ui,
     view,

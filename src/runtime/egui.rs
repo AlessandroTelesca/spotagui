@@ -27,6 +27,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::Mutex;
 
+#[path = "smart_dj.rs"]
+mod smart_dj;
+
 /// The same stack the other windowed shim gives its engine thread.
 const ENGINE_STACK: usize = 16 * 1024 * 1024;
 
@@ -285,8 +288,18 @@ async fn engine(link: EngineLink) -> Result<()> {
   }
   let tick_rate = Duration::from_millis(user_config.behavior.tick_rate_milliseconds);
   let mut driver = Driver::new(mpris, discord);
+  let dj_pages = Arc::clone(&pages);
   let mut publisher = Publisher::new(Arc::clone(&shared), pages);
-  let stop = serve_until_quit(&app, &mut driver, inbox, tick_rate, &mut publisher, &shared).await;
+  let stop = serve_until_quit(
+    &app,
+    &mut driver,
+    inbox,
+    tick_rate,
+    &mut publisher,
+    &shared,
+    dj_pages,
+  )
+  .await;
   // Save where the playhead ended and let the page writer finish before the process goes.
   publisher.finish(&*app.lock().await);
   app.lock().await.close_io_channel();
@@ -397,7 +410,11 @@ async fn serve_until_quit(
   tick_rate: Duration,
   publisher: &mut Publisher,
   shared: &Arc<egui_ui::link::Shared>,
+  dj_pages: Arc<egui_ui::cache::Pages>,
 ) -> Stop {
+  let (dj_tx, mut dj_rx) = tokio::sync::mpsc::unbounded_channel::<smart_dj::Event>();
+  let mut dj = smart_dj::Dj::new(dj_pages, dj_tx);
+  dj.seed(&mut *app.lock().await);
   driver.dispatch_startup(&mut *app.lock().await);
   // Nothing in the startup route loads the history the left column shows, so ask for it here;
   // the silent event does not navigate anywhere.
@@ -466,6 +483,8 @@ async fn serve_until_quit(
           request_history(&mut app);
         }
         publisher.publish(&app, now);
+        dj.tick(&mut app, &shared.snapshot(), now);
+        dj.publish(shared);
         // A playlist page that is open whole teaches the membership record for free.
         if let Some(view) = shared.snapshot().collections.playlist.as_ref() {
           let whole = view.kind == egui_ui::model::Kind::Playlist
@@ -542,11 +561,28 @@ async fn serve_until_quit(
         let app = app.lock().await;
         publisher.publish(&app, Instant::now());
       }
+      Some(event) = dj_rx.recv() => {
+        let mut app = app.lock().await;
+        dj.on_event(&mut app, event);
+        dj.publish(shared);
+        publisher.publish(&app, Instant::now());
+      }
       message = inbox.recv() => match message {
+        Some(Inbound::Call(egui_ui::link::Call::SmartDj(on))) => {
+          let mut app = app.lock().await;
+          dj.toggle(&mut app, &shared.snapshot(), on);
+          dj.publish(shared);
+          publisher.publish(&app, Instant::now());
+        }
         Some(Inbound::Action(action)) => {
           // The window is no web page: there is no origin to distrust, so the plain `apply`
           // (the page's `apply_page_action` only adds a guard against a page writing program paths).
           let mut app = app.lock().await;
+          // While the Smart DJ order plays, Next goes down its order, not the playlist's.
+          if matches!(*action, Action::NextTrack) && dj.intercept_next(&mut app, &shared.snapshot()) {
+            publisher.publish(&app, Instant::now());
+            continue;
+          }
           // The maximum volume: the window sends the slider's own value, the engine gets the
           // capped one (`egui_ui::volume`).
           let action = egui_ui::volume::capped(

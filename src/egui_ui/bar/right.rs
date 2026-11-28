@@ -81,6 +81,9 @@ pub fn show(
     34.0,
     commands,
   );
+  // Left of the device selector (this row runs right to left).
+  ui.add_space(INNER_GAP);
+  super::dj::button(ui, view, palette, 34.0, commands);
 }
 
 /// The speaker button: mutes, or brings the volume back.

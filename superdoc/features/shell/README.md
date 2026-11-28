@@ -29,3 +29,4 @@ The parts of the egui frontend that are not a page: the bottom bar, the layouts,
 - [Packaging](packaging.md) — `install.sh`, `spotagui.desktop`, `icon.png`, `egui_ui/icon.rs`, `SPOTAGUI.md`: what ships beside the binary and the window icon.
 
 `content.rs` (the boot screen and Soloist notices) is covered in the onboarding page; the pages inside the content area are in [../pages/README.md](../pages/README.md).
+- [smart-dj.md](smart-dj.md) — the Smart DJ button: analyse a playlist and play it in a smooth order.

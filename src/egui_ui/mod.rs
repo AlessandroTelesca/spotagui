@@ -32,6 +32,7 @@ mod remember;
 mod scroll;
 mod settings;
 mod shell;
+pub mod smartdj;
 mod soloist;
 mod style;
 mod theme;

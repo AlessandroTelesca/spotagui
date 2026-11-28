@@ -42,6 +42,8 @@ pub enum PageKey {
   Recents,
   /// Which tracks each of the user's playlists holds, as hashes.
   Membership,
+  /// The sound features Smart DJ fetched.
+  Features,
   Playlist(String),
   Album(String),
   Artist(String),
@@ -80,6 +82,7 @@ impl PageKey {
       PageKey::Mosaics => "mosaics.json".into(),
       PageKey::Recents => "recents.json".into(),
       PageKey::Membership => "membership.json".into(),
+      PageKey::Features => "features.json".into(),
       PageKey::Playlist(id) => with_id("playlist", id),
       PageKey::Album(id) => with_id("album", id),
       PageKey::Artist(id) => with_id("artist", id),

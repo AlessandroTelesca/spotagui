@@ -910,6 +910,8 @@ pub struct Snapshot {
   pub connection: Arc<ConnectionView>,
   pub onboarding: Arc<OnboardingView>,
   pub info: Arc<InfoView>,
+  /// Smart DJ: the button and the Queue tab's label.
+  pub smart_dj: Arc<super::smartdj::DjView>,
   pub position: Position,
   pub stale: Stale,
 }
@@ -936,6 +938,7 @@ impl Default for Snapshot {
       connection: Arc::default(),
       onboarding: Arc::default(),
       info: Arc::default(),
+      smart_dj: Arc::default(),
       position: Position::new(0, Instant::now()),
       stale: Stale::default(),
     }

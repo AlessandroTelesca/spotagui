@@ -5,6 +5,7 @@
 
 mod centre;
 mod devices;
+mod dj;
 mod left;
 pub mod logic;
 mod right;

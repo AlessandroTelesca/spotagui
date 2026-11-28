@@ -90,6 +90,8 @@ pub enum Call {
   /// `App::request_track_details`: everything Spotify says about the track, for the Info dialog;
   /// the runtime also starts publishing it.
   TrackDetails { uri: String },
+  /// Smart DJ on or off for the playing playlist. Run by the runtime, which owns the session.
+  SmartDj(bool),
   /// `App::move_library_item`: a playlist or folder of the library goes before `before`, else to
   /// the end of folder `into`, else to the end of the top level.
   MoveLibraryItem {
@@ -194,7 +196,7 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
     Call::TrackDetails { uri } => app.request_track_details(&uri),
     Call::MoveLibraryItem { item, before, into } => app.move_library_item(item, before, into),
     // The runtime runs this one itself (it is an async request): see `runtime::egui`.
-    Call::RemoveFromPlaylist { .. } | Call::ForgetPlaylist { .. } => {}
+    Call::RemoveFromPlaylist { .. } | Call::ForgetPlaylist { .. } | Call::SmartDj(_) => {}
   }
 }
 

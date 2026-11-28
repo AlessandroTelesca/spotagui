@@ -6,6 +6,7 @@ mod backfill;
 mod covers;
 mod disk;
 mod download;
+pub mod features;
 mod membership;
 mod mosaic;
 mod pages;

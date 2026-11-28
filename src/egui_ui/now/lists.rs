@@ -516,9 +516,10 @@ pub fn queue(
       let i = match &slots[slot] {
         Slot::Row(i) => *i,
         Slot::Context => {
-          let text = match &context {
-            Some(name) => format!("Next from {name}"),
-            None => "Next up".to_owned(),
+          let text = match (view.smart_dj.queue_label(), &context) {
+            (Some(label), _) => label,
+            (None, Some(name)) => format!("Next from {name}"),
+            (None, None) => "Next up".to_owned(),
           };
           return heading(ui, palette, &text, queue.context_start() > 0);
         }

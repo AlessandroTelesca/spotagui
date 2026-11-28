@@ -366,6 +366,7 @@ pub fn seed(snapshot: &mut Snapshot) {
     info.added_for = Some("spotify:playlist:pl0".to_owned());
     info.added = demo::added_dates(chrono::Utc::now());
   }
+  snapshot.smart_dj = Arc::new(dj_scenario(&std::env::var(DJ_ENV).unwrap_or_default()));
   let party = std::env::var(PARTY_ENV).unwrap_or_default();
   snapshot.party = Arc::new(demo_party(party.trim()));
 }
@@ -468,7 +469,33 @@ pub fn seed_membership(shared: &super::link::Shared) {
   }
 }
 
+/// The Smart DJ state a `SPOTAGUI_OFFLINE_DJ` scenario shows (`analysing` or `on`).
+const DJ_ENV: &str = "SPOTAGUI_OFFLINE_DJ";
+
+fn dj_scenario(value: &str) -> super::smartdj::DjView {
+  use super::smartdj::{DjView, Stage};
+  let name = "夜勤 シフト 한국어 ★".to_owned();
+  match value {
+    "analysing" => DjView {
+      stage: Stage::Analysing,
+      name,
+      done: 96,
+      total: 240,
+    },
+    "on" => DjView {
+      stage: Stage::On,
+      name,
+      done: 240,
+      total: 240,
+    },
+    _ => DjView::default(),
+  }
+}
+
 pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instant) {
+  if let super::link::Call::SmartDj(on) = call {
+    snapshot.smart_dj = Arc::new(dj_scenario(if *on { "on" } else { "off" }));
+  }
   if let super::link::Call::TrackDetails { uri } = call {
     let info = Arc::make_mut(&mut snapshot.info);
     info.details.retain(|held| held.uri != *uri);
