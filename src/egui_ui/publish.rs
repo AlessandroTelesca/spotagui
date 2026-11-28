@@ -3,7 +3,7 @@
 //! it published, rebuilds only the views whose domain moved, and wakes the window. When
 //! nothing moved it does no snapshot work at all. The window never locks `App`.
 
-use super::cache::{pick, pick_partial, Backfill, Mosaics, Outcome, PageKey, Pages};
+use super::cache::{pick, pick_partial, Backfill, Mosaics, Outcome, PageKey, Pages, Recents};
 use super::catalogue;
 use super::collections;
 use super::link::Shared;
@@ -212,15 +212,25 @@ pub struct Publisher {
   mosaics: Mosaics,
   /// A playlist's mosaic changed since the views were last rebuilt.
   mosaics_moved: bool,
+  /// When each playlist was last played or opened here.
+  recents: Recents,
+  /// The playing context the last playback build saw, so only a change counts as playing.
+  playing_context: Option<String>,
+  /// A playlist was touched since the Library was last rebuilt.
+  recents_moved: bool,
   backfill: Backfill,
 }
 
 impl Publisher {
   pub fn new(shared: Arc<Shared>, pages: Arc<Pages>) -> Self {
     let mosaics = Mosaics::load(&pages);
+    let recents = Recents::load(&pages);
     Publisher {
       mosaics,
       mosaics_moved: false,
+      recents,
+      playing_context: None,
+      recents_moved: false,
       backfill: Backfill::default(),
       shared,
       pages,
@@ -265,6 +275,32 @@ impl Publisher {
       .next(now, app.pending_playlist_open.is_some(), wanted, |uri| {
         mosaics.cover_of(uri).is_some()
       })
+  }
+
+  /// A playlist was played or opened now.
+  fn touch_playlist(&mut self, uri: &str) {
+    if uri.starts_with("spotify:playlist:") && !self.recents.is_newest(uri) {
+      self.recents.touch_now(uri);
+      self.recents_moved = true;
+    }
+  }
+
+  /// The engine began playing another playlist: that counts as playing it.
+  fn note_playing_context(&mut self, app: &App, playback_moved: bool) {
+    if !playback_moved {
+      return;
+    }
+    let context = app
+      .playback_view()
+      .0
+      .as_ref()
+      .and_then(|snapshot| snapshot.context_uri.clone());
+    if context != self.playing_context {
+      if let Some(uri) = &context {
+        self.touch_playlist(uri);
+      }
+      self.playing_context = context;
+    }
   }
 
   /// The lookup of `uri` came back. A mosaic the user's opening of the playlist made meanwhile
@@ -314,12 +350,17 @@ impl Publisher {
     let seen = Seen::of(&app.display_revisions());
     let mut changes = Changes::between(self.seen.as_ref(), &seen);
     self.seen = Some(seen);
-    if !changes.any() && !self.mosaics_moved {
+    if !changes.any() && !self.mosaics_moved && !self.recents_moved {
       return;
     }
+    self.note_playing_context(app, changes.playback);
     // First: an opened playlist's rows may give it a mosaic, which every view that shows the
     // playlist's cover then carries.
     let collections = self.collections(app, &changes);
+    if std::mem::take(&mut self.recents_moved) {
+      changes.library = true;
+      self.recents.save(&self.pages);
+    }
     if std::mem::take(&mut self.mosaics_moved) {
       changes.library = true;
       changes.playback = true;
@@ -496,6 +537,7 @@ impl Publisher {
     let before = self.shared.snapshot();
     let mut library = catalogue::library_view(app, &before.library).0;
     catalogue::dress(&mut library, &self.mosaics);
+    library.played = self.recents.times();
     let home = catalogue::home_view(
       &library,
       app.discover_view().shelves.as_deref(),
@@ -568,6 +610,9 @@ impl Publisher {
       // A list that is still paging in is saved when it opens (its first rows) and again once
       // complete, not after each of its pages: a long playlist would be encoded dozens of times.
       let opening = current.slot(kind).is_none_or(|held| held.key != view.key);
+      if kind == Kind::Playlist && opening {
+        self.touch_playlist(&view.key);
+      }
       if opening || !view.has_more {
         self
           .pages
@@ -1740,6 +1785,37 @@ mod tests {
       &["w", "x", "y", "z"].map(|n| format!("https://i.scdn.co/image/{n}")),
     );
     assert_eq!(card(&shared), Some(mosaic));
+  }
+
+  #[test]
+  fn opening_a_playlist_records_when_it_was_played_for_the_librarys_recent_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_playlists(&[None, None]);
+    let t0 = Instant::now();
+    publisher.publish(&app, t0);
+    assert!(shared.snapshot().library.played.is_empty());
+    let rows = ["w", "x", "y", "z"]
+      .iter()
+      .map(|n| crate::core::plugin_api::TrackInfo {
+        image_url: Some(format!("https://i.scdn.co/image/{n}")),
+        ..crate::egui_ui::demo::track("t", "A", 1)
+      })
+      .collect();
+    app.set_track_table(rows, crate::core::app::TrackTableContext::MyPlaylists);
+    app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("0").ok();
+    app.note_display_changes();
+    publisher.publish(&app, t0);
+    let played = shared.snapshot().library.played.clone();
+    assert_eq!(played.len(), 1);
+    assert!(played.contains_key("spotify:playlist:0"));
+    // It survives a restart through the page cache.
+    publisher.finish(&app);
+    drop(publisher);
+    let (_, shared2) = self::publisher(dir.path());
+    let again = Recents::load(&saved_pages(dir.path()));
+    assert!(again.times().contains_key("spotify:playlist:0"));
+    drop(shared2);
   }
 
   #[test]

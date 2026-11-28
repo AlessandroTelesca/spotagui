@@ -38,6 +38,8 @@ pub enum PageKey {
   Search,
   /// The four covers of each playlist without a picture of its own.
   Mosaics,
+  /// When each playlist was last played or opened here.
+  Recents,
   Playlist(String),
   Album(String),
   Artist(String),
@@ -74,6 +76,7 @@ impl PageKey {
       PageKey::Library => "library.json".into(),
       PageKey::Search => "search.json".into(),
       PageKey::Mosaics => "mosaics.json".into(),
+      PageKey::Recents => "recents.json".into(),
       PageKey::Playlist(id) => with_id("playlist", id),
       PageKey::Album(id) => with_id("album", id),
       PageKey::Artist(id) => with_id("artist", id),

@@ -61,14 +61,34 @@ pub enum Sort {
   #[default]
   Library,
   Name,
+  /// The playlists played or opened most recently first (only the playlists section has it).
+  Recent,
+}
+
+/// How the cards of a level are ordered: the sort, and whether folders lead whatever it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Order {
+  pub sort: Sort,
+  /// Folders first, alphabetical, whatever the sort; off, they sort among the rest.
+  pub folders_first: bool,
+}
+
+impl Order {
+  /// The engine's own order, folders where the rootlist has them.
+  #[cfg(test)]
+  pub const ENGINE: Order = Order {
+    sort: Sort::Library,
+    folders_first: false,
+  };
 }
 
 /// What the page remembers between frames.
-#[derive(Default)]
 pub struct State {
   pub section: Section,
   filter: String,
   sort: Sort,
+  /// "Folders first" (on by default); kept here until the settings file holds it.
+  folders_first: bool,
   /// The folders opened, outermost first (their URIs).
   folders: Vec<String>,
   /// The length of the list the next page was last asked for, so one length asks once.
@@ -77,7 +97,28 @@ pub struct State {
   naming: Option<String>,
 }
 
+impl Default for State {
+  fn default() -> Self {
+    State {
+      section: Section::default(),
+      filter: String::new(),
+      sort: Sort::default(),
+      folders_first: true,
+      folders: Vec::new(),
+      asked_at: 0,
+      naming: None,
+    }
+  }
+}
+
 impl State {
+  fn order(&self) -> Order {
+    Order {
+      sort: self.sort,
+      folders_first: self.folders_first,
+    }
+  }
+
   /// The Library's main page: the playlists section at its top level, no filter.
   pub fn go_to_root(&mut self) {
     self.section = Section::Playlists;
@@ -89,13 +130,13 @@ impl State {
 }
 
 /// The cards a section shows: the folder level that is open (or, while filtering, every playlist
-/// of every folder), filtered by name and line, then sorted. Pinned playlists stay first.
+/// of every folder), filtered by name and line, then ordered by [`arrange`].
 pub fn visible<'a>(
   library: &'a LibraryView,
   section: Section,
   folders: &[String],
   filter: &str,
-  sort: Sort,
+  order: Order,
 ) -> Vec<&'a Card> {
   let filter = filter.trim().to_lowercase();
   let mut cards: Vec<&Card> = match section {
@@ -114,10 +155,42 @@ pub fn visible<'a>(
       card.name.to_lowercase().contains(&filter) || card.sub.to_lowercase().contains(&filter)
     });
   }
-  if sort == Sort::Name {
-    // Stable: the pinned ones keep their lead.
-    cards.sort_by_cached_key(|card| (!card.pinned, card.name.to_lowercase()));
-  }
+  // Albums, artists and podcasts have no play times here.
+  let sort = if section == Section::Playlists || order.sort != Sort::Recent {
+    order.sort
+  } else {
+    Sort::Library
+  };
+  arrange(cards, Order { sort, ..order }, &library.played)
+}
+
+/// The order of one level: folders first and alphabetical (when `folders_first`), then the
+/// pinned playlists, then the rest; the chosen sort orders each of the last two groups on its
+/// own. `played` maps a playlist URI to when it was last played or opened here (seconds).
+pub fn arrange<'a>(
+  mut cards: Vec<&'a Card>,
+  order: Order,
+  played: &std::collections::HashMap<String, u64>,
+) -> Vec<&'a Card> {
+  use std::cmp::Reverse;
+  // Stable: with the engine's order every key but the group ties.
+  cards.sort_by_cached_key(|card| {
+    let folder = card.kind == CardKind::Folder;
+    let name = card.name.to_lowercase();
+    if folder && order.folders_first {
+      return (0u8, Reverse(0u64), name);
+    }
+    let group = if card.pinned && !folder { 1 } else { 2 };
+    match order.sort {
+      Sort::Library => (group, Reverse(0), String::new()),
+      Sort::Name => (group, Reverse(0), name),
+      Sort::Recent => (
+        group,
+        Reverse(played.get(&card.uri).copied().unwrap_or(0)),
+        name,
+      ),
+    }
+  });
   cards
 }
 
@@ -194,7 +267,7 @@ pub fn show(
     state.section,
     &state.folders,
     &state.filter,
-    state.sort,
+    state.order(),
   );
   let in_folder = state.section == Section::Playlists
     && state.filter.trim().is_empty()
@@ -336,7 +409,8 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
         None,
       );
       // The select does not shrink to what is left: it starts a row of its own instead.
-      if ui.available_size_before_wrap().x < prefs::select_width(ui, &sort_options()) {
+      let options = sort_options(state.section, state.folders_first);
+      if ui.available_size_before_wrap().x < prefs::select_width(ui, &options) {
         ui.end_row();
       }
       sort_select(ui, palette, state);
@@ -344,11 +418,24 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
   }
 }
 
-fn sort_options() -> [(String, String); 2] {
-  [
-    ("library".to_owned(), "Library order".to_owned()),
-    ("name".to_owned(), "Name".to_owned()),
-  ]
+/// The value of the menu's extra entry: it toggles "Folders first" and is never the sort.
+const FOLDERS_FIRST: &str = "folders-first";
+
+/// The sort menu: the sorts the section has, and (for playlists) the "Folders first" switch.
+fn sort_options(section: Section, folders_first: bool) -> Vec<(String, String)> {
+  let mut options = vec![("library".to_owned(), "Library order".to_owned())];
+  options.push(("name".to_owned(), "Name".to_owned()));
+  if section == Section::Playlists {
+    options.push(("recent".to_owned(), "Recently played".to_owned()));
+    options.push((
+      FOLDERS_FIRST.to_owned(),
+      format!(
+        "Folders first: {}",
+        if folders_first { "on" } else { "off" }
+      ),
+    ));
+  }
+  options
 }
 
 /// "New playlist": a button that opens a name field; Enter or "Create" makes the playlist.
@@ -440,25 +527,27 @@ pub(super) fn filter_field(
 
 fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {
   {
-    let sorts = sort_options();
-    let current = if state.sort == Sort::Name {
-      "name"
-    } else {
-      "library"
+    let sorts = sort_options(state.section, state.folders_first);
+    let current = match state.sort {
+      Sort::Name => "name",
+      Sort::Recent if state.section == Section::Playlists => "recent",
+      _ => "library",
     };
-    if let Some(picked) = prefs::select(
+    match prefs::select(
       ui,
       palette,
       &sorts,
       current,
       true,
       Id::unique("library-sort"),
-    ) {
-      state.sort = if picked == "name" {
-        Sort::Name
-      } else {
-        Sort::Library
-      };
+    )
+    .as_deref()
+    {
+      Some(FOLDERS_FIRST) => state.folders_first = !state.folders_first,
+      Some("name") => state.sort = Sort::Name,
+      Some("recent") => state.sort = Sort::Recent,
+      Some(_) => state.sort = Sort::Library,
+      None => {}
     }
   }
 }
@@ -561,7 +650,7 @@ mod tests {
   #[test]
   fn the_root_shows_playlists_and_folders_in_library_order() {
     let lib = library();
-    let cards = visible(&lib, Section::Playlists, &[], "", Sort::Library);
+    let cards = visible(&lib, Section::Playlists, &[], "", Order::ENGINE);
     assert_eq!(names(&cards), ["Zed", "Road", "alpha"]);
   }
 
@@ -570,7 +659,7 @@ mod tests {
     let lib = library();
     let path = vec!["f:1".to_owned()];
     assert_eq!(
-      names(&visible(&lib, Section::Playlists, &path, "", Sort::Library)),
+      names(&visible(&lib, Section::Playlists, &path, "", Order::ENGINE)),
       ["Inside", "Deeper"]
     );
     let deeper = vec!["f:1".to_owned(), "f:2".to_owned()];
@@ -580,14 +669,14 @@ mod tests {
         Section::Playlists,
         &deeper,
         "",
-        Sort::Library
+        Order::ENGINE
       )),
       ["Deep one"]
     );
     // A folder that is gone after a refresh falls back to the root instead of showing nothing.
     let gone = vec!["f:9".to_owned()];
     assert_eq!(
-      visible(&lib, Section::Playlists, &gone, "", Sort::Library).len(),
+      visible(&lib, Section::Playlists, &gone, "", Order::ENGINE).len(),
       3
     );
     assert_eq!(folder_name(&lib.playlists, &deeper), Some("Deeper"));
@@ -596,7 +685,7 @@ mod tests {
   #[test]
   fn filtering_looks_through_every_folder_and_skips_the_folders_themselves() {
     let lib = library();
-    let found = visible(&lib, Section::Playlists, &[], "DEEP", Sort::Library);
+    let found = visible(&lib, Section::Playlists, &[], "DEEP", Order::ENGINE);
     assert_eq!(names(&found), ["Deep one"]);
     // The filter also matches the quiet line.
     let by_line = visible(
@@ -604,7 +693,7 @@ mod tests {
       Section::Playlists,
       &[],
       "sub of inside",
-      Sort::Library,
+      Order::ENGINE,
     );
     assert_eq!(names(&by_line), ["Inside"]);
   }
@@ -612,8 +701,163 @@ mod tests {
   #[test]
   fn sorting_by_name_ignores_case_and_keeps_pinned_first() {
     let lib = library();
-    let sorted = visible(&lib, Section::Playlists, &[], "", Sort::Name);
+    let order = Order {
+      sort: Sort::Name,
+      folders_first: false,
+    };
+    let sorted = visible(&lib, Section::Playlists, &[], "", order);
     assert_eq!(names(&sorted), ["Zed", "alpha", "Road"]);
+  }
+
+  /// One level with two folders, two pinned and four other playlists, in the engine's order.
+  fn mixed() -> Vec<Card> {
+    vec![
+      card(CardKind::Playlist, "p:pin-z", "Pin Z", true),
+      card(CardKind::Playlist, "p:pin-a", "pin a", true),
+      card(CardKind::Folder, "f:b", "Bravo", false),
+      card(CardKind::Playlist, "p:m", "Mid", false),
+      card(CardKind::Playlist, "p:o", "Old", false),
+      card(CardKind::Folder, "f:a", "alpha dir", false),
+      card(CardKind::Playlist, "p:n", "New", false),
+      card(CardKind::Playlist, "p:z", "Zulu", false),
+    ]
+  }
+
+  fn arranged(order: Order, played: &[(&str, u64)]) -> Vec<String> {
+    let cards = mixed();
+    let played = played.iter().map(|(u, t)| ((*u).to_owned(), *t)).collect();
+    names(&arrange(cards.iter().collect(), order, &played))
+  }
+
+  #[test]
+  fn folders_come_first_and_alphabetical_whatever_the_sort_then_pinned_then_the_rest() {
+    let played = [("p:n", 30), ("p:m", 20), ("p:o", 10), ("p:pin-z", 99)];
+    let on = |sort| Order {
+      sort,
+      folders_first: true,
+    };
+    // Engine order inside the two groups.
+    assert_eq!(
+      arranged(on(Sort::Library), &played),
+      [
+        "alpha dir",
+        "Bravo",
+        "Pin Z",
+        "pin a",
+        "Mid",
+        "Old",
+        "New",
+        "Zulu"
+      ]
+    );
+    // By name inside each group, ignoring case.
+    assert_eq!(
+      arranged(on(Sort::Name), &played),
+      [
+        "alpha dir",
+        "Bravo",
+        "pin a",
+        "Pin Z",
+        "Mid",
+        "New",
+        "Old",
+        "Zulu"
+      ]
+    );
+    // Most recently played first inside each group; the never played ones follow by name.
+    assert_eq!(
+      arranged(on(Sort::Recent), &played),
+      [
+        "alpha dir",
+        "Bravo",
+        "Pin Z",
+        "pin a",
+        "New",
+        "Mid",
+        "Old",
+        "Zulu"
+      ]
+    );
+  }
+
+  #[test]
+  fn with_folders_first_off_the_folders_sort_among_the_rest_but_pinned_stay_first() {
+    let off = |sort| Order {
+      sort,
+      folders_first: false,
+    };
+    assert_eq!(
+      arranged(off(Sort::Library), &[]),
+      [
+        "Pin Z",
+        "pin a",
+        "Bravo",
+        "Mid",
+        "Old",
+        "alpha dir",
+        "New",
+        "Zulu"
+      ]
+    );
+    assert_eq!(
+      arranged(off(Sort::Name), &[]),
+      [
+        "pin a",
+        "Pin Z",
+        "alpha dir",
+        "Bravo",
+        "Mid",
+        "New",
+        "Old",
+        "Zulu"
+      ]
+    );
+    // A folder has no play time: it follows the played playlists.
+    let played = [("p:z", 5), ("p:m", 4)];
+    assert_eq!(
+      arranged(off(Sort::Recent), &played),
+      [
+        "pin a",
+        "Pin Z",
+        "Zulu",
+        "Mid",
+        "alpha dir",
+        "Bravo",
+        "New",
+        "Old"
+      ]
+    );
+  }
+
+  #[test]
+  fn a_section_without_play_times_ignores_the_recent_sort() {
+    let lib = LibraryView {
+      albums: vec![
+        card(CardKind::Album, "a:2", "Second", false),
+        card(CardKind::Album, "a:1", "First", false),
+      ],
+      ..LibraryView::default()
+    };
+    let order = Order {
+      sort: Sort::Recent,
+      folders_first: true,
+    };
+    let shown = visible(&lib, Section::Albums, &[], "", order);
+    assert_eq!(names(&shown), ["Second", "First"]);
+  }
+
+  #[test]
+  fn the_sort_menu_offers_recently_played_and_the_folders_switch_for_playlists_only() {
+    let playlists = sort_options(Section::Playlists, true);
+    let ids: Vec<&str> = playlists.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["library", "name", "recent", FOLDERS_FIRST]);
+    assert_eq!(playlists[3].1, "Folders first: on");
+    assert_eq!(
+      sort_options(Section::Playlists, false)[3].1,
+      "Folders first: off"
+    );
+    assert_eq!(sort_options(Section::Albums, true).len(), 2);
+    assert!(State::default().folders_first, "on by default");
   }
 
   #[test]

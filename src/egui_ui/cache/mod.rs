@@ -7,6 +7,7 @@ mod covers;
 mod disk;
 mod mosaic;
 mod pages;
+mod recents;
 mod textures;
 
 use super::dirs::Dirs;
@@ -21,6 +22,7 @@ pub use backfill::{Backfill, Outcome};
 pub use mosaic::key as mosaic_key;
 pub use mosaic::{has_picture, pick, pick_partial, Mosaics};
 pub use pages::{PageKey, Pages};
+pub use recents::Recents;
 pub use textures::{Covers, Size};
 
 /// A tiny stable hash (FNV-1a, 64 bit) for file names and keys. `std::hash` is not stable
