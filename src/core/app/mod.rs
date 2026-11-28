@@ -142,6 +142,7 @@ mod shuffle_repeat;
 mod soloist;
 mod status;
 mod tick;
+mod track_info;
 mod transport;
 mod view;
 #[cfg(feature = "gui")]
@@ -173,6 +174,7 @@ pub use plugins::*;
 pub use queue::*;
 pub use route::*;
 pub use scrollable_pages::*;
+pub use track_info::*;
 pub use seek::*;
 pub use session::*;
 pub use settings_schema::*;
@@ -444,6 +446,10 @@ pub struct App {
   /// Whether the current `lyrics` carry real LRC timestamps rather than
   /// synthesized evenly-spaced ones derived from plain lyrics.
   lyrics_synced: bool,
+  /// Word timing, sync type and cover colours of the current lyrics (additive).
+  lyrics_extra: LyricsExtra,
+  /// On-demand track details, sound features and playlist-row metadata (additive).
+  track_info: TrackInfoState,
   pub global_song_count: Option<u64>,
   pub global_song_count_failed: bool,
   // Settings screen state

@@ -11,6 +11,7 @@ pub mod recommend;
 pub mod requests;
 pub mod search;
 pub mod sync;
+pub mod track_info;
 pub mod user;
 pub mod utils;
 
@@ -117,6 +118,12 @@ pub enum IoEvent {
   GetUser,
   /// The audio analysis of a Spotify track, by base62 id, for the pitch view.
   GetAudioAnalysis(String),
+  /// Everything known about one track (uri): metadata, then the audio summary.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  GetTrackDetails(String),
+  /// Sound features of many tracks (uris, run generation), one request at a time, paced.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  GetTrackFeatures(Vec<String>, u64),
   /// Playable URI (track or episode) to toggle in saved tracks.
   ToggleSaveTrack(String),
   /// Track id/URI, market.
@@ -802,6 +809,17 @@ impl Network {
         tokio::spawn(metadata::fetch_audio_analysis(
           Arc::clone(&self.app),
           track_id,
+        ));
+      }
+      IoEvent::GetTrackDetails(uri) => {
+        // A detached task, so the pump does not wait for it.
+        tokio::spawn(track_info::fetch_track_details(Arc::clone(&self.app), uri));
+      }
+      IoEvent::GetTrackFeatures(uris, generation) => {
+        tokio::spawn(track_info::fetch_track_features(
+          Arc::clone(&self.app),
+          uris,
+          generation,
         ));
       }
       IoEvent::GetDevices => {

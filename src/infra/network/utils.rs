@@ -124,7 +124,7 @@ fn publish_lyrics(app: &mut App, found: Option<(Vec<(u128, String)>, bool)>) {
 async fn spotify_lyrics(
   spotify_id: Option<&str>,
   duration: f64,
-) -> Option<(Vec<(u128, String)>, bool)> {
+) -> Option<((Vec<(u128, String)>, bool), crate::core::app::LyricsExtra)> {
   #[cfg(feature = "spotify-session")]
   if let Some(id) = spotify_id {
     let path = format!("tracks/{id}/lyrics");
@@ -134,10 +134,25 @@ async fn spotify_lyrics(
       .ok()
       .and_then(crate::infra::spotify::lyrics::parse_lyrics)
     {
-      Some(lyrics) if lyrics.synced => return Some((lyrics.lines, true)),
+      Some(lyrics) if lyrics.synced => {
+        let extra = crate::core::app::LyricsExtra {
+          sync_type: Some(lyrics.sync_type),
+          words: lyrics.words,
+          colors: lyrics.colors,
+        };
+        return Some(((lyrics.lines, true), extra));
+      }
       Some(lyrics) => {
+        let extra = crate::core::app::LyricsExtra {
+          sync_type: Some(lyrics.sync_type),
+          words: Vec::new(),
+          colors: lyrics.colors,
+        };
         let text: Vec<String> = lyrics.lines.into_iter().map(|(_, line)| line).collect();
-        return Some((synthesize_plain_lyrics(&text.join("\n"), duration), false));
+        return Some((
+          (synthesize_plain_lyrics(&text.join("\n"), duration), false),
+          extra,
+        ));
       }
       None => log::debug!("No Spotify lyrics for {id}; trying LRCLIB"),
     }
@@ -170,10 +185,11 @@ impl UtilsNetwork for Network {
       app.set_lyrics(LyricsStatus::Loading, None, false);
     }
 
-    if let Some(found) = spotify_lyrics(spotify_id.as_deref(), duration).await {
+    if let Some((found, extra)) = spotify_lyrics(spotify_id.as_deref(), duration).await {
       let mut app = self.app.lock().await;
       if app.desired_lyrics_identity.as_ref() == Some(&request_identity) {
         publish_lyrics(&mut app, Some(found));
+        app.set_lyrics_extra(extra);
       }
       return;
     }

@@ -402,7 +402,17 @@ async fn fetch_playlist_tracks_page(
   let path = format!("playlists/{}/items", playlist_id.id());
   let query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
   match spotify_get_typed_for::<Page<PlaylistItem>>(&path, &query).await {
-    Ok(page) => Ok(PlaylistTracksPage::Api(page)),
+    Ok(page) => {
+      // Additive: keep who added each row and when, which the domain page drops.
+      let metas = super::track_info::playlist_item_metas(&page);
+      if !metas.is_empty() {
+        app
+          .lock()
+          .await
+          .record_playlist_item_meta(playlist_id.id(), metas);
+      }
+      Ok(PlaylistTracksPage::Api(page))
+    }
     Err(error) => {
       let forbidden = is_forbidden_error(&error);
       let hidden_spotify_owned = !forbidden && {

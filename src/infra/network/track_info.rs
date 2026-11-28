@@ -1,0 +1,244 @@
+//! The two on-demand per-track fetches a window asks for: the details of one track
+//! (`IoEvent::GetTrackDetails`) and the sound features of many (`IoEvent::GetTrackFeatures`).
+//! Both run as detached tasks beside the pump (like the audio analysis) and write only through
+//! `App`'s generation-checked setters.
+
+use crate::core::app::{App, FeatureEntry, PlaylistItemMeta};
+use crate::core::smart_order::TrackFeatures;
+use crate::core::track_details::{
+  features_from_analysis, merge_audio_features, AudioStatus, AudioSummary, TrackDetails,
+};
+use crate::infra::network::requests::{
+  is_not_found_error, shared_rate_gate, spotify_api_request_json_for,
+};
+use reqwest::Method;
+use rspotify::prelude::Id;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+/// Pause between two requests of a features run, on top of the request's own time. Why: an
+/// analysis answer is hundreds of kilobytes of JSON and the funnel shares one rate window with
+/// everything the user does; 150 ms keeps a 300-track run to about two requests per second at
+/// most, which the shared window has absorbed so far.
+const FEATURES_PACE: Duration = Duration::from_millis(150);
+/// Longest wait for a rate-limit window inside a run; a longer one ends the track as failed.
+const FEATURES_MAX_RATE_WAIT: Duration = Duration::from_secs(30);
+
+/// What the numbers of one track came to.
+#[derive(Debug)]
+pub(crate) enum FeatureFetch {
+  Found(TrackFeatures, &'static str),
+  /// Spotify has no analysis for the track.
+  Missing,
+  Failed,
+}
+
+fn track_id(uri: &str) -> Option<&str> {
+  uri.strip_prefix("spotify:track:").filter(|id| !id.is_empty())
+}
+
+/// Reads whether the audio-features endpoint is worth asking (it is switched off for the session
+/// after Spotify said it is not there).
+fn audio_features_worth_asking() -> bool {
+  #[cfg(feature = "spotify-session")]
+  return crate::infra::spotify::audio_features_available();
+  #[cfg(not(feature = "spotify-session"))]
+  false
+}
+
+/// The features of one track: an audio-features answer when the endpoint exists (UNVERIFIED, see
+/// `infra/spotify/details.rs:audio_features`), completed from the audio analysis' `track` block
+/// when the answer lacks tempo, key, mode or loudness.
+pub(crate) async fn fetch_features(id: &str) -> FeatureFetch {
+  let mut features = TrackFeatures::default();
+  let mut source = "audio-analysis";
+  if audio_features_worth_asking() {
+    if let Ok(answer) =
+      spotify_api_request_json_for(Method::GET, &format!("audio-features/{id}"), &[], None).await
+    {
+      merge_audio_features(&mut features, &answer);
+      if features.energy.is_some() {
+        source = "audio-features";
+      }
+    }
+  }
+  let complete = features.tempo.is_some()
+    && features.key.is_some()
+    && features.mode.is_some()
+    && features.loudness.is_some();
+  if !complete {
+    match spotify_api_request_json_for(Method::GET, &format!("audio-analysis/{id}"), &[], None).await {
+      Ok(analysis) => {
+        if let Some(from_analysis) = features_from_analysis(&analysis) {
+          features.tempo = features.tempo.or(from_analysis.tempo);
+          features.key = features.key.or(from_analysis.key);
+          features.mode = features.mode.or(from_analysis.mode);
+          features.loudness = features.loudness.or(from_analysis.loudness);
+          features.time_signature = features.time_signature.or(from_analysis.time_signature);
+        }
+      }
+      Err(e) if is_not_found_error(&e) => {
+        return if features.is_usable() {
+          FeatureFetch::Found(features, source)
+        } else {
+          FeatureFetch::Missing
+        };
+      }
+      Err(e) => {
+        log::debug!("audio analysis for {id} failed: {e:#}");
+        return if features.is_usable() {
+          FeatureFetch::Found(features, source)
+        } else {
+          FeatureFetch::Failed
+        };
+      }
+    }
+  }
+  if features.is_usable() {
+    FeatureFetch::Found(features, source)
+  } else {
+    // An answer that carries no usable number is "nothing to know", not a failure.
+    FeatureFetch::Missing
+  }
+}
+
+/// `IoEvent::GetTrackDetails`: the metadata first (shown at once), then the audio summary.
+pub(super) async fn fetch_track_details(app: Arc<Mutex<App>>, uri: String) {
+  let Some(id) = track_id(&uri).map(str::to_string) else {
+    return;
+  };
+  match spotify_api_request_json_for(Method::GET, &format!("tracks/{id}/details"), &[], None).await {
+    Ok(value) => match serde_json::from_value::<TrackDetails>(value) {
+      Ok(details) => app.lock().await.set_track_details(details),
+      Err(e) => log::warn!("unreadable track details for {uri}: {e}"),
+    },
+    Err(e) => {
+      log::debug!("track details for {uri} failed: {e:#}");
+      let status = if is_not_found_error(&e) {
+        AudioStatus::Missing
+      } else {
+        AudioStatus::Failed
+      };
+      app.lock().await.set_track_metadata_status(&uri, status);
+    }
+  }
+  let (status, audio) = match fetch_features(&id).await {
+    FeatureFetch::Found(features, source) => (
+      AudioStatus::Ready,
+      Some(AudioSummary {
+        features,
+        source: source.to_string(),
+      }),
+    ),
+    FeatureFetch::Missing => (AudioStatus::Missing, None),
+    FeatureFetch::Failed => (AudioStatus::Failed, None),
+  };
+  app.lock().await.set_track_audio(&uri, status, audio);
+}
+
+/// `IoEvent::GetTrackFeatures`: one request in flight, paced, cancelled by the run generation.
+pub(super) async fn fetch_track_features(app: Arc<Mutex<App>>, uris: Vec<String>, generation: u64) {
+  for uri in uris {
+    let Some(id) = track_id(&uri) else {
+      continue;
+    };
+    {
+      let app = app.lock().await;
+      if !app.track_features_run_is_current(generation) {
+        return;
+      }
+      if !app.track_features_needed(&uri) {
+        continue;
+      }
+    }
+    let mut outcome = fetch_features(id).await;
+    if matches!(outcome, FeatureFetch::Failed) {
+      // One retry after a rate-limit window; any other failure is left for a later run.
+      if let Some(left) = shared_rate_gate().rate_limit_remaining() {
+        tokio::time::sleep(left.min(FEATURES_MAX_RATE_WAIT)).await;
+        outcome = fetch_features(id).await;
+      }
+    }
+    let entry = match outcome {
+      FeatureFetch::Found(features, _) => Some(FeatureEntry::Found(features)),
+      FeatureFetch::Missing => Some(FeatureEntry::Missing),
+      FeatureFetch::Failed => None,
+    };
+    app.lock().await.set_track_feature(generation, &uri, entry);
+    tokio::time::sleep(FEATURES_PACE).await;
+  }
+  app.lock().await.finish_track_features_run(generation);
+}
+
+/// The added-at / added-by of each item of a raw playlist page (`(raw position, meta)`).
+pub(crate) fn playlist_item_metas(
+  page: &rspotify::model::page::Page<rspotify::model::playlist::PlaylistItem>,
+) -> Vec<(u32, PlaylistItemMeta)> {
+  page
+    .items
+    .iter()
+    .enumerate()
+    .filter_map(|(index, item)| {
+      let meta = PlaylistItemMeta {
+        added_at: item.added_at.map(|at| at.to_rfc3339()),
+        added_by: item.added_by.as_ref().map(|user| user.id.id().to_string()),
+        added_by_name: item
+          .added_by
+          .as_ref()
+          .and_then(|user| user.display_name.clone())
+          .filter(|name| Some(name.as_str()) != item.added_by.as_ref().map(|user| user.id.id())),
+      };
+      (meta.added_at.is_some() || meta.added_by.is_some())
+        .then_some((page.offset + index as u32, meta))
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use rspotify::model::{page::Page, playlist::PlaylistItem, user::PublicUser, idtypes::UserId};
+
+  #[test]
+  fn track_ids_come_from_spotify_track_uris_only() {
+    assert_eq!(track_id("spotify:track:abc"), Some("abc"));
+    assert_eq!(track_id("spotify:episode:abc"), None);
+    assert_eq!(track_id("spotify:track:"), None);
+  }
+
+  #[allow(deprecated)]
+  #[test]
+  fn playlist_items_give_their_adder_and_date_by_raw_position() {
+    let item = |by: Option<&str>, at: Option<&str>| PlaylistItem {
+      added_at: at.map(|at| chrono::DateTime::parse_from_rfc3339(at).unwrap().into()),
+      added_by: by.map(|by| PublicUser {
+        display_name: Some(by.to_string()),
+        external_urls: Default::default(),
+        followers: None,
+        href: String::new(),
+        id: UserId::from_id(by).unwrap().into_static(),
+        images: Vec::new(),
+      }),
+      is_local: false,
+      track: None,
+      item: None,
+    };
+    let page = Page {
+      href: String::new(),
+      items: vec![item(Some("u1"), Some("2024-05-06T07:08:09Z")), item(None, None), item(None, Some("2020-01-01T00:00:00Z"))],
+      limit: 3,
+      next: None,
+      offset: 10,
+      previous: None,
+      total: 13,
+    };
+    let metas = playlist_item_metas(&page);
+    assert_eq!(metas.len(), 2, "an item with neither is left out");
+    assert_eq!(metas[0].0, 10);
+    assert_eq!(metas[0].1.added_by.as_deref(), Some("u1"));
+    assert_eq!(metas[0].1.added_by_name, None, "a name equal to the id is no name");
+    assert_eq!(metas[1].0, 12);
+    assert_eq!(metas[1].1.added_at.as_deref(), Some("2020-01-01T00:00:00+00:00"));
+  }
+}
