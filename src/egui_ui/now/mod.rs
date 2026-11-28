@@ -155,7 +155,8 @@ pub fn queue_and_history(
   if stale {
     ui.multiply_opacity(STALE_OPACITY);
   }
-  let queued = view.queue.len();
+  // Only what was queued by hand counts, not the context's "Next from" tracks.
+  let queued = view.queue.context_start();
   // Spotify's queue is asked for when its tab comes into view, never in a loop.
   let was_queue: bool = ui
     .data(|data| data.get_temp(Id::unique("now-last-tab-queue")))
@@ -165,9 +166,7 @@ pub fn queue_and_history(
   if is_queue && !was_queue {
     commands.push(Command::Load(crate::egui_ui::link::Load::Queue));
   }
-  if let Some(command) = tabs::show(ui, palette, &mut state.tab, queued, playlists.is_some()) {
-    commands.push(command);
-  }
+  tabs::show(ui, palette, &mut state.tab, queued, playlists.is_some());
   match state.tab {
     Tab::Playlists => rail::show(
       ui,
