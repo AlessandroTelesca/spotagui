@@ -4,6 +4,7 @@
 //! clamps inside the window, closes on a click outside or Escape, and only one is open at a time.
 
 use super::{entries, run, Act, Entry, Outcome, Place, Subject};
+use crate::egui_ui::cache::Mark;
 use crate::egui_ui::model::LibraryView;
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{prefs, Icon};
@@ -121,6 +122,8 @@ pub fn show(
   .gap(2.0)
   .show(|ui| {
     let (subject, place) = build();
+    let tracks = tracks_of(&subject);
+    ui.data_mut(|data| data.insert_temp(id.with("tracks"), tracks));
     let list = entries(&subject, &place);
     let act = body(ui, env, id, &place, &list, subject.heading())?;
     let mut outcome = run(&act, &subject, &place);
@@ -164,7 +167,11 @@ fn added_id(id: Id) -> Id {
 /// A click that adds to a playlist with Ctrl held keeps the menu open, to add to the next one;
 /// every other choice closes it (a copy waits to say "Copied" first).
 pub(super) fn keeps_open(act: &Act, ctrl: bool) -> bool {
-  ctrl && matches!(act, Act::AddTo(_))
+  ctrl
+    && matches!(
+      act,
+      Act::AddTo(_) | Act::AddNew { .. } | Act::RemoveFrom { .. }
+    )
 }
 
 /// Remembers a playlist the menu added to; true the first time.
@@ -174,6 +181,42 @@ pub(super) fn note_added(added: &mut Vec<String>, playlist: &str) -> bool {
     added.push(playlist.to_owned());
   }
   first
+}
+
+/// The Spotify track URIs the menu acts on: the one row's, or each selected row's in order.
+fn tracks_of(subject: &Subject) -> Vec<String> {
+  let one = |subject: &Subject| {
+    subject
+      .uri
+      .clone()
+      .filter(|uri| uri.starts_with("spotify:track:"))
+  };
+  if subject.group.is_empty() {
+    one(subject).into_iter().collect()
+  } else {
+    subject
+      .group
+      .iter()
+      .filter_map(|member| one(&member.subject))
+      .collect()
+  }
+}
+
+/// What a playlist's check mark does when clicked, given what the record knows of it for the
+/// menu's tracks: a playlist that holds them all gives them up, one that holds some gets the
+/// missing ones, any other gets them all.
+pub(super) fn pick_for(mark: Mark, playlist: &str, name: &str, missing: Vec<String>) -> Act {
+  match mark {
+    Mark::All => Act::RemoveFrom {
+      playlist: playlist.to_owned(),
+      name: name.to_owned(),
+    },
+    Mark::Some => Act::AddNew {
+      playlist: playlist.to_owned(),
+      uris: missing,
+    },
+    Mark::Unknown | Mark::None => Act::AddTo(playlist.to_owned()),
+  }
 }
 
 fn body(
@@ -454,6 +497,11 @@ fn playlists(
   let added: Vec<String> = ui
     .data(|data| data.get_temp(added_id(id)))
     .unwrap_or_default();
+  let tracks: Vec<String> = ui
+    .data(|data| data.get_temp(id.with("tracks")))
+    .unwrap_or_default();
+  let record = crate::egui_ui::cache::membership_of(ui.ctx());
+  let mut listed: Vec<String> = Vec::new();
   ScrollArea::vertical()
     .max_height(LIST_HEIGHT)
     .auto_shrink([true, true])
@@ -466,20 +514,53 @@ fn playlists(
           continue;
         }
         any = true;
-        if row_checked(
+        listed.push(card.uri.clone());
+        let mark = record
+          .as_ref()
+          .map_or(Mark::Unknown, |record| record.mark(&card.uri, &tracks));
+        let check = match mark {
+          Mark::All => Check::Full,
+          Mark::Some => Check::Dim,
+          _ if added.contains(&card.uri) => Check::Full,
+          _ => Check::Off,
+        };
+        let tip = match mark {
+          Mark::All => "Already in it: click to take it out",
+          Mark::Some => "Some of them are in it: click adds the rest",
+          _ => "",
+        };
+        let response = row_checked(
           ui,
           palette,
           ui.scope_id().with(&card.uri),
           (None, &filtered_label(&terms, &card.name, &folders)),
           false,
-          added.contains(&card.uri),
-        )
-        .clicked()
-        {
-          act = Some(Act::AddTo(card.uri.clone()));
+          check,
+        );
+        let response = if tip.is_empty() {
+          response
+        } else {
+          response.on_hover_text(tip)
+        };
+        if response.clicked() {
+          let missing = tracks
+            .iter()
+            .filter(|uri| {
+              record
+                .as_ref()
+                .and_then(|record| record.contains(&card.uri, uri))
+                != Some(true)
+            })
+            .cloned()
+            .collect();
+          act = Some(pick_for(mark, &card.uri, &card.name, missing));
         }
       }
     });
+  // The playlists in view are read first by the background reader.
+  if let Some(record) = &record {
+    record.want(listed);
+  }
   if any {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -548,18 +629,27 @@ pub fn row(
   label: &str,
   arrow: bool,
 ) -> Response {
-  row_checked(ui, palette, id, (icon, label), arrow, false)
+  row_checked(ui, palette, id, (icon, label), arrow, Check::Off)
 }
 
-/// [`row`] with a check mark at its right end when `checked`.
+/// The check mark at a row's right end: none, dim (some of the tracks are there) or full.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+  Off,
+  Dim,
+  Full,
+}
+
+/// [`row`] with a check mark at its right end.
 fn row_checked(
   ui: &mut Ui,
   palette: &Palette,
   id: Id,
   (icon, label): (Option<(Icon, Color32)>, &str),
   arrow: bool,
-  checked: bool,
+  check: Check,
 ) -> Response {
+  let checked = check != Check::Off;
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
   let response = ui.interact(rect, id, Sense::click());
   let open = arrow
@@ -593,7 +683,11 @@ fn row_checked(
         pos2(rect.right() - PAD - ARROW / 2.0, middle),
         vec2(ARROW, ARROW),
       ),
-      palette.highlight_text,
+      if check == Check::Dim {
+        palette.highlight_text.gamma_multiply(0.45)
+      } else {
+        palette.highlight_text
+      },
     );
   }
   ui.painter().galley(

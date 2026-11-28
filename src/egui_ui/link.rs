@@ -74,6 +74,13 @@ pub enum Call {
   },
   /// `App::rename_playlist`, the description left as it is.
   RenamePlaylist { playlist: String, name: String },
+  /// Takes these tracks out of a playlist, every occurrence of each (the removal by uri, which
+  /// needs no position). Run by the runtime's own request, not by an `App` method.
+  RemoveFromPlaylist {
+    playlist: String,
+    name: String,
+    uris: Vec<String>,
+  },
 }
 
 /// The pages whose data the engine refreshes when the window opens them.
@@ -152,6 +159,8 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
       log::debug!("[playlist] rename {}", short(&playlist));
       app.rename_playlist(playlist, name, None);
     }
+    // The runtime runs this one itself (it is an async request): see `runtime::egui`.
+    Call::RemoveFromPlaylist { .. } => {}
   }
 }
 
@@ -165,6 +174,8 @@ pub struct Shared {
   closed: AtomicBool,
   /// The visualizer's levels and watch flag: frame-rate data, outside the snapshot.
   pub viz: VizSlot,
+  /// Which tracks the user's playlists hold: read by the window's marks, filled by both sides.
+  pub membership: Arc<super::cache::Membership>,
 }
 
 impl Shared {
@@ -174,6 +185,7 @@ impl Shared {
       ctx,
       closed: AtomicBool::new(false),
       viz: VizSlot::default(),
+      membership: Arc::default(),
     })
   }
 
@@ -241,7 +253,9 @@ pub fn pair(
   pages: Arc<Pages>,
   settings: Arc<super::settings::SettingsHandle>,
 ) -> (UiLink, EngineLink) {
-  let shared = Shared::new(ctx);
+  let shared = Shared::new(ctx.clone());
+  shared.membership.load(&pages);
+  super::cache::share_membership(&ctx, &shared.membership);
   let questions = Arc::new(Questions::new(Arc::clone(&shared), language));
   let (tx, rx) = unbounded_channel();
   (

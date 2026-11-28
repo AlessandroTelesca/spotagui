@@ -11,12 +11,13 @@ use crate::core::action::Action;
 use crate::core::app::{App, PlaybackOwner};
 use crate::core::driver::{Driver, TickEnv, VizNeed};
 use crate::core::i18n::system_language;
+use crate::egui_ui::cache::Outcome;
 use crate::egui_ui::publish::{Lookup, Publisher};
 use crate::egui_ui::viz::{self, Feed, BARS};
 use crate::egui_ui::{self, Engine, EngineLink, Inbound, Load, Mode, Phase};
 use crate::infra::network::mapping::playlist_items_page;
 use crate::infra::network::requests::{
-  is_forbidden_error, is_not_found_error, spotify_get_typed_for,
+  is_forbidden_error, is_not_found_error, spotify_api_request_json_for, spotify_get_typed_for,
 };
 use crate::infra::network::IoEvent;
 use anyhow::Result;
@@ -414,6 +415,8 @@ async fn serve_until_quit(
   };
   tokio::pin!(ctrl_c);
   let (lookups_tx, mut lookups) = tokio::sync::mpsc::unbounded_channel::<(String, Lookup)>();
+  let mut member_seen: Option<(String, usize)> = None;
+  let (member_tx, mut member_rx) = tokio::sync::mpsc::unbounded_channel::<MemberEvent>();
   let (credits_tx, mut credits) =
     tokio::sync::mpsc::unbounded_channel::<(String, Option<egui_ui::publish::Credits>)>();
   loop {
@@ -445,6 +448,21 @@ async fn serve_until_quit(
           request_history(&mut app);
         }
         publisher.publish(&app, now);
+        // A playlist page that is open whole teaches the membership record for free.
+        if let Some(view) = shared.snapshot().collections.playlist.as_ref() {
+          let whole = view.kind == egui_ui::model::Kind::Playlist
+            && !view.tracks.is_empty()
+            && view.tracks.len() as u32 == view.total;
+          let stamp = (view.key.clone(), view.tracks.len());
+          if whole && member_seen.as_ref() != Some(&stamp) {
+            shared.membership.set(
+              &view.key,
+              view.tracks.iter().filter_map(|t| t.uri.as_deref()),
+            );
+            member_seen = Some(stamp);
+          }
+        }
+        shared.membership.save_if_dirty();
         // The covers of an image-less playlist's first tracks, one playlist at a time, off
         // the engine's own queue: a plain read that touches no `App` state.
         // The playing track's album and artist ids, which the engine's playback view lacks.
@@ -455,6 +473,23 @@ async fn serve_until_quit(
             let _ = tx.send((uri, found));
           });
         }
+        // Which tracks the user's own playlists hold, for the marks in "Add to playlist": one
+        // playlist at a time, paced, the ones the picker lists first.
+        if app.spotify_connected && app.playlists().is_some() {
+          let editable: Vec<String> = app
+            .editable_playlists()
+            .iter()
+            .map(|playlist| playlist.uri.clone())
+            .collect();
+          let busy = app.pending_playlist_open.is_some();
+          if let Some(uri) = shared.membership.next(now, busy, &editable) {
+            let tx = member_tx.clone();
+            tokio::spawn(async move {
+              let found = read_uris(&uri).await;
+              let _ = tx.send(MemberEvent::Read(uri, found));
+            });
+          }
+        }
         if let Some(uri) = publisher.backfill_next(&app, now) {
           let tx = lookups_tx.clone();
           tokio::spawn(async move {
@@ -462,6 +497,11 @@ async fn serve_until_quit(
             let _ = tx.send((uri, found));
           });
         }
+      }
+      Some(event) = member_rx.recv() => {
+        let mut app = app.lock().await;
+        member_event(&mut app, shared, event);
+        publisher.publish(&app, Instant::now());
       }
       Some((uri, found)) = credits.recv() => {
         let app = app.lock().await;
@@ -515,6 +555,13 @@ async fn serve_until_quit(
           load(&mut app, what);
           publisher.publish(&app, Instant::now());
         }
+        Some(Inbound::Call(egui_ui::link::Call::RemoveFromPlaylist { playlist, name, uris })) => {
+          let tx = member_tx.clone();
+          tokio::spawn(async move {
+            let done = remove_uris(&playlist, &uris).await;
+            let _ = tx.send(MemberEvent::Removed { playlist, name, uris, done });
+          });
+        }
         Some(Inbound::Call(call)) => {
           let mut app = app.lock().await;
           egui_ui::link::run_call(&mut app, call);
@@ -530,6 +577,103 @@ async fn serve_until_quit(
       () = &mut ctrl_c => return Stop::Signal,
     }
   }
+}
+
+/// What the membership reads and removals report back.
+enum MemberEvent {
+  /// The whole content of a playlist as bare uris, or why it could not be read.
+  Read(String, Result<Vec<String>, Outcome>),
+  Removed {
+    playlist: String,
+    name: String,
+    uris: Vec<String>,
+    done: Result<(), String>,
+  },
+}
+
+/// Every uri of a playlist through the request funnel (one list read, no track lookups).
+async fn read_uris(uri: &str) -> Result<Vec<String>, Outcome> {
+  let Some(id) = uri.strip_prefix("spotify:playlist:") else {
+    return Err(Outcome::Skip);
+  };
+  let path = format!("playlists/{id}/items");
+  let query = [("uris_only", "1".to_owned())];
+  match spotify_api_request_json_for(reqwest::Method::GET, &path, &query, None).await {
+    Ok(value) => Ok(
+      value["uris"]
+        .as_array()
+        .map(|list| {
+          list
+            .iter()
+            .filter_map(|uri| uri.as_str().map(str::to_owned))
+            .collect()
+        })
+        .unwrap_or_default(),
+    ),
+    Err(e) if is_forbidden_error(&e) || is_not_found_error(&e) => Err(Outcome::Skip),
+    Err(e) => {
+      log::debug!("[membership] {uri} not read: {e}");
+      Err(Outcome::Stop)
+    }
+  }
+}
+
+/// `DELETE playlists/{id}/items` for each uri (all its occurrences).
+async fn remove_uris(playlist: &str, uris: &[String]) -> Result<(), String> {
+  let id = playlist
+    .strip_prefix("spotify:playlist:")
+    .unwrap_or(playlist);
+  let items: Vec<_> = uris
+    .iter()
+    .map(|uri| serde_json::json!({ "uri": uri }))
+    .collect();
+  log::debug!(
+    "[playlist] remove {}: count={}",
+    &id[id.len().saturating_sub(8)..],
+    items.len()
+  );
+  spotify_api_request_json_for(
+    reqwest::Method::DELETE,
+    &format!("playlists/{id}/items"),
+    &[],
+    Some(serde_json::json!({ "items": items })),
+  )
+  .await
+  .map(|_| ())
+  .map_err(|e| format!("{e:#}"))
+}
+
+/// Applies a membership read or a removal's answer: the record, the toast, the open table.
+fn member_event(app: &mut App, shared: &Arc<egui_ui::link::Shared>, event: MemberEvent) {
+  let now = Instant::now();
+  match event {
+    MemberEvent::Read(uri, Ok(uris)) => {
+      shared.membership.set(&uri, uris.iter().map(String::as_str));
+      shared.membership.done(&uri, &Outcome::Read, now);
+    }
+    MemberEvent::Read(uri, Err(outcome)) => shared.membership.done(&uri, &outcome, now),
+    MemberEvent::Removed {
+      playlist,
+      name,
+      uris,
+      done,
+    } => match done {
+      Ok(()) => {
+        shared
+          .membership
+          .removed(&playlist, uris.iter().map(String::as_str));
+        app.set_status_message(format!("Removed from {name}"), 4);
+        let id = playlist
+          .strip_prefix("spotify:playlist:")
+          .unwrap_or(&playlist);
+        if let Ok(id) = rspotify::model::PlaylistId::from_id(id.to_owned()) {
+          app.reload_playlist_tracks(id);
+        }
+      }
+      Err(e) => app.set_error_status_message(format!("Could not remove from {name}: {e}"), 6),
+    },
+  }
+  shared.wake();
 }
 
 /// The album and the credited artists of one track through the request funnel. Nothing is

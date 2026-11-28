@@ -442,6 +442,24 @@ pub fn dismiss_party_error(snapshot: &mut Snapshot) {
 }
 
 /// Applies what `call` would have done to the snapshot (the visible part: see `edit`).
+/// The demo's membership: the playing track is in the first and third playlist of the user's
+/// own, and the rest are known to lack it, so the "Add to playlist" marks can be looked at.
+pub fn seed_membership(shared: &super::link::Shared) {
+  let snapshot = shared.snapshot();
+  let Some(uri) = snapshot
+    .playback
+    .item
+    .as_ref()
+    .and_then(|item| item.uri.clone())
+  else {
+    return;
+  };
+  for (n, playlist) in snapshot.library.editable.iter().enumerate() {
+    let holds: &[&str] = if n % 2 == 0 { &[uri.as_str()] } else { &[] };
+    shared.membership.set(playlist, holds.iter().copied());
+  }
+}
+
 pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instant) {
   super::edit::optimistic(snapshot, call, super::now::playing::known);
 }

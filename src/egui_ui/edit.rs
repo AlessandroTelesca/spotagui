@@ -94,6 +94,22 @@ pub fn optimistic(
       rename_node(&mut library.playlists, playlist, name);
       on_playlist(snapshot, playlist, |view| view.title = name.clone());
     }
+    Call::RemoveFromPlaylist { playlist, uris, .. } => on_playlist(snapshot, playlist, |view| {
+      let gone: Vec<usize> = view
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| track.uri.as_ref().is_some_and(|uri| uris.contains(uri)))
+        .map(|(at, _)| at)
+        .collect();
+      for at in gone.into_iter().rev() {
+        view.tracks.remove(at);
+        view.total = view.total.saturating_sub(1);
+      }
+      if let Some(positions) = view.positions.as_mut() {
+        *positions = (0..view.tracks.len()).collect();
+      }
+    }),
     Call::QueueNext(tracks) => {
       let queue = Arc::make_mut(&mut snapshot.queue);
       for track in tracks.iter().rev() {

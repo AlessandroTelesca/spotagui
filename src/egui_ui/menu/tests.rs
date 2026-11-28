@@ -494,3 +494,24 @@ fn removing_group_rows_from_the_queue_skips_the_engines_own_and_goes_last_first(
     .collect();
   assert_eq!(positions, [2, 1]);
 }
+
+#[test]
+fn a_checked_playlist_gives_the_track_up_a_partial_one_gets_the_rest_and_any_other_gets_all() {
+  use crate::egui_ui::cache::Mark;
+  let pick = |mark| draw::pick_for(mark, "p", "Mix", vec!["t:b".into()]);
+  assert!(matches!(pick(Mark::All), Act::RemoveFrom { .. }));
+  assert_eq!(
+    pick(Mark::Some),
+    Act::AddNew {
+      playlist: "p".into(),
+      uris: vec!["t:b".into()]
+    }
+  );
+  assert_eq!(pick(Mark::None), Act::AddTo("p".into()));
+  assert_eq!(pick(Mark::Unknown), Act::AddTo("p".into()));
+  let remove = Act::RemoveFrom {
+    playlist: "p".into(),
+    name: "Mix".into(),
+  };
+  assert!(draw::keeps_open(&remove, true) && !draw::keeps_open(&remove, false));
+}

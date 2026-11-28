@@ -40,6 +40,8 @@ pub enum PageKey {
   Mosaics,
   /// When each playlist was last played or opened here.
   Recents,
+  /// Which tracks each of the user's playlists holds, as hashes.
+  Membership,
   Playlist(String),
   Album(String),
   Artist(String),
@@ -77,6 +79,7 @@ impl PageKey {
       PageKey::Search => "search.json".into(),
       PageKey::Mosaics => "mosaics.json".into(),
       PageKey::Recents => "recents.json".into(),
+      PageKey::Membership => "membership.json".into(),
       PageKey::Playlist(id) => with_id("playlist", id),
       PageKey::Album(id) => with_id("album", id),
       PageKey::Artist(id) => with_id("artist", id),
