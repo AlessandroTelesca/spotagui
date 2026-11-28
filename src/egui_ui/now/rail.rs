@@ -216,9 +216,9 @@ fn line(
         tile,
         7.0,
       );
-      if crate::egui_ui::pages::playlist_manage::playlist_of(ui.ctx(), &card).is_some() {
+      if card.uri.starts_with("spotify:") {
         // The row's own menu: rename, describe, delete, "Open image".
-        crate::egui_ui::pages::playlist_manage::context_menu(&response, palette, &card);
+        crate::egui_ui::pages::card_menu::context_menu(&response, palette, &card);
       } else {
         image_menu(ui, palette, tile, card.image_url.as_deref(), &card.name);
       }

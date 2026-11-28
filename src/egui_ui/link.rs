@@ -90,6 +90,13 @@ pub enum Call {
   /// `App::request_track_details`: everything Spotify says about the track, for the Info dialog;
   /// the runtime also starts publishing it.
   TrackDetails { uri: String },
+  /// `App::move_library_item`: a playlist or folder of the library goes before `before`, else to
+  /// the end of folder `into`, else to the end of the top level.
+  MoveLibraryItem {
+    item: String,
+    before: Option<String>,
+    into: Option<String>,
+  },
   /// Takes these tracks out of a playlist, every occurrence of each (the removal by uri, which
   /// needs no position). Run by the runtime's own request, not by an `App` method.
   RemoveFromPlaylist {
@@ -185,6 +192,7 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
       app.note_display_changes();
     }
     Call::TrackDetails { uri } => app.request_track_details(&uri),
+    Call::MoveLibraryItem { item, before, into } => app.move_library_item(item, before, into),
     // The runtime runs this one itself (it is an async request): see `runtime::egui`.
     Call::RemoveFromPlaylist { .. } | Call::ForgetPlaylist { .. } => {}
   }

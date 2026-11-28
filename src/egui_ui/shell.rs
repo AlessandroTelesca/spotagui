@@ -270,6 +270,7 @@ impl State {
     at: Instant,
     out: &mut Vec<Command>,
   ) {
+    out.extend(crate::egui_ui::widgets::pending::take(ctx));
     let done = self.info.show(ctx, palette, view, covers);
     out.extend(done.commands);
     if let Some(card) = done.open {

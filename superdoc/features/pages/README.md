@@ -24,3 +24,4 @@ The pages of spotagui's content area (`src/egui_ui/pages/`, plus the context men
 - `src/egui_ui/pages/mod.rs` is the dispatcher: `State::open` / `back` / `forward` / `arrive` push the history, fade the page in once (0.22 s), send `Command::Restore` for a collection's saved snapshot and `Command::act(Action::Open(..))`, and refresh Home and Library at most once a minute (`Command::Load`). `Pick::{Open, Play}` is how cards report clicks.
 - Pages scroll in a `scroll` area with 20 px side insets (`SIDE`); every grid is nested vertical/horizontal boxes, never hand-placed positions.
 - A page's saved snapshot is shown stale until the engine answers (`Snapshot.stale`, `Snapshot.cached`); the [strip](strip.md)'s dot says so.
+- [card-menu.md](card-menu.md) — the right-click menu of cover cards: play, shuffle, save/follow, copy link, move a playlist to a folder.

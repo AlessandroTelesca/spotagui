@@ -149,7 +149,7 @@ pub fn tile(
   );
   // The menu hangs on the resting cover: a lifted rectangle would change its id mid-click.
   let resting = Rect::from_min_size(rect.min, vec2(width, width));
-  let managed = super::playlist_manage::playlist_of(ui.ctx(), card).is_some();
+  let managed = card.kind != CardKind::Folder && card.uri.starts_with("spotify:");
   cover_art(
     ui,
     palette,
@@ -161,7 +161,7 @@ pub fn tile(
   );
   if managed {
     // A playlist's right-click menu: rename, describe, delete, and "Open image" among them.
-    super::playlist_manage::context_menu(&response, palette, card);
+    super::card_menu::context_menu(&response, palette, card);
   }
   if card.pinned {
     let inset = if round { 4.0 } else { 8.0 };

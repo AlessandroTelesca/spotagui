@@ -7,6 +7,7 @@ mod cover;
 pub mod dnd;
 pub mod icons;
 mod kbd;
+pub mod pending;
 pub mod prefs;
 pub mod reorder;
 mod row;

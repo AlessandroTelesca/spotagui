@@ -151,6 +151,15 @@ pub fn optimistic(
     }),
     Call::ForgetPlaylist { uri } => forget_playlist(snapshot, uri),
     Call::TrackDetails { .. } => {}
+    Call::MoveLibraryItem { item, before, into } => {
+      let library = Arc::make_mut(&mut snapshot.library);
+      move_node(
+        &mut library.playlists,
+        item,
+        before.as_deref(),
+        into.as_deref(),
+      );
+    }
     Call::RemoveQueueEntry { uri, index } => {
       let queue = Arc::make_mut(&mut snapshot.queue);
       if let Some(at) = spotify_entry(queue, uri, *index) {
@@ -421,5 +430,142 @@ mod tests {
     assert_eq!(titles, ["a", "n", "b"]);
     assert_eq!(view.positions, Some(vec![0, 1, 2]));
     assert_eq!(view.total, 3);
+  }
+}
+
+/// Moves a node of the library tree the way `App::move_library_item` will: before `before` (into
+/// the folder that holds it), else to the end of folder `into`, else to the end of the top level.
+/// A folder never goes into itself or below itself; returns whether the tree changed.
+pub fn move_node(
+  tree: &mut Vec<crate::egui_ui::model::Node>,
+  item: &str,
+  before: Option<&str>,
+  into: Option<&str>,
+) -> bool {
+  use crate::egui_ui::model::Node;
+  fn find<'a>(n: &'a Node, uri: &str) -> Option<&'a Node> {
+    if n.card.uri == uri {
+      return Some(n);
+    }
+    n.children.iter().find_map(|c| find(c, uri))
+  }
+  fn take(nodes: &mut Vec<Node>, uri: &str) -> Option<Node> {
+    if let Some(at) = nodes.iter().position(|n| n.card.uri == uri) {
+      return Some(nodes.remove(at));
+    }
+    nodes.iter_mut().find_map(|n| take(&mut n.children, uri))
+  }
+  fn put(
+    nodes: &mut Vec<Node>,
+    node: &mut Option<Node>,
+    before: Option<&str>,
+    into: Option<&str>,
+  ) -> bool {
+    if let Some(target) = before {
+      if let Some(at) = nodes.iter().position(|n| n.card.uri == target) {
+        nodes.insert(at, node.take().expect("node"));
+        return true;
+      }
+    } else if let Some(folder) = into {
+      if let Some(f) = nodes.iter_mut().find(|n| n.card.uri == folder) {
+        f.children.push(node.take().expect("node"));
+        return true;
+      }
+    }
+    nodes
+      .iter_mut()
+      .any(|n| put(&mut n.children, node, before, into))
+  }
+  if before == Some(item) {
+    return false;
+  }
+  let Some(found) = tree.iter().find_map(|n| find(n, item)) else {
+    return false;
+  };
+  let blocked = |uri: &str| uri == item || found.children.iter().any(|c| find(c, uri).is_some());
+  if before.is_some_and(blocked) || into.is_some_and(blocked) {
+    return false;
+  }
+  let backup = tree.clone();
+  let mut node = take(tree, item);
+  let placed = if before.is_none() && into.is_none() {
+    tree.push(node.take().expect("node"));
+    true
+  } else {
+    put(tree, &mut node, before, into)
+  };
+  if !placed {
+    *tree = backup;
+  }
+  placed
+}
+
+#[cfg(test)]
+mod move_tests {
+  use super::*;
+  use crate::egui_ui::model::{Card, CardKind, Node};
+
+  fn n(uri: &str, kind: CardKind, children: Vec<Node>) -> Node {
+    Node {
+      card: Card {
+        kind,
+        uri: uri.into(),
+        name: uri.into(),
+        sub: String::new(),
+        image_url: None,
+        pinned: false,
+      },
+      children,
+    }
+  }
+  fn tree() -> Vec<Node> {
+    vec![
+      n("a", CardKind::Playlist, vec![]),
+      n(
+        "f",
+        CardKind::Folder,
+        vec![n("x", CardKind::Playlist, vec![])],
+      ),
+      n("b", CardKind::Playlist, vec![]),
+    ]
+  }
+  fn flat(nodes: &[Node]) -> String {
+    nodes
+      .iter()
+      .map(|n| {
+        if n.children.is_empty() {
+          n.card.uri.clone()
+        } else {
+          format!("{}[{}]", n.card.uri, flat(&n.children))
+        }
+      })
+      .collect::<Vec<_>>()
+      .join(",")
+  }
+
+  #[test]
+  fn a_move_lands_before_a_row_into_a_folder_or_at_the_end() {
+    let mut t = tree();
+    assert!(move_node(&mut t, "b", Some("a"), None));
+    assert_eq!(flat(&t), "b,a,f[x]");
+    let mut t = tree();
+    assert!(move_node(&mut t, "a", None, Some("f")));
+    assert_eq!(flat(&t), "f[x,a],b");
+    let mut t = tree();
+    assert!(move_node(&mut t, "x", Some("b"), None));
+    assert_eq!(flat(&t), "a,f,x,b");
+    let mut t = tree();
+    assert!(move_node(&mut t, "a", None, None));
+    assert_eq!(flat(&t), "f[x],b,a");
+  }
+
+  #[test]
+  fn a_folder_never_goes_into_itself_and_a_missing_row_changes_nothing() {
+    let mut t = tree();
+    assert!(!move_node(&mut t, "f", None, Some("f")));
+    assert!(!move_node(&mut t, "f", Some("x"), None));
+    assert!(!move_node(&mut t, "ghost", None, None));
+    assert!(!move_node(&mut t, "a", Some("ghost"), None));
+    assert_eq!(flat(&t), flat(&tree()));
   }
 }

@@ -15,14 +15,12 @@
 use super::name_dialog::{Answer, NameDialog};
 use crate::core::action::Action;
 use crate::egui_ui::link::{Call, Command};
-use crate::egui_ui::menu;
 use crate::egui_ui::model::{Cached, Card, CardKind, Collections, Kind, LibraryView, Snapshot};
 use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::widgets::{note_menu_click, open_image, prefs, Icon};
+use crate::egui_ui::widgets::{prefs, Icon};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, vec2, Align, Color32, Context, Frame, Id, Layout, Margin, Modal, PointerButton, Popup,
-  PopupCloseBehavior, Response, RichText, SetOpenCommand, Stroke, Ui,
+  self, vec2, Align, Color32, Context, Frame, Id, Layout, Margin, Modal, RichText, Stroke, Ui,
 };
 use std::sync::Arc;
 
@@ -69,7 +67,7 @@ impl Item {
     }
   }
 
-  fn ask(self, playlist: Playlist) -> Ask {
+  pub fn ask_for(self, playlist: Playlist) -> Ask {
     match self {
       Item::Rename => Ask::Rename(playlist),
       Item::Describe => Ask::Describe(playlist),
@@ -166,77 +164,13 @@ pub fn playlist_of(ctx: &Context, card: &Card) -> Option<Playlist> {
   })
 }
 
-/// The right-click menu of a playlist card or row: [`items`], each asking for its dialog. Does
-/// nothing for a card that is not a playlist.
-pub fn context_menu(response: &Response, palette: &Palette, card: &Card) {
-  let ctx = &response.ctx;
-  let Some(playlist) = playlist_of(ctx, card) else {
-    return;
-  };
-  let id = Popup::default_response_id(response);
-  let open = Popup::is_id_open(ctx, id);
-  // Read from the input, as the track menu does: a label inside the row may take the hover.
-  let secondary = response.contains_pointer()
-    && ctx.input(|input| input.pointer.button_clicked(PointerButton::Secondary));
-  let command = if secondary {
-    Some(SetOpenCommand::Bool(true))
-  } else if response.clicked() {
-    Some(SetOpenCommand::Bool(false))
-  } else {
-    None
-  };
-  if !open && command.is_none() {
-    return;
-  }
-  let palette = *palette;
-  Popup::menu(response)
-    .open_memory(command)
-    .at_pointer_fixed()
-    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-    .style(menu::popup_style(palette))
-    .gap(2.0)
-    .show(|ui| {
-      ui.set_width(menu::MENU_WIDTH);
-      for item in items(playlist.owned) {
-        let line = menu::menu_row(
-          ui,
-          &palette,
-          ui.scope_id().with(item.label()),
-          Some((item.icon(), palette.text_2)),
-          item.label(),
-          false,
-        );
-        if line.clicked() {
-          self::ask(ui.ctx(), item.ask(playlist.clone()));
-          note_menu_click(ui.ctx());
-          ui.close();
-        }
-      }
-      if let Some(url) = card.image_url.as_deref().filter(|url| !url.is_empty()) {
-        let line = menu::menu_row(
-          ui,
-          &palette,
-          ui.scope_id().with("open-image"),
-          Some((Icon::Expand, palette.text_2)),
-          "Open image",
-          false,
-        );
-        if line.clicked() {
-          open_image(ui.ctx(), url, &card.name);
-          note_menu_click(ui.ctx());
-          ui.close();
-        }
-      }
-    });
-}
-
 /// The same lines for the page's own "…" menu, drawn by the page in its popup: `rows` gets each
 /// item to draw (true when clicked).
 pub fn page_items(ctx: &Context, playlist: &Playlist, mut row: impl FnMut(Item) -> bool) -> bool {
   let mut clicked = false;
   for item in items(playlist.owned) {
     if row(item) {
-      self::ask(ctx, item.ask(playlist.clone()));
+      self::ask(ctx, item.ask_for(playlist.clone()));
       clicked = true;
     }
   }
@@ -578,4 +512,11 @@ mod tests {
     assert!(playlist_of(&ctx, &card("spotify:album:a", CardKind::Album)).is_none());
     assert!(playlist_of(&ctx, &card("spotify:user:me:folder:f", CardKind::Folder)).is_none());
   }
+}
+
+/// The library as the window last shared it (for menus that list folders).
+pub fn library(ctx: &Context) -> Option<Arc<LibraryView>> {
+  ctx
+    .data(|data| data.get_temp::<Known>(known_id()))
+    .map(|known| known.library)
 }

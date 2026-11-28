@@ -4,6 +4,7 @@
 
 mod artist;
 mod card;
+pub(crate) mod card_menu;
 mod collection;
 pub mod fullscreen;
 mod home;
