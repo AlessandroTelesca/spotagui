@@ -102,7 +102,7 @@ pub fn track_row(
       ui.add_space(6.0);
       ui.add(
         egui::Label::new(
-          RichText::new(&row.title)
+          RichText::new(crate::egui_ui::glyphs::readable(&row.title))
             .font(style::medium(13.3))
             .color(palette.text),
         )

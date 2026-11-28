@@ -14,6 +14,7 @@ use crate::core::action::{Action, ListTarget};
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::catalogue::count_label;
 use crate::egui_ui::collections::page_key;
+use crate::egui_ui::glyphs;
 use crate::egui_ui::link::Command;
 use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
@@ -588,8 +589,13 @@ fn describe(
   if text.trim().is_empty() {
     return None;
   }
-  let mut job =
-    egui::text::LayoutJob::simple(text.trim().to_owned(), font.clone(), Color32::WHITE, width);
+  // PLACEHOLDER: the colour is the one the caller paints with (muted), not baked in white.
+  let mut job = egui::text::LayoutJob::simple(
+    text.trim().to_owned(),
+    font.clone(),
+    Color32::PLACEHOLDER,
+    width,
+  );
   job.wrap.max_rows = DESCRIPTION_LINES;
   job.wrap.break_anywhere = false;
   Some(ui.painter().layout_job(job))
@@ -607,7 +613,7 @@ fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: boo
       .y
   };
   // `h1{line-height:.95; margin:6px 0 10px}`: the box is 0.95 of the font size per line.
-  let title_h = height(&hero.title, &title_font);
+  let title_h = height(&glyphs::readable(&hero.title), &title_font);
   let lines = (title_h / title_font.size).round().max(1.0);
   let title_box = lines * title_font.size * 0.95;
   let description_font = style::regular(13.0);
@@ -632,9 +638,12 @@ fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: boo
     );
     ui.add_space(6.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, title_box), Sense::hover());
-    let galley = ui
-      .painter()
-      .layout(hero.title.clone(), title_font, palette.text, width);
+    let galley = ui.painter().layout(
+      glyphs::readable(&hero.title).into_owned(),
+      title_font,
+      palette.text,
+      width,
+    );
     // The line box is shorter than the glyphs: centre the text in it.
     let dy = (title_box - galley.size().y) / 2.0;
     ui.painter()

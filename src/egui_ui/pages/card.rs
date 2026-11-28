@@ -2,9 +2,10 @@
 //! and `.mcard` (a wide card for the made-for-you shelves), and the grid that lays them out.
 
 use crate::egui_ui::cache::{Covers, Size};
+use crate::egui_ui::glyphs::readable;
 use crate::egui_ui::model::{Card, CardKind};
 use crate::egui_ui::style::{self, mix, Palette};
-use crate::egui_ui::widgets::{image_menu, paint_cover, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{image_menu, menu_took_click, paint_cover, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
   self, pos2, vec2, Color32, Id, Label, Layout, Rect, RichText, Sense, Shape, Ui, UiBuilder,
@@ -139,7 +140,9 @@ pub fn tile(
     }
     .as_shape(cover, radius),
   );
-  cover_art(ui, palette, covers, card, cover, radius);
+  // The menu hangs on the resting cover: a lifted rectangle would change its id mid-click.
+  let resting = Rect::from_min_size(rect.min, vec2(width, width));
+  cover_art(ui, palette, covers, card, cover, resting, radius);
   if card.pinned {
     let inset = if round { 4.0 } else { 8.0 };
     let centre = cover.min + vec2(inset + 12.0, inset + 12.0);
@@ -152,7 +155,7 @@ pub fn tile(
     );
   }
   let mut out = Out {
-    open: response.clicked(),
+    open: response.clicked() && !menu_took_click(ui.ctx()),
     play: false,
   };
   if card.kind != CardKind::Folder && button_t > 0.01 {
@@ -183,7 +186,7 @@ pub fn tile(
   inner.spacing_mut().item_spacing.y = 0.0;
   inner.add(
     Label::new(
-      RichText::new(&card.name)
+      RichText::new(readable(&card.name))
         .font(style::semibold(look.name_size()))
         .color(palette.text),
     )
@@ -203,7 +206,15 @@ pub fn tile(
 }
 
 /// The card's cover; a folder has none and shows its glyph on the flat fill.
-fn cover_art(ui: &Ui, palette: &Palette, covers: &Covers, card: &Card, rect: Rect, radius: f32) {
+fn cover_art(
+  ui: &Ui,
+  palette: &Palette,
+  covers: &Covers,
+  card: &Card,
+  rect: Rect,
+  menu_rect: Rect,
+  radius: f32,
+) {
   paint_cover(
     ui,
     palette,
@@ -213,7 +224,13 @@ fn cover_art(ui: &Ui, palette: &Palette, covers: &Covers, card: &Card, rect: Rec
     rect,
     radius,
   );
-  image_menu(ui, palette, rect, card.image_url.as_deref(), &card.name);
+  image_menu(
+    ui,
+    palette,
+    menu_rect,
+    card.image_url.as_deref(),
+    &card.name,
+  );
   if card.image_url.is_none() {
     let glyph = match card.kind {
       CardKind::Folder => Some(Icon::Folder),
@@ -397,7 +414,7 @@ pub fn wide(
     );
   }
   let mut out = Out {
-    open: response.clicked(),
+    open: response.clicked() && !menu_took_click(ui.ctx()),
     play: false,
   };
   let button = Rect::from_center_size(
@@ -421,7 +438,7 @@ pub fn wide(
   inner.add_space(((text.height() - 40.0) / 2.0).max(0.0));
   inner.add(
     Label::new(
-      RichText::new(&card.name)
+      RichText::new(readable(&card.name))
         .font(style::semibold(14.7))
         .color(palette.text),
     )

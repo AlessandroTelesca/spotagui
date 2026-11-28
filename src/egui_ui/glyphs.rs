@@ -71,7 +71,35 @@ const WALK_DEPTH: usize = 4;
 /// Installs the provider. Cheap: it only stores the folder list; nothing is read until a
 /// character is missing.
 pub fn install(ctx: &Context) {
-  ctx.add_font_provider(Arc::new(SystemFallback::new(standard_folders())));
+  let fallback = Arc::new(SystemFallback::new(standard_folders()));
+  let _ = INSTALLED.set(Arc::clone(&fallback));
+  ctx.add_font_provider(fallback);
+}
+
+/// The installed provider, so a title can ask whether the system has a glyph for it.
+static INSTALLED: OnceLock<Arc<SystemFallback>> = OnceLock::new();
+
+/// A title as it should be drawn: itself, except that a title made only of emoji no font here
+/// has (which draws as nothing) shows a neutral "•", so a row is never an empty line.
+/// *Why:* an empty title is worse than a placeholder mark; with other text the emoji just
+/// vanish and the text stays.
+pub fn readable(title: &str) -> std::borrow::Cow<'_, str> {
+  let installed = INSTALLED.get().map(Arc::as_ref);
+  readable_with(title, |c| installed.is_some_and(|f| f.covers(c)))
+}
+
+/// [`readable`] over a lookup of what the system fonts cover, so a test needs no fonts.
+fn readable_with(title: &str, covered: impl Fn(char) -> bool) -> std::borrow::Cow<'_, str> {
+  let joiner = |c: char| matches!(c, '\u{200D}' | '\u{20E3}');
+  let blank = |c: char| c.is_whitespace() || blankable(c) || joiner(c);
+  let visible = title.chars().any(|c| !c.is_whitespace());
+  // Joiners and variation selectors sit in most fonts without drawing anything: they say
+  // nothing about whether the emoji itself can be drawn.
+  let shapes = |c: char| !c.is_whitespace() && !joiner(c) && !matches!(c, '\u{FE00}'..='\u{FE0F}');
+  if visible && title.chars().all(blank) && !title.chars().any(|c| shapes(c) && covered(c)) {
+    return "\u{2022}".into();
+  }
+  title.into()
 }
 
 /// The folders system fonts live in on this platform, user folders included.
@@ -126,6 +154,14 @@ impl SystemFallback {
     self
       .found
       .get_or_init(|| find_files(&self.folders, CANDIDATES))
+  }
+
+  /// Whether one of the system fonts in the list has `c`.
+  fn covers(&self, c: char) -> bool {
+    self
+      .files()
+      .iter()
+      .any(|path| self.table(path).is_some_and(|table| cmap_covers(&table, c)))
   }
 
   fn table(&self, path: &Path) -> Option<Arc<Vec<u8>>> {
@@ -423,6 +459,38 @@ mod tests {
     let path = dir.path().join("font.ttf");
     std::fs::write(&path, bytes).unwrap();
     read_cmap(&path).expect("a cmap")
+  }
+
+  #[test]
+  fn a_title_of_only_uncovered_emoji_shows_a_bullet_and_any_other_title_stays() {
+    let none = |_: char| false;
+    assert_eq!(readable_with("\u{1F410}", none), "\u{2022}");
+    assert_eq!(
+      readable_with("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", none),
+      "\u{2022}"
+    );
+    assert_eq!(readable_with("\u{1F1E9}\u{1F1EA}", none), "\u{2022}");
+    assert_eq!(
+      readable_with("daylist \u{1F410}", none),
+      "daylist \u{1F410}"
+    );
+    assert_eq!(readable_with("2", none), "2");
+    assert_eq!(readable_with("", none), "");
+    assert_eq!(readable_with("  ", none), "  ");
+  }
+
+  #[test]
+  fn a_joiner_a_font_happens_to_have_does_not_keep_an_uncovered_emoji_title() {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    assert_eq!(
+      readable_with(family, |c| c == '\u{200D}' || c == '\u{FE0F}'),
+      "\u{2022}"
+    );
+  }
+
+  #[test]
+  fn a_title_of_emoji_a_system_font_has_is_left_alone() {
+    assert_eq!(readable_with("\u{1F410}", |_| true), "\u{1F410}");
   }
 
   #[test]

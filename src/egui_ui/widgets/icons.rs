@@ -2,7 +2,7 @@
 //! round caps). Painted by `svg`; parsed once per icon.
 
 use super::svg::{self, Parsed, Part};
-use eframe::egui::{Color32, Painter, Rect};
+use eframe::egui::{pos2, Color32, Painter, Pos2, Rect};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +201,15 @@ fn more_paths(centre: f32) -> [String; 3] {
   })
 }
 
+/// The three dot centres of "More options" inside `rect`, on the pixel grid of `ppp` pixels per
+/// point: the middle one on the centre, the others a whole number of pixels either side.
+fn more_dots(rect: Rect, ppp: f32) -> [Pos2; 3] {
+  let snap = |v: f32| (v * ppp).round() / ppp;
+  let pitch = snap(DOT_PITCH * rect.width() / 24.0).max(1.0 / ppp);
+  let centre = pos2(snap(rect.center().x), snap(rect.center().y));
+  [-1.0f32, 0.0, 1.0].map(|n| pos2(centre.x + n * pitch, centre.y))
+}
+
 fn more() -> &'static [String; 3] {
   static MORE: OnceLock<[String; 3]> = OnceLock::new();
   MORE.get_or_init(|| more_paths(12.0))
@@ -307,6 +316,15 @@ impl Icon {
 
   /// Paints the icon into the square `rect` (the mock sets its size by CSS, e.g. 20 px).
   pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+    if self == Icon::More {
+      // Dots on a pixel grid: their gaps stay equal on screen (a path would land 5 and 6 pixels
+      // apart at a fractional position).
+      let r = DOT_RADIUS * rect.width() / 24.0;
+      for centre in more_dots(rect, painter.ctx().pixels_per_point()) {
+        painter.circle_filled(centre, r, color);
+      }
+      return;
+    }
     for part in self.parsed() {
       svg::paint(painter, rect, part, color);
     }
@@ -370,6 +388,23 @@ mod tests {
     };
     assert!((range(|p| p.x) - 12.0).abs() < 0.02);
     assert!((range(|p| p.y) - 12.0).abs() < 0.02);
+  }
+
+  #[test]
+  fn the_painted_dots_are_a_whole_number_of_pixels_apart_wherever_the_icon_sits() {
+    for ppp in [1.0f32, 1.25, 2.0] {
+      for offset in [0.0f32, 0.3, 0.5, 0.77] {
+        let rect = Rect::from_min_size(
+          pos2(100.0 + offset, 40.0 + offset),
+          eframe::egui::vec2(20.0, 20.0),
+        );
+        let [a, b, c] = more_dots(rect, ppp);
+        let gaps = ((b.x - a.x) * ppp, (c.x - b.x) * ppp);
+        assert!((gaps.0 - gaps.1).abs() < 1e-3, "{gaps:?} at {ppp}");
+        assert!((gaps.0 - gaps.0.round()).abs() < 1e-3, "{gaps:?} at {ppp}");
+        assert!(a.y == b.y && b.y == c.y);
+      }
+    }
   }
 
   #[test]

@@ -33,7 +33,14 @@ Add the variant to `Icon` and to `ALL` (the count `[Icon; 34]` must match) and g
 ## More options dots and colour emoji
 
 - `Icon::More` is generated (`icons.rs:more_paths`: three 48-point circles, equal size and gap,
-  centred; test pins it), not a copied path.
+  centred; test pins it), not a copied path, but it is painted as three discs on the pixel grid
+  (`icons.rs:more_dots`, used by `Icon::paint`). *Why:* the path landed at fractional pixels, so
+  the gaps showed as 5 and 6 pixels on screen; the gap is now a whole number of pixels.
+- A menu hangs on a rectangle that does not move: `image_menu` derives its popup id from the
+  rectangle, so a card passes its resting cover, not the hover-lifted one (the lift's 2 points
+  changed the id mid-click and closed the menu before the click reached its line).
+- The one-line image menu ("Open image" / "Download image", `cover.rs:one_line_menu`) is set to
+  `MENU_WIDTH`; with only a minimum it stretched over the window.
 - Colour emoji: egui 0.37 renders only outline glyphs, and a colour-only font gives a white
   block. `glyphs.rs:blank_font` offers a zero-width blank glyph for emoji-range characters no
   system font covers, so no box shows; `CANDIDATES` also lists NotoEmoji (mono), Symbola,
@@ -49,6 +56,7 @@ Add the variant to `Icon` and to `ALL` (the count `[Icon; 34]` must match) and g
 Inter has no block elements, CJK or emoji; Instrument Serif (the lyrics) has no "♪" either, and egui's bundled fonts (`eframe` is built with `default_fonts`, and `style.rs` keeps them behind each embedded font) miss those too, so a character with no glyph drew the hollow box. `glyphs::install` (called in `mod.rs` right after `style::install`) adds a discovering `FontProvider` to the context: egui asks it once per (family, character) that no installed font has. The provider answers with the first system font whose `cmap` has the character, appended after the embedded fonts and egui's own (`FontPriority::Lowest` for the family asked, proportional or the serif), so normal text renders exactly as before.
 
 - Nothing is read at startup. The first miss walks the standard font folders (`/usr/share/fonts`, `/usr/local/share/fonts`, the user's `fonts` folder and `~/.fonts` on Linux; the system and user folders on macOS; `%WINDIR%\Fonts` on Windows, depth 4) for a short list of well-known file names (`CANDIDATES`: Noto Sans Symbols/Symbols 2, Noto Music, Noto Sans Math, DejaVu Sans, Noto Emoji, Segoe UI Symbol, Apple Symbols, the Noto Sans CJK/JP collection and other CJK fallbacks, Noto Sans and a few scripts), reads only the `cmap` table of each candidate (format 4 and 12) and loads the one file that covers the character. A missing file is skipped silently; with none installed the box stays as it did.
+- `glyphs::readable(title)` is what titles are drawn through (cards, track rows, the hero): a title made only of emoji that no font here has would be empty, so it shows "•"; a title with other text keeps its text and the emoji vanish. *Why:* an empty line is worse than a placeholder mark. It asks the installed provider whether a system font covers the character (`SystemFallback::covers`).
 - Colour emoji fonts (Noto Color Emoji) are not in the list: egui draws monochrome outlines only; emoji come from egui's bundled monochrome one or a Noto Emoji file when present.
 - No new asset, no new dependency (the `system_fonts` feature of `eframe` is not enabled in `Cargo.toml`; this is its small stand-in).
 

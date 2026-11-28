@@ -6,6 +6,7 @@
 
 use crate::core::action::Action;
 use crate::egui_ui::cache::{Covers, Size};
+use crate::egui_ui::glyphs;
 use crate::egui_ui::link::Command;
 use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
@@ -524,7 +525,7 @@ fn row(
     ui,
     words,
     -9.0,
-    line.title,
+    &glyphs::readable(line.title),
     style::medium(13.3),
     title_colour,
     Align::Min,

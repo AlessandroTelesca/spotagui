@@ -142,7 +142,7 @@ fn one_line_menu(response: &Response, palette: &Palette, label: &str, icon: Icon
     .style(popup_style(palette))
     .gap(2.0)
     .show(|ui| {
-      ui.set_min_width(MENU_WIDTH);
+      ui.set_width(MENU_WIDTH);
       menu_row(
         ui,
         &palette,
@@ -176,7 +176,21 @@ pub fn image_menu(ui: &Ui, palette: &Palette, rect: Rect, url: Option<&str>, nam
   let response = ui.interact(rect, id, Sense::hover());
   if one_line_menu(&response, palette, "Open image", Icon::Expand) {
     open_image(ui.ctx(), url, name);
+    // The card under the menu must not also take the click (it would open its page).
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|data| data.insert_temp(took_click_id(), pass));
   }
+}
+
+fn took_click_id() -> Id {
+  Id::new("image-menu-took-click")
+}
+
+/// Whether the image menu's line took the click of this pass, so a card around the cover does
+/// not also count it as an open.
+pub fn menu_took_click(ctx: &Context) -> bool {
+  let pass = ctx.cumulative_pass_nr();
+  ctx.data(|data| data.get_temp::<u64>(took_click_id())) == Some(pass)
 }
 
 /// The text the save's answer shows.
@@ -295,7 +309,7 @@ pub fn viewer(ctx: &Context, palette: &Palette, covers: &Covers) {
       // Registered after the background, so a click on the picture never reaches it.
       let on_picture = ui.interact(picture, viewing_id().with("picture"), Sense::click());
       download = one_line_menu(&on_picture, palette, "Download image", Icon::Down);
-      close = background.clicked();
+      close = background.clicked() && !download;
       if let Some((text, _)) = &viewing.status {
         let galley = ui
           .painter()
