@@ -465,6 +465,15 @@ async fn serve_until_quit(
           app.audio_capture_active,
           now,
         );
+        // The Reactive glow asks the analyzer for a lighter smoothing while it is on screen; the
+        // Bars and the Smooth glow keep the standard one.
+        #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+        crate::infra::audio::set_noise_reduction(
+          shared
+            .viz
+            .wants_fast_filter(now)
+            .then_some(viz::REACTIVE_NOISE_REDUCTION),
+        );
         let need = feed.wants_capture(available, now).then_some(VizNeed::Samples);
         driver.tick(&mut app, now - last_tick, tick_env(now, need));
         sync_volume(&mut app, &mut volume_watch, &mut stream_gain, now);
@@ -927,12 +936,18 @@ fn probe_viz(seconds: u64) -> Result<()> {
   let began = Instant::now();
   let mut last_line = began;
   let (mut peak, mut sums, mut reads) = (0.0_f32, [0.0_f32; 3], 0_u32);
+  // The old thirds of the mirrored bars, for comparison with the true bands.
+  let mut thirds_sum = [0.0_f32; 3];
   let mut seen_audio = false;
   while began.elapsed() < Duration::from_secs(seconds) {
     std::thread::sleep(VIZ_FRAME);
     let now = Instant::now();
     if let Some(spectrum) = capture.as_ref().and_then(|c| c.get_spectrum(BARS)) {
-      let bands = viz::fold_bands(&spectrum.bands);
+      let bands = viz::fold_spectrum(&spectrum.bands);
+      let thirds = viz::fold_bands(&spectrum.bands);
+      for (sum, third) in thirds_sum.iter_mut().zip(thirds) {
+        *sum += third;
+      }
       peak = peak.max(spectrum.bands.iter().copied().fold(0.0, f32::max));
       for (sum, band) in sums.iter_mut().zip(bands) {
         *sum += band;
@@ -950,7 +965,8 @@ fn probe_viz(seconds: u64) -> Result<()> {
       };
       seen_audio |= peak > 0.001;
       println!(
-        "[probe-viz] t={:>2}s capture={} peak={:.3} bass={:.3} mids={:.3} highs={:.3} reads={}",
+        "[probe-viz] t={:>2}s capture={} peak={:.3} bass={:.3} mids={:.3} highs={:.3} reads={} \
+         (calm thirds of the mirrored bars: {:.3} {:.3} {:.3})",
         began.elapsed().as_secs(),
         if capture.as_ref().is_some_and(|c| c.is_active()) {
           "open"
@@ -962,8 +978,11 @@ fn probe_viz(seconds: u64) -> Result<()> {
         mean(1),
         mean(2),
         reads,
+        thirds_sum[0] / reads.max(1) as f32,
+        thirds_sum[1] / reads.max(1) as f32,
+        thirds_sum[2] / reads.max(1) as f32,
       );
-      (peak, sums, reads) = (0.0, [0.0; 3], 0);
+      (peak, sums, reads, thirds_sum) = (0.0, [0.0; 3], 0, [0.0; 3]);
     }
   }
   let opened = capture.is_some();

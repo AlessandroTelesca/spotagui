@@ -99,7 +99,7 @@ pub use analyzer::RecentAudio;
 pub use analyzer::SpectrumData;
 #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
 #[allow(unused_imports)]
-pub use analyzer::{input_probe, normalise_input};
+pub use analyzer::{input_probe, normalise_input, set_noise_reduction};
 
 // Fallback types when no audio-viz feature is enabled
 #[cfg(not(any(

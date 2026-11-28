@@ -467,6 +467,12 @@ pub const COMMANDS: &[(&str, &str, Icon, Cmd)] = &[
     Cmd::VizStyle,
   ),
   (
+    "Cycle glow style",
+    "Smooth / Reactive / Static",
+    Icon::Visualizer,
+    Cmd::GlowStyle,
+  ),
+  (
     "Fullscreen view",
     "Fullscreen glow, clock and lyrics",
     Icon::Expand,

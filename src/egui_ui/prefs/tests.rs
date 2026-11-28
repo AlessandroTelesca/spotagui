@@ -1,7 +1,7 @@
 use super::*;
 use crate::egui_ui::model::{ChoiceOption, Phase};
 use crate::egui_ui::offline;
-use crate::egui_ui::settings::{Colouring, VizSmoothing, VizStyle};
+use crate::egui_ui::settings::{Colouring, GlowStyle, VizSmoothing, VizStyle};
 use eframe::egui::epaint::Shape;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use std::sync::Arc;
@@ -30,6 +30,7 @@ struct Harness {
   offset_ms: i64,
   viz_style: VizStyle,
   smoothing: VizSmoothing,
+  glow_style: GlowStyle,
   page: Page,
   resolved: Resolved,
   texts: Vec<(String, Rect)>,
@@ -61,6 +62,7 @@ impl Harness {
       offset_ms: 0,
       viz_style: VizStyle::Bars,
       smoothing: VizSmoothing::Medium,
+      glow_style: GlowStyle::Smooth,
       page: Page::Home,
       resolved: Resolved::default(),
       texts: Vec::new(),
@@ -100,6 +102,7 @@ impl Harness {
         lyrics_offset_ms: self.offset_ms,
         viz_style: self.viz_style,
         smoothing: self.smoothing,
+        glow_style: self.glow_style,
         page: &self.page,
         folders_first: true,
         resolved: self.resolved,
@@ -193,6 +196,7 @@ fn placement(view: &Snapshot) -> Vec<(String, Tab)> {
     ("Colour amount".into(), Tab::Appearance),
     ("Default visualizer".into(), Tab::Appearance),
     ("Visualizer smoothing".into(), Tab::Appearance),
+    ("Glow style".into(), Tab::Appearance),
     ("Lyrics timing".into(), Tab::Appearance),
     ("Scroll speed".into(), Tab::Appearance),
     ("Folders first".into(), Tab::Library),
@@ -893,6 +897,24 @@ fn a_click_on_a_smoothing_step_asks_for_it() {
 }
 
 #[test]
+fn a_click_on_a_glow_style_asks_for_it_and_the_current_one_stays_marked() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  assert!(h.has("Glow style"));
+  let reactive = h.text("Reactive").unwrap().center();
+  assert_eq!(
+    h.click(reactive),
+    vec![Command::GlowStyle(GlowStyle::Reactive)]
+  );
+  h.glow_style = GlowStyle::Reactive;
+  h.settle();
+  let still = h.text("Static").unwrap().center();
+  assert_eq!(h.click(still), vec![Command::GlowStyle(GlowStyle::Static)]);
+  let smooth = h.text("Smooth").unwrap().center();
+  assert_eq!(h.click(smooth), vec![Command::GlowStyle(GlowStyle::Smooth)]);
+}
+
+#[test]
 fn the_smoothing_control_sits_on_its_labels_line_like_the_other_rows() {
   let mut h = Harness::new(snapshot(&[]));
   h.settle();
@@ -934,6 +956,7 @@ fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its
       lyrics_offset_ms: h.offset_ms,
       viz_style: h.viz_style,
       smoothing: h.smoothing,
+      glow_style: h.glow_style,
       page: &h.page,
       folders_first: true,
       resolved: h.resolved,
@@ -958,6 +981,8 @@ fn at_the_narrowest_normal_window_no_control_wraps_under_its_label_on_any_tab() 
     ("Default visualizer", "Glow"),
     ("Visualizer smoothing", "Low"),
     ("Visualizer smoothing", "High"),
+    ("Glow style", "Reactive"),
+    ("Glow style", "Static"),
     ("Dynamic colouring", "Playlist first"),
   ] {
     let (label, control) = (h.text(label).unwrap(), h.text(control).unwrap());

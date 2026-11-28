@@ -36,6 +36,10 @@ pub enum Command {
   ToggleVizStyle,
   /// How calmly the visualizer follows the music, spotagui's own setting.
   VizSmoothing(super::settings::VizSmoothing),
+  /// How the glow reacts to the music, spotagui's own setting.
+  GlowStyle(super::settings::GlowStyle),
+  /// The next glow style (the omnibox command).
+  CycleGlowStyle,
   /// The top of the volume slider in percent of the engine's, spotagui's own setting.
   MaxVolume(u8),
   /// How far the wheel scrolls, in percent of the standard speed, spotagui's own setting.

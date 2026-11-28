@@ -18,7 +18,7 @@ pub(crate) mod playlist_manage;
 pub mod strip;
 mod table;
 pub(crate) mod track_info;
-mod visualizer;
+pub(crate) mod visualizer;
 
 #[cfg(test)]
 pub use collection::content_of;

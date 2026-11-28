@@ -100,14 +100,42 @@ impl Default for Points {
 }
 
 impl Points {
+  /// One frame with the calm easing (the Smooth style).
   pub fn step(&mut self, bands: &[f32; 3], phi: f32, dt: f32, smoothing: f32) {
-    let tau = POINT_TAU * smoothing.max(0.0);
+    self.step_with(bands, phi, dt, smoothing, POINT_TAU);
+  }
+
+  /// One frame with `base_tau` as the easing time constant before the smoothing setting scales it.
+  pub fn step_with(&mut self, bands: &[f32; 3], phi: f32, dt: f32, smoothing: f32, base_tau: f32) {
+    let tau = base_tau * smoothing.max(0.0);
     for ((_, _, angle), (intensity, weights)) in POINTS.iter().zip(&mut self.state) {
       let (want, want_weights) = target(*angle, phi, bands);
       *intensity = approach(*intensity, want, dt, tau);
       for (w, to) in weights.iter_mut().zip(want_weights) {
         *w = approach(*w, to, dt, tau);
       }
+    }
+  }
+}
+
+impl Points {
+  /// The weights of the three tints at point `index` (a test's window onto the easing).
+  #[cfg(test)]
+  pub(crate) fn weights_of(&self, index: usize) -> [f32; 3] {
+    self.state[index].1
+  }
+}
+
+/// The bands, and the angle of the tints, the Static style rests at: a calm level, none of the
+/// three tints missing, the tints a little round from where the page starts.
+const STATIC_BANDS: [f32; 3] = [0.25, 0.12, 0.09];
+const STATIC_PHI: f32 = 30.0;
+
+impl Points {
+  /// The Static style: every point at its target for the fixed calm level and position.
+  pub fn rest(&mut self) {
+    for ((_, _, angle), point) in POINTS.iter().zip(&mut self.state) {
+      *point = target(*angle, STATIC_PHI, &STATIC_BANDS);
     }
   }
 }
@@ -345,6 +373,45 @@ mod tests {
         );
       }
     }
+  }
+
+  #[test]
+  fn the_quick_easing_reaches_a_target_in_a_few_frames_where_the_calm_one_does_not() {
+    let bands = [0.9, 0.5, 0.3];
+    let (mut quick, mut calm) = (Points::default(), Points::default());
+    for _ in 0..6 {
+      quick.step_with(
+        &bands,
+        80.0,
+        1.0 / 60.0,
+        1.0,
+        crate::egui_ui::viz::POINT_TAU_REACTIVE,
+      );
+      calm.step(&bands, 80.0, 1.0 / 60.0, 1.0);
+    }
+    let want = target(POINTS[0].2, 80.0, &bands).0;
+    let miss = |p: &Points| (p.state[0].0 - want).abs();
+    assert!(
+      miss(&quick) < miss(&calm) * 0.3,
+      "{} {}",
+      miss(&quick),
+      miss(&calm)
+    );
+  }
+
+  #[test]
+  fn the_static_rest_is_one_fixed_picture_with_every_tint_present() {
+    let (mut a, mut b) = (Points::default(), Points::default());
+    a.rest();
+    b.step(&[1.0; 3], 200.0, 0.05, 1.0);
+    b.rest();
+    assert_eq!(a, b, "the rest does not depend on what came before");
+    for (intensity, weights) in &a.state {
+      assert!((0.0..=1.0).contains(intensity));
+      assert!(weights.iter().all(|w| *w > 0.05), "{weights:?}");
+    }
+    // The points differ from each other (the tints are over them unevenly), so it is not flat.
+    assert!(a.state[0].1 != a.state[4].1);
   }
 
   #[test]

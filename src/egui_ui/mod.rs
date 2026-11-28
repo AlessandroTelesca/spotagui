@@ -489,6 +489,16 @@ impl Window {
             .update(|settings| settings.viz_smoothing = smoothing);
           ctx.request_repaint();
         }
+        Command::GlowStyle(style) => {
+          self.settings.update(|settings| settings.glow_style = style);
+          ctx.request_repaint();
+        }
+        Command::CycleGlowStyle => {
+          self
+            .settings
+            .update(|settings| settings.glow_style = settings.glow_style.next());
+          ctx.request_repaint();
+        }
         Command::MaxVolume(percent) => {
           // The runtime sees the new cap on its next tick and sends the current volume again.
           self
@@ -635,6 +645,7 @@ impl eframe::App for Window {
       slot: &self.link.shared.viz,
       style: settings.viz_style,
       smoothing: settings.viz_smoothing,
+      glow: settings.glow_style,
       synthetic: self.offline.then(offline::viz_source),
     };
     let commands = shell::show(

@@ -15,7 +15,7 @@ use super::link::Command;
 use super::model::{RowValue, SettingRow, Snapshot};
 use super::nav::Page;
 use super::pages::{lyrics_sync, lyrics_timing};
-use super::settings::{ColourAmount, Colouring, VizSmoothing, VizStyle};
+use super::settings::{ColourAmount, Colouring, GlowStyle, VizSmoothing, VizStyle};
 use super::soloist;
 use super::style::{self, Palette};
 use super::theme::Resolved;
@@ -109,6 +109,7 @@ pub struct Env<'a> {
   pub lyrics_offset_ms: i64,
   pub viz_style: VizStyle,
   pub smoothing: VizSmoothing,
+  pub glow_style: GlowStyle,
   pub page: &'a Page,
   /// The Library lists folders first.
   pub folders_first: bool,
@@ -433,6 +434,7 @@ fn tab_content(
       colour_rows(ui, view, palette, env, &mut out.commands);
       viz_row(ui, palette, env, &mut out.commands);
       smoothing_row(ui, palette, env, &mut out.commands);
+      glow_style_row(ui, palette, env, &mut out.commands);
       lyrics_row(ui, palette, env, &mut out.commands);
       scroll_row(ui, palette, &mut out.commands);
     }
@@ -720,6 +722,37 @@ fn smoothing_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<C
           .find(|each| each.name() == raw)
         {
           commands.push(Command::VizSmoothing(each));
+        }
+      }
+    },
+  );
+}
+
+/// How the glow reacts: the calm look it shipped with, the quick one, or none at all.
+fn glow_style_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command>) {
+  let options = GlowStyle::ALL.map(|each| (each.name().to_owned(), each.name().to_owned()));
+  let room = prefs::control_room(ui.available_width());
+  let width = prefs::segmented_width(ui, &options).min(room);
+  prefs::row(
+    ui,
+    palette,
+    "Glow style",
+    "Smooth is calm, Reactive follows each beat, Static does not move (and listens to nothing).",
+    &[],
+    width,
+    |ui| {
+      let picked = prefs::segmented_within(
+        ui,
+        palette,
+        &options,
+        env.glow_style.name(),
+        true,
+        Id::unique("prefs-glow-style"),
+        room,
+      );
+      if let Some(raw) = picked {
+        if let Some(each) = GlowStyle::ALL.into_iter().find(|each| each.name() == raw) {
+          commands.push(Command::GlowStyle(each));
         }
       }
     },

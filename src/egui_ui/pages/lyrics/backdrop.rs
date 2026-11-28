@@ -56,6 +56,8 @@ pub struct Backdrop {
   /// slow repaint or a pause never makes the cover jump.
   drift_clock: f64,
   last_frame: Option<f64>,
+  /// The cover stays where it is (the Static glow style: nothing moves, so nothing repaints).
+  frozen: bool,
 }
 
 impl Backdrop {
@@ -102,6 +104,11 @@ impl Backdrop {
     self.incoming.is_some()
   }
 
+  /// Holds the drift still (or lets it run again). A fade still runs on the real clock.
+  pub fn freeze(&mut self, frozen: bool) {
+    self.frozen = frozen;
+  }
+
   /// Forgets the covers (the colouring is Off, or nothing plays).
   pub fn clear(&mut self) {
     self.shown = None;
@@ -133,7 +140,7 @@ impl Backdrop {
     let amplitude = look.amplitude;
     let side =
       (2.4 * rect.width()).max((1.0 + 2.0 * amplitude) * rect.width().max(rect.height()) * 1.15);
-    if let Some(last) = self.last_frame {
+    if let Some(last) = self.last_frame.filter(|_| !self.frozen) {
       self.drift_clock += (time - last).clamp(0.0, MAX_DRIFT_STEP);
     }
     self.last_frame = Some(time);

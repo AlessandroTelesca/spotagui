@@ -362,6 +362,7 @@ impl State {
       Cmd::Lyrics => go(self, Page::Lyrics, out),
       Cmd::Visualizer => go(self, Page::Visualizer, out),
       Cmd::VizStyle => out.push(Command::ToggleVizStyle),
+      Cmd::GlowStyle => out.push(Command::CycleGlowStyle),
       Cmd::Party => go(self, Page::Party, out),
       Cmd::HostParty => {
         go(self, Page::Party, out);
@@ -641,6 +642,7 @@ pub fn show(
       lyrics_offset_ms,
       viz_style: viz.style,
       smoothing: viz.smoothing,
+      glow_style: viz.glow,
       page: state.content.pages.nav.current(),
       folders_first: state.content.pages.library.folders_first,
       resolved: theme.resolved,
@@ -1096,6 +1098,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: None,
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let covers = Covers::off();
     let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
@@ -1172,6 +1175,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: None,
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let covers = Covers::off();
     let mut commands = Vec::new();
@@ -1389,6 +1393,7 @@ mod tests {
         style: crate::egui_ui::settings::VizStyle::Bars,
         synthetic: None,
         smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+        glow: crate::egui_ui::settings::GlowStyle::Smooth,
       };
       let covers = Covers::off();
       let mut output = ctx.run_ui(input, |ui| {

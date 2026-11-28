@@ -26,6 +26,30 @@ pub fn normalise_input(on: bool) {
   NORMALISE_INPUT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The noise reduction (cava's smoothing: lower is quicker) analyzers use, as `f64` bits; 0 means
+/// [`DEFAULT_NOISE_REDUCTION`], which is what the terminal always gets.
+static NOISE_REDUCTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Asks the running and new analyzers for a lighter (or, with `None`, the standard) smoothing of
+/// their bars. spotagui's Reactive glow sets it while it is on screen; it takes effect at the
+/// analyzer's next `process`, so a switch needs no restart of the capture.
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+pub fn set_noise_reduction(value: Option<f64>) {
+  let bits = value.map_or(0, |value| value.clamp(0.15, 1.0).to_bits());
+  NOISE_REDUCTION.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn wanted_noise_reduction() -> f64 {
+  noise_reduction_of(NOISE_REDUCTION.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn noise_reduction_of(bits: u64) -> f64 {
+  match bits {
+    0 => DEFAULT_NOISE_REDUCTION,
+    bits => f64::from_bits(bits),
+  }
+}
+
 /// The loudest sample and the gain of the last block pushed, as `f32` bits: a window's
 /// diagnostics read them (`SPOTAGUI_TRACE_VIZ`); nothing else does.
 static LAST_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -138,6 +162,8 @@ pub struct AudioAnalyzer {
   written: u64,
   /// Levels the input before cava when a frontend asked for it (see [`normalise_input`]).
   normaliser: Option<Normaliser>,
+  /// The noise reduction `cava` runs with now (see [`set_noise_reduction`]).
+  noise_reduction: f64,
 }
 
 impl AudioAnalyzer {
@@ -170,6 +196,7 @@ impl AudioAnalyzer {
       normaliser: NORMALISE_INPUT
         .load(std::sync::atomic::Ordering::Relaxed)
         .then(Normaliser::default),
+      noise_reduction: DEFAULT_NOISE_REDUCTION,
     }
   }
 
@@ -183,6 +210,7 @@ impl AudioAnalyzer {
       self.spectrum.bands = vec![0.0; self.output.len()];
       self.pending.clear();
       self.bars_per_channel = bars_per_channel;
+      self.noise_reduction = DEFAULT_NOISE_REDUCTION;
     }
   }
 
@@ -245,9 +273,18 @@ impl AudioAnalyzer {
 
   /// Process buffered samples and update spectrum
   pub fn process(&mut self) -> SpectrumData {
+    self.process_at(wanted_noise_reduction())
+  }
+
+  /// [`process`](AudioAnalyzer::process) with `wanted` as the noise reduction.
+  fn process_at(&mut self, wanted: f64) -> SpectrumData {
     // Zero new samples still executes: cavacore keeps applying gravity and the
     // integral filter to the stale window, which is what animates bars falling
     // after pause instead of freezing them.
+    if wanted != self.noise_reduction {
+      self.cava.set_noise_reduction(wanted);
+      self.noise_reduction = wanted;
+    }
     self.cava.execute(&self.pending, &mut self.output);
     self.pending.clear();
 
@@ -596,5 +633,116 @@ mod tests {
 
     let spectrum = analyzer.process();
     assert_eq!(spectrum.bands.len(), 12);
+  }
+
+  /// A pure tone as interleaved stereo: `frames` samples from sample `from`.
+  fn tone(freq: f32, from: usize, frames: usize, rate: u32, amplitude: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames * 2);
+    for n in from..from + frames {
+      let s = amplitude * (n as f32 / rate as f32 * freq * std::f32::consts::TAU).sin();
+      out.push(s);
+      out.push(s);
+    }
+    out
+  }
+
+  /// The loudest bar's index after one second of a `freq` tone in a 48-bar analyzer.
+  fn loudest_bar(freq: f32) -> (usize, Vec<f32>) {
+    let rate = 48_000u32;
+    let step = rate as usize / 30;
+    let mut analyzer = AudioAnalyzer::new(rate, 48);
+    let mut bands = Vec::new();
+    for n in 0..30 {
+      analyzer.push_frames(&tone(freq, n * step, step, rate, 0.5), 2);
+      bands = analyzer.process().bands;
+    }
+    let top = bands
+      .iter()
+      .enumerate()
+      .max_by(|a, b| a.1.total_cmp(b.1))
+      .map(|(i, _)| i)
+      .unwrap();
+    (top, bands)
+  }
+
+  #[test]
+  fn the_displayed_bars_list_the_lowest_in_the_middle_and_the_highest_at_both_ends() {
+    // The order the window's Reactive glow un-mirrors (`egui_ui/viz.rs:fold_spectrum`): a bass
+    // tone lights the two middle bars, a treble tone the outer ones.
+    let (bass, bands) = loudest_bar(70.0);
+    assert_eq!(bands.len(), 48);
+    assert!(
+      (22..=25).contains(&bass),
+      "a 70 Hz tone lit bar {bass}: {bands:?}"
+    );
+    let (treble, bands) = loudest_bar(6000.0);
+    assert!(
+      treble <= 8 || treble >= 39,
+      "a 6 kHz tone lit bar {treble}: {bands:?}"
+    );
+    let mirror = |i: usize| 47 - i;
+    assert!(
+      (bands[treble] - bands[mirror(treble)]).abs() < 0.05,
+      "both channels agree on a mono tone"
+    );
+  }
+
+  /// Frames (of 33 ms) the loudest bar takes to rise to 90 % of its level after a 70 Hz tone
+  /// comes on, and to fall to 10 % after it goes off, with `noise_reduction`. Cava's autosens is
+  /// warmed up first (a tone, a second of silence), so the numbers are those of music already
+  /// playing, not of a cold start.
+  fn bass_response(noise_reduction: f64) -> (usize, usize) {
+    let rate = 48_000u32;
+    let step = rate as usize / 30;
+    let mut analyzer = AudioAnalyzer::new(rate, 48);
+    let mut at = 0;
+    let mut play = |analyzer: &mut AudioAnalyzer, frames: usize, on: bool| -> Vec<f32> {
+      (0..frames)
+        .map(|_| {
+          let block = if on {
+            tone(70.0, at * step, step, rate, 0.5)
+          } else {
+            vec![0.0; step * 2]
+          };
+          at += 1;
+          analyzer.push_frames(&block, 2);
+          analyzer
+            .process_at(noise_reduction)
+            .bands
+            .iter()
+            .copied()
+            .fold(0.0, f32::max)
+        })
+        .collect()
+    };
+    play(&mut analyzer, 90, true);
+    play(&mut analyzer, 30, false);
+    let on = play(&mut analyzer, 40, true);
+    let plateau = on[8..20].iter().copied().fold(0.0, f32::max);
+    let rise = on.iter().position(|l| *l >= 0.9 * plateau).unwrap() + 1;
+    let held = *on.last().unwrap();
+    let off = play(&mut analyzer, 40, false);
+    let fall = off.iter().position(|l| *l <= 0.1 * held).unwrap_or(40) + 1;
+    (rise, fall)
+  }
+
+  #[test]
+  fn a_lighter_noise_reduction_makes_the_bars_fall_faster_and_rise_no_slower() {
+    let (rise_default, fall_default) = bass_response(DEFAULT_NOISE_REDUCTION);
+    let (rise_light, fall_light) = bass_response(0.35);
+    println!(
+      "analyzer bass response (frames of 33 ms, autosens warm): noise reduction 0.77 rises in {rise_default} and falls in {fall_default}; 0.35 rises in {rise_light} and falls in {fall_light}"
+    );
+    assert!(
+      rise_light <= rise_default + 1,
+      "{rise_light} {rise_default}"
+    );
+    assert!(fall_light < fall_default, "{fall_light} {fall_default}");
+  }
+
+  #[test]
+  fn the_requested_noise_reduction_defaults_to_the_standard_one() {
+    assert_eq!(noise_reduction_of(0), DEFAULT_NOISE_REDUCTION);
+    assert_eq!(noise_reduction_of(0.35_f64.to_bits()), 0.35);
   }
 }

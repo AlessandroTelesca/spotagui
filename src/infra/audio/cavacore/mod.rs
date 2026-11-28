@@ -74,6 +74,14 @@ pub enum Channels {
   Stereo,
 }
 
+impl Cava {
+  /// Changes the smoothing of the bars from the next [`execute`](Cava::execute) on (the builder
+  /// fixes it at the start; a frontend that wants quicker bars for a while changes it here).
+  pub(crate) fn set_noise_reduction(&mut self, noise_reduction: f64) {
+    self.noise_reduction = noise_reduction;
+  }
+}
+
 pub struct Cava {
   bars_per_channel: usize,
   sample_rate: u32,

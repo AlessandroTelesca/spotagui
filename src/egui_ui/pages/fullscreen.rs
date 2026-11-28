@@ -219,6 +219,7 @@ impl Fullscreen {
         style: VizStyle::Glow,
         synthetic: viz.synthetic,
         smoothing: viz.smoothing,
+        glow: viz.glow,
       };
       let fs = (area.height() * 0.065)
         .min(area.width() * 0.07)
@@ -575,6 +576,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: None,
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let mut output = ctx.run_ui(input, |ui| {
       if fullscreen.is_on() {
@@ -629,6 +631,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: Some(crate::egui_ui::viz::Synthetic::Loud),
       smoothing,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     for n in 0..frames {
       let input = RawInput {

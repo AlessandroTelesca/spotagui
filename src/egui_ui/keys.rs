@@ -32,6 +32,8 @@ pub enum Cmd {
   Visualizer,
   /// Switch the visualizer between Bars and Glow.
   VizStyle,
+  /// Switch the glow to the next style (Smooth, Reactive, Static): a command-box entry only.
+  GlowStyle,
   /// Start or end the fullscreen ambient view.
   Fullscreen,
   /// Open the party page.

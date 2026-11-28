@@ -17,10 +17,11 @@ use super::lyrics::{situation, Env as LyricsEnv, Situation};
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::Snapshot;
-use crate::egui_ui::settings::{VizSmoothing, VizStyle};
+use crate::egui_ui::settings::{GlowStyle, VizSmoothing, VizStyle};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::viz::{
-  approach, Capture, Gain, Levels, Synthetic, VizSlot, BARS, STALE, TINT_TAU,
+  approach, Capture, Gain, Levels, Synthetic, VizSlot, BARS, POINT_TAU_REACTIVE, REACTIVE_GAIN_CAP,
+  STALE, TINT_TAU,
 };
 use crate::egui_ui::widgets::cover;
 use eframe::egui::{
@@ -35,6 +36,8 @@ pub struct Env<'a> {
   pub style: VizStyle,
   /// How calmly the bars and the glow follow the levels.
   pub smoothing: VizSmoothing,
+  /// How the glow reacts (it applies wherever the glow is drawn, the fullscreen view included).
+  pub glow: GlowStyle,
   /// `--offline`: levels from a synthetic source, since no capture runs.
   pub synthetic: Option<Synthetic>,
 }
@@ -177,48 +180,72 @@ pub fn scene(
   let time = ui.input(|input| input.time);
   let dt = state.last_time.map_or(0.0, |last| (time - last) as f32);
   state.last_time = Some(time);
+  // The glow in its Static style hears nothing: the page is not "watched", so the capture is
+  // not asked for (or closes after its linger), and nothing below asks for a repaint.
+  let glow_on = env.style == VizStyle::Glow;
+  let still = glow_on && env.glow == GlowStyle::Static;
+  let reactive = glow_on && env.glow == GlowStyle::Reactive;
   // A minimised window may keep painting on some backends: it is not watching.
-  if ui.input(|input| input.viewport().minimized) != Some(true) {
+  if still {
+    env.slot.unwatch();
+  } else if ui.input(|input| input.viewport().minimized) != Some(true) {
     env.slot.watch(at);
   }
+  env.slot.set_reactive(reactive);
   // The page uses the track's palette in every colouring mode but Off, which is neutral grey.
   let palette = lyrics.track.unwrap_or(Palette::NEUTRAL);
   let playing = view.is_playing();
 
-  // The levels.
-  let (raw, real) = targets(view, env, time, at);
-  state.gain.note_volume(view.playback.volume_percent);
-  let wanted = if real {
-    state.gain.apply(&raw, dt)
-  } else {
-    raw
-  };
-  let fullscreen = ui.input(|input| input.viewport().fullscreen) == Some(true);
-  state.trace.note(
-    time,
-    &raw,
-    &wanted,
-    &crate::egui_ui::viztrace::Frame {
-      scene: if fullscreen { "fullscreen" } else { "page" },
-      real,
-      gain: if real { state.gain.gain() } else { 1.0 },
-      volume: view.playback.volume_percent,
-    },
-  );
-  let before = state.levels.phi;
+  // The levels (not for the Static glow: it rests at one fixed picture).
   let smoothing = env.smoothing.scale();
-  state.levels.step(&wanted, playing, dt, smoothing);
-  let settled = state.levels.settled(&wanted);
-  if settled {
-    // Nothing to hear: the tints rest where they are.
-    state.levels.phi = before;
-  }
-  state.points.step(
-    &state.levels.bands,
-    state.levels.phi,
-    dt.min(crate::egui_ui::viz::MAX_STEP),
-    smoothing,
-  );
+  let settled = if still {
+    state.points.rest();
+    true
+  } else {
+    let (raw, real) = targets(view, env, time, at);
+    state.gain.note_volume(view.playback.volume_percent);
+    let wanted = match (real, reactive) {
+      (false, _) => raw,
+      (true, false) => state.gain.apply(&raw, dt),
+      (true, true) => state.gain.apply_capped(&raw, dt, REACTIVE_GAIN_CAP),
+    };
+    let fullscreen = ui.input(|input| input.viewport().fullscreen) == Some(true);
+    state.trace.note(
+      time,
+      &raw,
+      &wanted,
+      &crate::egui_ui::viztrace::Frame {
+        scene: if fullscreen { "fullscreen" } else { "page" },
+        real,
+        gain: if real { state.gain.gain() } else { 1.0 },
+        volume: view.playback.volume_percent,
+      },
+    );
+    let before = state.levels.phi;
+    let step = dt.min(crate::egui_ui::viz::MAX_STEP);
+    let settled = if reactive {
+      state.levels.step_reactive(&wanted, playing, dt, smoothing);
+      state.points.step_with(
+        &state.levels.glow_bands,
+        state.levels.phi,
+        step,
+        smoothing,
+        POINT_TAU_REACTIVE,
+      );
+      state.levels.settled(&wanted) && state.levels.glow_settled(&wanted)
+    } else {
+      state.levels.step(&wanted, playing, dt, smoothing);
+      state
+        .points
+        .step(&state.levels.bands, state.levels.phi, step, smoothing);
+      state.levels.settled(&wanted)
+    };
+    if settled {
+      // Nothing to hear: the tints rest where they are.
+      state.levels.phi = before;
+    }
+    settled
+  };
 
   // The colours ease towards the palette's.
   let target: (Tint, Tint) = (palette.bars.map(rgb), palette.glow.map(rgb));
@@ -283,6 +310,7 @@ pub fn scene(
       );
     }
     VizStyle::Glow => {
+      state.backdrop.freeze(still);
       match lyrics.track {
         Some(track) => state
           .backdrop
@@ -336,7 +364,7 @@ pub fn scene(
   Scene {
     playing,
     moving: !settled || colours_moving || room_moving || moving,
-    ticking: playing && (env.style == VizStyle::Glow || state.stack.is_on()),
+    ticking: playing && ((glow_on && !still) || state.stack.is_on()),
   }
 }
 
@@ -376,7 +404,9 @@ pub fn show(
     ui, area, &palette, state, view, covers, env.style, cover_side, commands,
   );
 
-  if scene.playing && env.synthetic.is_none() && env.slot.capture() == Capture::Unavailable {
+  let hears = !(env.style == VizStyle::Glow && env.glow == GlowStyle::Static);
+  if hears && scene.playing && env.synthetic.is_none() && env.slot.capture() == Capture::Unavailable
+  {
     ui.painter()
       .with_clip_rect(area.intersect(ui.clip_rect()))
       .text(
@@ -635,6 +665,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: None,
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let now = Instant::now();
     slot.publish(&[0.9; BARS], now);
@@ -663,6 +694,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: Some(Synthetic::Loud),
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let mut loud = playing_view(true);
     Arc::make_mut(&mut loud.playback).volume_percent = 100;
@@ -734,6 +766,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: None,
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let mut state = State::default();
     let paused = playing_view(false);
@@ -749,6 +782,7 @@ mod tests {
       style: VizStyle::Bars,
       synthetic: Some(Synthetic::Beat),
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let (_, repaint) = frame(&ctx, &playing_view(true), &mut state, &synthetic, 2.0);
     assert!(repaint, "a playing page repaints");
@@ -764,11 +798,98 @@ mod tests {
       style: VizStyle::Glow,
       synthetic: Some(Synthetic::Beat),
       smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow: crate::egui_ui::settings::GlowStyle::Smooth,
     };
     let mut state = State::default();
     assert!(!slot.watched(Instant::now()));
     frame(&ctx, &playing_view(true), &mut state, &env, 1.0);
     assert!(slot.watched(Instant::now()));
     assert!(state.sprite.is_some());
+  }
+
+  fn glow_env(slot: &VizSlot, glow: GlowStyle) -> Env<'_> {
+    Env {
+      slot,
+      style: VizStyle::Glow,
+      synthetic: Some(Synthetic::Beat),
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
+      glow,
+    }
+  }
+
+  #[test]
+  fn the_static_glow_is_one_picture_that_wants_no_capture_and_no_repaints() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let slot = VizSlot::default();
+    let env = glow_env(&slot, GlowStyle::Static);
+    let mut state = State::default();
+    let view = playing_view(true);
+    let mut rest = glow::Points::default();
+    rest.rest();
+    let mut repaints = 0;
+    for k in 0..12 {
+      let (_, repaint) = frame(&ctx, &view, &mut state, &env, 1.0 + f64::from(k) * 0.37);
+      repaints += u32::from(repaint && k >= 4);
+      assert_eq!(
+        state.points, rest,
+        "frame {k}: the same picture whatever the sound does"
+      );
+    }
+    assert_eq!(
+      repaints, 0,
+      "a settled static page asks for no repaint, even while playing"
+    );
+    let now = Instant::now();
+    assert!(
+      !slot.watched(now),
+      "the page is not watched, so no capture is wanted"
+    );
+    let mut feed = crate::egui_ui::viz::Feed::default();
+    feed.note(slot.watched(now), true, false, now);
+    assert!(!feed.wants_capture(true, now));
+    assert!(!slot.wants_fast_filter(now));
+  }
+
+  #[test]
+  fn the_reactive_glow_is_watched_and_asks_for_the_light_filter_and_the_smooth_one_does_not() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let view = playing_view(true);
+    for (glow, fast) in [(GlowStyle::Reactive, true), (GlowStyle::Smooth, false)] {
+      let slot = VizSlot::default();
+      let env = glow_env(&slot, glow);
+      let mut state = State::default();
+      let (_, repaint) = frame(&ctx, &view, &mut state, &env, 1.0);
+      let (_, _) = frame(&ctx, &view, &mut state, &env, 1.1);
+      let now = Instant::now();
+      assert!(slot.watched(now), "{glow:?}");
+      assert_eq!(slot.wants_fast_filter(now), fast, "{glow:?}");
+      assert!(repaint, "{glow:?} repaints while sound plays");
+    }
+    // The Bars never ask for the light filter, whatever the glow setting.
+    let slot = VizSlot::default();
+    let env = Env {
+      style: VizStyle::Bars,
+      ..glow_env(&slot, GlowStyle::Reactive)
+    };
+    frame(&ctx, &view, &mut State::default(), &env, 1.0);
+    assert!(!slot.wants_fast_filter(Instant::now()));
+  }
+
+  #[test]
+  fn the_reactive_glow_moves_its_points_while_the_static_one_does_not() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let view = playing_view(true);
+    let slot = VizSlot::default();
+    let mut state = State::default();
+    let env = glow_env(&slot, GlowStyle::Reactive);
+    let mut seen = Vec::new();
+    for k in 0..20 {
+      frame(&ctx, &view, &mut state, &env, 1.0 + f64::from(k) * 0.033);
+      seen.push(state.points.clone());
+    }
+    assert!(seen.windows(2).any(|w| w[0] != w[1]));
   }
 }

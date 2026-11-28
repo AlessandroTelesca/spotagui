@@ -113,6 +113,42 @@ impl VizSmoothing {
   }
 }
 
+/// How the glow reacts to the music (Preferences, "Glow style"). It applies wherever the glow is
+/// drawn: the Visualizer page's Glow and the fullscreen view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlowStyle {
+  /// The calm glow the window shipped with (several slow smoothers in a row).
+  #[default]
+  Smooth,
+  /// The quick glow: the bands un-mirrored and followed by one short smoother, a lighter filter
+  /// in the analyzer.
+  Reactive,
+  /// The same picture at a calm fixed level: no reaction, no audio capture, no repaints.
+  Static,
+}
+
+impl GlowStyle {
+  pub const ALL: [GlowStyle; 3] = [GlowStyle::Smooth, GlowStyle::Reactive, GlowStyle::Static];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      GlowStyle::Smooth => "Smooth",
+      GlowStyle::Reactive => "Reactive",
+      GlowStyle::Static => "Static",
+    }
+  }
+
+  /// The next one round the list (the omnibox's "Cycle glow style").
+  pub fn next(self) -> GlowStyle {
+    match self {
+      GlowStyle::Smooth => GlowStyle::Reactive,
+      GlowStyle::Reactive => GlowStyle::Static,
+      GlowStyle::Static => GlowStyle::Smooth,
+    }
+  }
+}
+
 /// A field that reads as its default when the file holds something of another shape (an unknown
 /// page variant, a text where a size should be): one bad value must not reset the other settings.
 fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -209,6 +245,9 @@ settings! {
   /// How calmly the visualizer follows the music.
   #[serde(deserialize_with = "lenient")]
   viz_smoothing: VizSmoothing = VizSmoothing::Medium,
+  /// How the glow reacts to the music.
+  #[serde(deserialize_with = "lenient")]
+  glow_style: GlowStyle = GlowStyle::Smooth,
   /// The top of the volume slider as a percent of the engine's volume (10 to 100): at 40 the
   /// slider's 100 % sends 40. Read it through [`volume_cap`], which clamps.
   #[serde(deserialize_with = "lenient_max_volume")]
@@ -610,6 +649,33 @@ mod tests {
       handle.wait_saved();
       assert_eq!(load(dir.path()).viz_smoothing, each);
     }
+  }
+
+  #[test]
+  fn the_glow_style_defaults_to_smooth_round_trips_and_a_damaged_value_loads_as_smooth() {
+    assert_eq!(Settings::default().glow_style, GlowStyle::Smooth);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(FILE), "cover_cache_mb: 10\n").unwrap();
+    assert_eq!(load(dir.path()).glow_style, GlowStyle::Smooth);
+    std::fs::write(
+      dir.path().join(FILE),
+      "glow_style: sideways\ncover_cache_mb: 10\n",
+    )
+    .unwrap();
+    let damaged = load(dir.path());
+    assert_eq!(
+      (damaged.glow_style, damaged.cover_cache_mb),
+      (GlowStyle::Smooth, 10)
+    );
+    for each in GlowStyle::ALL {
+      let dir = tempfile::tempdir().unwrap();
+      let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
+      handle.update(|s| s.glow_style = each);
+      handle.wait_saved();
+      let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap_or_default();
+      assert_eq!(load(dir.path()).glow_style, each, "{text}");
+    }
+    assert_eq!(GlowStyle::Static.next(), GlowStyle::Smooth);
   }
 
   #[test]

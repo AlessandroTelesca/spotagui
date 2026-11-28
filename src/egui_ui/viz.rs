@@ -1,10 +1,11 @@
 //! The visualizer's numbers, with no `egui` and no engine in them: the calm smoothing of the
-//! band levels, the three bands the glow listens to, the capture's wanting rules, the one slot
-//! the engine thread leaves its latest frame in, and a synthetic level source for `--offline`.
+//! band levels, the three bands the glow listens to (the old calm ones and the quick, un-mirrored
+//! ones of the Reactive glow style), the capture's wanting rules, the one slot the engine thread
+//! leaves its latest frame in, and a synthetic level source for `--offline`.
 //! The constants are the mock's (`audioStep`, `drawGlow`); the QML's values they came from are
 //! in `shell.qml` lines 483-492 and 534-572.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,22 @@ const BAND_TAU: f32 = 0.27;
 pub const TINT_TAU: f32 = 0.65;
 /// The glow's points follow their target intensity and colour weights with this one.
 pub const POINT_TAU: f32 = 0.3;
+/// The Reactive glow's bands follow the un-mirrored spectrum with this one stage (seconds): 90 %
+/// of a step in 0.115 s, which with the analyzer's lighter filter is a rise in about 0.1 s and a
+/// fall in about 0.3 s, what the reference implementation's 90 ms animation on top of its
+/// analyzer gives.
+pub const GLOW_BAND_TAU: f32 = 0.05;
+/// The Reactive glow's points follow their target with this one (a tenth of [`POINT_TAU`]).
+pub const POINT_TAU_REACTIVE: f32 = 0.03;
+/// The analyzer's noise reduction (cava's smoothing: 1 is the most, lower is quicker) while the
+/// Reactive glow is on screen: the reference implementation's. The standard is 0.77.
+pub const REACTIVE_NOISE_REDUCTION: f64 = 0.35;
+/// The Reactive glow never divides the levels by more than this: the analyzer already levels
+/// the input, so the third stage ([`Gain`]) only keeps a quiet device from showing nothing.
+pub const REACTIVE_GAIN_CAP: f32 = 1.5;
+/// How far a loud bin lifts its neighbours in the Reactive fold: a bin `d` places away is lifted
+/// to at least `bin / 1.5^d` (the reference analyzer's `monstercat = 1.5`).
+const SPREAD: f32 = 1.5;
 /// The tints go once round the screen in this many seconds when it is quiet.
 const ROTATION_SECONDS: f32 = 40.0;
 /// How much faster they go when it is loud: `1 + RUSH * loud`, with `loud` at most [`LOUD_MAX`].
@@ -58,6 +75,34 @@ pub fn fold_bands(bars: &[f32]) -> [f32; 3] {
   })
 }
 
+/// The three bands of the Reactive glow: true bass, mids and highs, from the capture's bars.
+///
+/// The capture lists its bars in the display order of cava's stereo mode: bar 0 is the left
+/// channel's highest bin, bar `n - 1` its lowest, bar `n` the right channel's lowest and the last
+/// bar its highest (`n` = half the bars; `infra/audio/analyzer.rs:mirror_stereo_bands`), so bass is
+/// in the middle and [`fold_bands`]' thirds are not frequency ranges. This takes the two channels'
+/// mean per bin, `spec[k] = (bars[n - 1 - k] + bars[n + k]) / 2` with `k = 0` the lowest, lets
+/// loud bins lift their neighbours ([`SPREAD`]) and returns the mean of the lowest, middle and
+/// highest third of the bins, each between 0 and 1.
+pub fn fold_spectrum(bars: &[f32]) -> [f32; 3] {
+  let n = bars.len() / 2;
+  if n < 3 {
+    return [0.0; 3];
+  }
+  let at = |i: usize| bars[i].clamp(0.0, 1.0);
+  let mut spec: Vec<f32> = (0..n).map(|k| (at(n - 1 - k) + at(n + k)) / 2.0).collect();
+  let own = spec.clone();
+  for (i, bin) in spec.iter_mut().enumerate() {
+    for (j, other) in own.iter().enumerate() {
+      *bin = bin.max(other / SPREAD.powi(i.abs_diff(j) as i32));
+    }
+  }
+  let third = n / 3;
+  std::array::from_fn(|k| {
+    (spec[k * third..(k + 1) * third].iter().sum::<f32>() / third as f32).clamp(0.0, 1.0)
+  })
+}
+
 /// The loudness the glow and the rotation use, from the three smoothed bands: 0 to [`LOUD_GAIN`].
 pub fn loudness(bands: &[f32; 3]) -> f32 {
   (bands.iter().sum::<f32>() * LOUD_GAIN / 3.0).clamp(0.0, LOUD_GAIN)
@@ -73,6 +118,9 @@ pub fn rotation_speed(bands: &[f32; 3]) -> f32 {
 pub struct Levels {
   pub bars: [f32; BARS],
   pub bands: [f32; 3],
+  /// The Reactive glow's bands ([`fold_spectrum`] of the levels, one short smoother). Only
+  /// [`Levels::step_reactive`] moves them.
+  pub glow_bands: [f32; 3],
   /// Where the tints are on their way round, in degrees (0 to 360).
   pub phi: f32,
 }
@@ -82,6 +130,7 @@ impl Default for Levels {
     Levels {
       bars: std::array::from_fn(idle_target),
       bands: [0.03; 3],
+      glow_bands: [0.03; 3],
       phi: 0.0,
     }
   }
@@ -96,6 +145,26 @@ impl Levels {
   /// One frame of `dt` seconds towards `targets` (clamped to 0..1). Rises are quick, falls calm;
   /// `smoothing` (`VizSmoothing::scale`, 1 = the mock's look) scales every time constant.
   pub fn step(&mut self, targets: &[f32; BARS], playing: bool, dt: f32, smoothing: f32) {
+    let dt = self.follow(targets, playing, dt, smoothing);
+    self.phi = (self.phi + rotation_speed(&self.bands) * dt) % 360.0;
+  }
+
+  /// The same frame for the Reactive glow: the bars and the calm bands move as in [`step`] (the
+  /// Bars style and the lyric stack read them), the glow's own bands follow the targets before
+  /// any of that, and the tints' rotation follows those.
+  ///
+  /// [`step`]: Levels::step
+  pub fn step_reactive(&mut self, targets: &[f32; BARS], playing: bool, dt: f32, smoothing: f32) {
+    let dt = self.follow(targets, playing, dt, smoothing);
+    let tau = GLOW_BAND_TAU * smoothing.max(0.0);
+    for (band, want) in self.glow_bands.iter_mut().zip(fold_spectrum(targets)) {
+      *band = approach(*band, want, dt, tau).clamp(0.0, 1.0);
+    }
+    self.phi = (self.phi + rotation_speed(&self.glow_bands) * dt) % 360.0;
+  }
+
+  /// The bars and the calm bands one frame on; returns the frame's length, cut to [`MAX_STEP`].
+  fn follow(&mut self, targets: &[f32; BARS], playing: bool, dt: f32, smoothing: f32) -> f32 {
     let dt = dt.clamp(0.0, MAX_STEP);
     let k = smoothing.max(0.0);
     let decay = k * if playing { DECAY_PLAYING } else { DECAY_PAUSED };
@@ -108,7 +177,16 @@ impl Levels {
     for (band, raw) in self.bands.iter_mut().zip(raw) {
       *band = approach(*band, raw, dt, BAND_TAU * k);
     }
-    self.phi = (self.phi + rotation_speed(&self.bands) * dt) % 360.0;
+    dt
+  }
+
+  /// The Reactive glow's bands are within a hair of their target.
+  pub fn glow_settled(&self, targets: &[f32; BARS]) -> bool {
+    self
+      .glow_bands
+      .iter()
+      .zip(fold_spectrum(targets))
+      .all(|(band, target)| (band - target).abs() < 0.002)
   }
 
   /// Nothing moves any more at `targets`: every bar and band is within a hair of its target.
@@ -177,6 +255,12 @@ impl Gain {
   /// One frame of real levels, `dt` seconds after the last: the levels at the current gain,
   /// clamped to 0..1. Anything not finite counts as 0.
   pub fn apply(&mut self, frame: &[f32; BARS], dt: f32) -> [f32; BARS] {
+    self.apply_capped(frame, dt, f32::INFINITY)
+  }
+
+  /// [`apply`](Gain::apply) with the gain used on the frame held to at most `cap` (the peak
+  /// tracking is the same either way).
+  pub fn apply_capped(&mut self, frame: &[f32; BARS], dt: f32, cap: f32) -> [f32; BARS] {
     let dt = dt.clamp(0.0, MAX_STEP);
     let clean = |v: f32| {
       if v.is_finite() {
@@ -199,7 +283,7 @@ impl Gain {
       };
       self.peak = approach(self.peak, loudest, dt, release);
     }
-    let gain = self.gain();
+    let gain = self.gain().min(cap);
     frame.map(|v| (clean(v) * gain).clamp(0.0, 1.0))
   }
 }
@@ -225,17 +309,33 @@ impl Synthetic {
     }
   }
 
-  /// The targets at `t` seconds: the mock's `targetStep` (76 bpm, a kick, a hat, a slow sweep, a
+  /// The targets at `t` seconds, in the capture's display order (the lowest bins in the middle,
+  /// see [`fold_spectrum`]): the mock's `targetStep` (76 bpm, a kick, a hat, a slow sweep, a
   /// little noise, then the neighbour smoothing and its monstercat falloff), deterministic.
   pub fn targets(self, t: f64) -> [f32; BARS] {
     match self {
       Synthetic::Silence => Levels::idle_targets(),
-      Synthetic::Loud => {
-        std::array::from_fn(|i| 0.8 + 0.15 * ((t as f32) * 1.3 + i as f32 * 0.4).sin())
-      }
-      Synthetic::Beat => beat(t),
+      Synthetic::Loud => mirrored(std::array::from_fn(|k| {
+        0.8 + 0.15 * ((t as f32) * 1.3 + k as f32 * 0.4).sin()
+      })),
+      Synthetic::Beat => mirrored(beat(t)),
     }
   }
+}
+
+/// Bins per channel.
+const HALF: usize = BARS / 2;
+
+/// One channel's bins (lowest first) in the capture's display order: the left channel reversed,
+/// then the right (both the same here).
+fn mirrored(half: [f32; HALF]) -> [f32; BARS] {
+  std::array::from_fn(|i| {
+    if i < HALF {
+      half[HALF - 1 - i]
+    } else {
+      half[i - HALF]
+    }
+  })
 }
 
 fn noise(x: f32) -> f32 {
@@ -248,15 +348,15 @@ fn noise(x: f32) -> f32 {
   hash(i) * (1.0 - u) + hash(i + 1.0) * u
 }
 
-fn beat(t: f64) -> [f32; BARS] {
+fn beat(t: f64) -> [f32; HALF] {
   let t = t as f32;
   let f = 76.0 / 60.0;
   let ts = (t * f).rem_euclid(1.0) / f;
   let hs = ((t * f * 2.0).rem_euclid(1.0)) / (2.0 * f);
   let kick = (1.0 - (-ts / 0.05).exp()) * (-ts / 0.3).exp() * 1.7;
   let hat = (1.0 - (-hs / 0.03).exp()) * (-hs / 0.12).exp();
-  let raw: [f32; BARS] = std::array::from_fn(|i| {
-    let x = i as f32 / (BARS - 1) as f32;
+  let raw: [f32; HALF] = std::array::from_fn(|i| {
+    let x = i as f32 / (HALF - 1) as f32;
     let shape = 0.12 + 0.62 * (-x * 2.3).exp();
     let sweep = 0.5 + 0.5 * (t * 0.37 + i as f32 * 0.33).sin();
     let bass = (-x * 5.0).exp();
@@ -266,11 +366,11 @@ fn beat(t: f64) -> [f32; BARS] {
       + hat * x * 0.07)
       .clamp(0.0, 1.0)
   });
-  let smooth: [f32; BARS] = std::array::from_fn(|i| {
-    0.25 * raw[i.saturating_sub(1)] + 0.5 * raw[i] + 0.25 * raw[(i + 1).min(BARS - 1)]
+  let smooth: [f32; HALF] = std::array::from_fn(|i| {
+    0.25 * raw[i.saturating_sub(1)] + 0.5 * raw[i] + 0.25 * raw[(i + 1).min(HALF - 1)]
   });
   std::array::from_fn(|i| {
-    (0..BARS)
+    (0..HALF)
       .map(|j| smooth[j] / 1.5_f32.powi((i as i32 - j as i32).abs()))
       .fold(smooth[i], f32::max)
   })
@@ -364,6 +464,8 @@ pub struct VizSlot {
   watched: AtomicU64,
   frame: Mutex<Option<(Instant, [f32; BARS])>>,
   capture: AtomicU8,
+  /// The page drew the Reactive glow at its last frame (it wants the analyzer's lighter filter).
+  reactive: AtomicBool,
 }
 
 impl Default for VizSlot {
@@ -373,6 +475,7 @@ impl Default for VizSlot {
       watched: AtomicU64::new(0),
       frame: Mutex::new(None),
       capture: AtomicU8::new(0),
+      reactive: AtomicBool::new(false),
     }
   }
 }
@@ -387,6 +490,17 @@ impl VizSlot {
   /// The window drew something else.
   pub fn unwatch(&self) {
     self.watched.store(0, Ordering::Relaxed);
+  }
+
+  /// What the page drew: whether it was the Reactive glow (set at every frame of the scene).
+  pub fn set_reactive(&self, on: bool) {
+    self.reactive.store(on, Ordering::Relaxed);
+  }
+
+  /// The engine's side: the page is on screen showing the Reactive glow, which wants the
+  /// analyzer's lighter filter (the Bars and the Smooth glow keep the standard one).
+  pub fn wants_fast_filter(&self, now: Instant) -> bool {
+    self.reactive.load(Ordering::Relaxed) && self.watched(now)
   }
 
   /// The engine's side: the page drew within the last moment.
@@ -615,7 +729,10 @@ mod tests {
         assert!(a.iter().all(|v| (0.0..=1.0).contains(v)), "{mode:?} {t}");
       }
     }
-    assert!(Synthetic::Beat.targets(0.5)[0] > Synthetic::Beat.targets(0.5)[BARS - 1]);
+    // In the capture's display order: the lowest bins in the middle, the same on both sides.
+    let beat = Synthetic::Beat.targets(0.5);
+    assert!(beat[HALF - 1] > beat[0] && beat[HALF] > beat[BARS - 1]);
+    assert_eq!(beat[HALF - 1], beat[HALF]);
     assert_eq!(Synthetic::Silence.targets(3.0), Levels::idle_targets());
     assert_eq!(Synthetic::parse("beat"), Some(Synthetic::Beat));
     assert_eq!(Synthetic::parse("nope"), None);
@@ -900,6 +1017,279 @@ mod tests {
         assert_eq!(got, (row.1, row.2, row.3, row.4, row.5), "frame {n}");
       }
     }
+  }
+
+  /// A frame in the capture's display order with the lowest `bins` bins of each channel at
+  /// `level` and the rest silent.
+  fn low_bins(bins: usize, level: f32) -> [f32; BARS] {
+    let mut frame = [0.0; BARS];
+    for k in 0..bins {
+      frame[HALF - 1 - k] = level;
+      frame[HALF + k] = level;
+    }
+    frame
+  }
+
+  #[test]
+  fn a_bass_only_frame_lights_the_bass_band_of_the_reactive_fold_and_not_the_old_thirds() {
+    let frame = low_bins(4, 0.9);
+    let [bass, mids, highs] = fold_spectrum(&frame);
+    assert!(
+      bass > 0.5 && mids < 0.2 && highs < 0.05,
+      "{bass} {mids} {highs}"
+    );
+    // The same for a treble-only frame: the outer bars.
+    let mut treble = [0.0; BARS];
+    for k in 0..4 {
+      treble[k] = 0.9;
+      treble[BARS - 1 - k] = 0.9;
+    }
+    let [bass, mids, highs] = fold_spectrum(&treble);
+    assert!(
+      highs > 0.5 && mids < 0.2 && bass < 0.05,
+      "{bass} {mids} {highs}"
+    );
+    // The old thirds of the display order call the bass "mids" (the Smooth glow keeps that).
+    let old = fold_bands(&frame);
+    assert!(old[1] > 0.0 && old[0] == 0.0 && old[2] == 0.0, "{old:?}");
+    // The two channels are averaged: one loud side counts half.
+    let mut one = [0.0; BARS];
+    one[HALF - 1] = 1.0;
+    assert!(fold_spectrum(&one)[0] > 0.05);
+    assert!(fold_spectrum(&one)[0] < fold_spectrum(&low_bins(1, 1.0))[0]);
+    assert_eq!(fold_spectrum(&[]), [0.0; 3]);
+    assert_eq!(fold_spectrum(&[9.0; 2]), [0.0; 3]);
+    assert_eq!(fold_spectrum(&[9.0; BARS]), [1.0; 3]);
+    assert_eq!(fold_spectrum(&[-1.0; BARS]), [0.0; 3]);
+  }
+
+  #[test]
+  fn the_synthetic_beat_is_bass_heavy_in_the_reactive_fold_like_real_music() {
+    let [bass, _, highs] = fold_spectrum(&Synthetic::Beat.targets(0.5));
+    assert!(bass > highs * 1.5, "{bass} {highs}");
+  }
+
+  /// Seconds for `read` to cover `fraction` of the way from where it starts to `to` once the
+  /// targets are `to` everywhere, frames of `dt`; `None` if it never does within five seconds.
+  fn seconds_to(
+    mut levels: Levels,
+    to: f32,
+    fraction: f32,
+    dt: f32,
+    step: impl Fn(&mut Levels, &[f32; BARS], f32),
+    read: impl Fn(&Levels) -> f32,
+  ) -> Option<f32> {
+    let from = read(&levels);
+    let goal = from + (to - from) * fraction;
+    let rising = to > from;
+    for n in 1..=(5.0 / dt) as usize {
+      step(&mut levels, &[to; BARS], dt);
+      let now = read(&levels);
+      if (rising && now >= goal) || (!rising && now <= goal) {
+        return Some(n as f32 * dt);
+      }
+    }
+    None
+  }
+
+  fn at_level(level: f32) -> Levels {
+    Levels {
+      bars: [level; BARS],
+      bands: [level; 3],
+      glow_bands: [level; 3],
+      phi: 0.0,
+    }
+  }
+
+  /// Rise to 90 % and fall to 10 % of the way, in seconds, for the Reactive glow band and the
+  /// Smooth band, at `dt` and Medium smoothing.
+  fn responses(dt: f32) -> [(f32, f32); 2] {
+    let reactive = |from: f32, to: f32, fraction: f32| {
+      seconds_to(
+        at_level(from),
+        to,
+        fraction,
+        dt,
+        |l, t, dt| l.step_reactive(t, true, dt, 1.0),
+        |l| l.glow_bands[0],
+      )
+      .unwrap()
+    };
+    let smooth = |from: f32, to: f32, fraction: f32| {
+      seconds_to(
+        at_level(from),
+        to,
+        fraction,
+        dt,
+        |l, t, dt| l.step(t, true, dt, 1.0),
+        |l| l.bands[0],
+      )
+      .unwrap()
+    };
+    // Rises from 0.03 to 0.8, falls from 0.8 to 0.
+    [
+      (reactive(0.03, 0.8, 0.9), reactive(0.8, 0.0, 0.9)),
+      (smooth(0.03, 0.8, 0.9), smooth(0.8, 0.0, 0.9)),
+    ]
+  }
+
+  #[test]
+  fn the_reactive_band_rises_to_90_percent_within_015_s_and_falls_to_10_percent_within_04_s() {
+    for dt in [1.0 / 30.0, 1.0 / 60.0] {
+      let [(reactive_up, reactive_down), (smooth_up, smooth_down)] = responses(dt);
+      println!(
+        "step response at {:.0} fps, Medium: Reactive band up {reactive_up:.3} s down {reactive_down:.3} s; Smooth band up {smooth_up:.3} s down {smooth_down:.3} s",
+        1.0 / dt
+      );
+      assert!(reactive_up <= 0.15, "{reactive_up}");
+      assert!(reactive_down <= 0.4, "{reactive_down}");
+      // The calm band is the several-seconds look the Reactive style replaces.
+      assert!(smooth_up > 3.0 * reactive_up && smooth_down > 3.0 * reactive_down);
+    }
+  }
+
+  /// How far the glow weight of the bass tint at the point the bass is over moves, and how fast,
+  /// with the tints held in place: a bass-only input from silence, then silence again.
+  fn weight_times(reactive: bool, dt: f32) -> (f32, f32) {
+    let distance =
+      |a: &[f32; 3], b: &[f32; 3]| -> f32 { a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum() };
+    use crate::egui_ui::pages::visualizer::glow::Points;
+    let mut levels = Levels::default();
+    let mut points = Points::default();
+    let mut run = |levels: &mut Levels, frame: [f32; BARS], seconds: f32| -> Vec<[f32; 3]> {
+      (0..(seconds / dt) as usize)
+        .map(|_| {
+          if reactive {
+            levels.step_reactive(&frame, true, dt, 1.0);
+            points.step_with(&levels.glow_bands, 0.0, dt, 1.0, POINT_TAU_REACTIVE);
+          } else {
+            levels.step(&frame, true, dt, 1.0);
+            points.step(&levels.bands, 0.0, dt, 1.0);
+          }
+          points.weights_of(3)
+        })
+        .collect()
+    };
+    let rest = run(&mut levels, Levels::idle_targets(), 3.0);
+    let start = *rest.last().unwrap();
+    let up = run(&mut levels, low_bins(8, 0.9), 6.0);
+    let top = *up.last().unwrap();
+    let whole = distance(&top, &start);
+    assert!(whole > 0.1, "the bass hit changes the colours: {whole}");
+    let rise = up
+      .iter()
+      .position(|w| distance(w, &start) >= 0.9 * whole)
+      .unwrap() as f32
+      * dt;
+    let down = run(&mut levels, Levels::idle_targets(), 6.0);
+    let fall = down
+      .iter()
+      .position(|w| distance(w, &top) >= 0.9 * whole)
+      .unwrap() as f32
+      * dt;
+    (rise, fall)
+  }
+
+  #[test]
+  fn the_reactive_glow_follows_a_bass_hit_with_its_colour_weights_much_faster_than_the_smooth_one()
+  {
+    let dt = 1.0 / 60.0;
+    let (reactive_up, reactive_down) = weight_times(true, dt);
+    let (smooth_up, smooth_down) = weight_times(false, dt);
+    println!(
+      "bass colour weight at 60 fps: Reactive up {reactive_up:.3} s down {reactive_down:.3} s; Smooth up {smooth_up:.3} s down {smooth_down:.3} s"
+    );
+    assert!(
+      reactive_up < 0.4 && reactive_down < 0.6,
+      "{reactive_up} {reactive_down}"
+    );
+    assert!(smooth_up > 2.0 * reactive_up && smooth_down > 2.0 * reactive_down);
+  }
+
+  #[test]
+  fn the_reactive_step_is_the_same_at_30_and_60_frames_per_second_and_off_follows_at_once() {
+    let [(up30, down30), _] = responses(1.0 / 30.0);
+    let [(up60, down60), _] = responses(1.0 / 60.0);
+    assert!((up30 - up60).abs() < 0.04 && (down30 - down60).abs() < 0.04);
+    let mut l = at_level(0.1);
+    l.step_reactive(&[0.9; BARS], true, 0.033, 0.0);
+    assert!((l.glow_bands[0] - 0.9).abs() < 1e-3);
+    assert!(l.glow_settled(&[0.9; BARS]) && !l.glow_settled(&[0.2; BARS]));
+  }
+
+  #[test]
+  fn the_reactive_step_leaves_the_bars_and_the_calm_bands_as_the_smooth_step_has_them() {
+    let (mut a, mut b) = (Levels::default(), Levels::default());
+    for n in 0..90 {
+      let (targets, playing, dt) = golden::input(n);
+      a.step(&targets, playing, dt, 1.0);
+      b.step_reactive(&targets, playing, dt, 1.0);
+      assert_eq!((a.bars, a.bands), (b.bars, b.bands), "frame {n}");
+    }
+  }
+
+  /// The bass band's lowest and highest value over four seconds of a kick (0.6 on a 0.3 body
+  /// every half second) through `gain`, when the input is `scale` times quieter than the kick's
+  /// full scale: how much of the beat the glow still shows.
+  fn kick_contrast(cap: f32, scale: f32) -> (f32, f32) {
+    let mut gain = Gain::default();
+    let mut levels = Levels::default();
+    let (mut low, mut high) = (1.0_f32, 0.0_f32);
+    for n in 0..120 {
+      let kick = if n % 15 < 3 { 0.6 } else { 0.0 };
+      let mut frame = low_bins(6, (0.3 + kick) * scale);
+      frame[..HALF - 6].fill(0.05 * scale);
+      frame[HALF + 6..].fill(0.05 * scale);
+      let shown = gain.apply_capped(&frame, 1.0 / 30.0, cap);
+      levels.step_reactive(&shown, true, 1.0 / 30.0, 1.0);
+      if n >= 60 {
+        low = low.min(levels.glow_bands[0]);
+        high = high.max(levels.glow_bands[0]);
+      }
+    }
+    (low, high)
+  }
+
+  #[test]
+  fn capping_the_gain_keeps_the_beat_visible_in_a_loud_passage_and_a_quiet_one_still_shows() {
+    let (uncapped_low, uncapped_high) = kick_contrast(f32::INFINITY, 1.0);
+    let (capped_low, capped_high) = kick_contrast(REACTIVE_GAIN_CAP, 1.0);
+    println!(
+      "bass band over a kick, loud input: uncapped gain {uncapped_low:.3}..{uncapped_high:.3}, capped {capped_low:.3}..{capped_high:.3}"
+    );
+    let (quiet_low, quiet_high) = kick_contrast(REACTIVE_GAIN_CAP, 0.4);
+    println!("capped, input at 0.4 of that: {quiet_low:.3}..{quiet_high:.3}");
+    // The capped gain never flattens the beat more than the uncapped one.
+    assert!(capped_high - capped_low >= uncapped_high - uncapped_low - 1e-4);
+    // A quiet input is still lifted by the cap's factor, not left alone.
+    assert!(quiet_high > 0.25, "{quiet_high}");
+    // The cap never exceeds its value and `apply` is `apply_capped` without one.
+    let mut a = Gain::default();
+    let mut b = Gain::default();
+    let frame = [0.2; BARS];
+    for _ in 0..30 {
+      assert_eq!(
+        a.apply(&frame, 0.033),
+        b.apply_capped(&frame, 0.033, f32::INFINITY)
+      );
+    }
+    let capped = Gain::default().apply_capped(&frame, 0.033, 1.5);
+    assert!((capped[0] - 0.3).abs() < 1e-6, "{}", capped[0]);
+  }
+
+  #[test]
+  fn the_slot_says_the_reactive_glow_is_shown_only_while_it_is_watched() {
+    let slot = VizSlot::default();
+    let now = Instant::now();
+    slot.set_reactive(true);
+    assert!(!slot.wants_fast_filter(now), "not on screen");
+    slot.watch(now);
+    assert!(slot.wants_fast_filter(now));
+    slot.set_reactive(false);
+    assert!(!slot.wants_fast_filter(now));
+    slot.set_reactive(true);
+    slot.unwatch();
+    assert!(!slot.wants_fast_filter(now));
   }
 
   #[test]
