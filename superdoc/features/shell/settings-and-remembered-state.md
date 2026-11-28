@@ -17,6 +17,7 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 | `texture_cache_mb` | 96 | cap of decoded textures in memory |
 | `page_cache_mb` | 64 | cap of each page-cache folder |
 | `keep_librespot` | false | the user chose the built-in player; the startup question is never asked again |
+| `song_counter_reset` | false | the one-time switch-off of the engine's Global Song Counter has run. *Why:* the engine's default became off (`core/user_config.rs`), but a `config.yml` written earlier keeps its `true`; the runtime sends `SetSetting(behavior.enable_global_song_count, false)` once (`SettingsHandle::take_song_counter_reset`, taken in `runtime/egui.rs`), after which the user's own choice stands. The first-run prompt of the engine still asks once on a fresh install |
 | `lyrics_offset_ms` | 0 | lyrics timing nudge (positive shows lyrics later); the engine keeps a nudge of its own that this window never touches |
 | `viz_style` | `bars` | visualizer page style (`bars` or `glow`) |
 | `viz_smoothing` | `medium` | how calmly the visualizer follows the music: `off`, `low`, `medium` (the mock's constants), `high`; lenient (a damaged value reads as `medium`) |

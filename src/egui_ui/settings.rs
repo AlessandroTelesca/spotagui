@@ -192,6 +192,10 @@ settings! {
   /// fullscreen); the next launch opens at it. No position: Wayland has none.
   #[serde(deserialize_with = "lenient")]
   window_size: Option<[u32; 2]> = None,
+  /// The one-time switch-off of the engine's Global Song Counter has run: the engine's default
+  /// became off, but a `config.yml` written earlier keeps its old `true`. Once set, the user's
+  /// own choice is never touched again.
+  song_counter_reset: bool = false,
   /// The page open when the window last closed (or settled); the next launch opens it instead
   /// of Home. An unknown or damaged value reads as none.
   #[serde(deserialize_with = "lenient")]
@@ -294,6 +298,16 @@ impl SettingsHandle {
     });
   }
 
+  /// True exactly once per settings file: the caller then switches the engine's Global Song
+  /// Counter off (see `song_counter_reset`) and the flag is saved.
+  pub fn take_song_counter_reset(self: &Arc<Self>) -> bool {
+    if self.get().song_counter_reset {
+      return false;
+    }
+    self.update(|settings| settings.song_counter_reset = true);
+    true
+  }
+
   /// Waits for saves in flight, at most `limit` (shutdown must not hang on a stuck disk).
   pub fn wait_saved_for(&self, limit: std::time::Duration) {
     let end = std::time::Instant::now() + limit;
@@ -343,6 +357,17 @@ mod tests {
     let reloaded = load(dir.path());
     assert!(reloaded.keep_librespot);
     assert_eq!(reloaded.cover_cache_mb, 10);
+  }
+
+  #[test]
+  fn the_song_counter_reset_is_offered_once_and_stays_done_after_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), load(dir.path()));
+    assert!(handle.take_song_counter_reset());
+    assert!(!handle.take_song_counter_reset());
+    handle.wait_saved();
+    let again = SettingsHandle::new(dir.path().to_path_buf(), load(dir.path()));
+    assert!(!again.take_song_counter_reset());
   }
 
   #[test]

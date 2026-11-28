@@ -24,6 +24,6 @@ The parts of the egui frontend that are not a page: the bottom bar, the layouts,
 - [Onboarding and engine choice](onboarding-and-engine.md) — `onboarding.rs`, `engine_choice.rs`, `soloist/`, `content.rs`: first-launch questions, pairing, Soloist or librespot.
 - [Settings and remembered state](settings-and-remembered-state.md) — `settings.rs`, `remember.rs`, `dirs.rs`: the frontend's own file, window size, last page.
 - [Offline window, demo data and probes](offline-demo.md) — `offline.rs`, `demo.rs`, `trace.rs`: `--offline`, demo pages, first-frame probe.
-- [Packaging](packaging.md) — `packaging/spotagui.desktop`, `SPOTAGUI.md`, the icon decision: what ships beside the binary.
+- [Packaging](packaging.md) — `install.sh`, `spotagui.desktop`, `icon.png`, `egui_ui/icon.rs`, `SPOTAGUI.md`: what ships beside the binary and the window icon.
 
 `content.rs` (the boot screen and Soloist notices) is covered in the onboarding page; the pages inside the content area are in [../pages/README.md](../pages/README.md).

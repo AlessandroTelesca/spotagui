@@ -1462,7 +1462,7 @@ impl UserConfig {
         show_loading_indicator: true,
         enforce_wide_search_bar: false,
         group_folders_first: false,
-        enable_global_song_count: true,
+        enable_global_song_count: false,
         disable_mouse_inputs: false,
         enable_discord_rpc: true,
         discord_rpc_client_id: None,
@@ -4485,6 +4485,11 @@ playbar_control_labels:
 mod language_tests {
   use super::*;
   use crate::core::i18n::Language;
+
+  #[test]
+  fn the_global_song_counter_is_off_by_default() {
+    assert!(!UserConfig::new().behavior.enable_global_song_count);
+  }
 
   #[test]
   fn language_defaults_to_auto_and_each_choice_round_trips_through_the_config_file() {

@@ -38,9 +38,10 @@ install -Dm644 spotagui.desktop ~/.local/share/applications/spotagui.desktop
 
 The window's app id is `spotagui`, which is what the entry's `StartupWMClass` matches.
 
-**Icon.** Put the owner's `icon.png` in the repository root. Using it in the window and in the
-desktop entry's `Icon=` is a follow-up once the file exists; until then the toolkit's default icon
-shows.
+**Icon.** The window shows the repository's `icon.png` (X11, Windows, macOS). On Wayland the
+compositor takes the icon from the desktop entry, whose `Icon=spotagui` needs `icon.png` installed
+as `spotagui` in an icon folder, for example
+`install -Dm644 icon.png ~/.local/share/icons/hicolor/1024x1024/apps/spotagui.png`.
 
 ## Tests
 

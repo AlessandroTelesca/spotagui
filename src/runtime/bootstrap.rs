@@ -1174,7 +1174,7 @@ mod tests {
       std::fs::write(&config_path, contents).unwrap();
       let mut config = user_config_at(config_path.clone());
       let saved_answer = config.load_config().unwrap();
-      assert!(config.behavior.enable_global_song_count, "{label}");
+      assert!(!config.behavior.enable_global_song_count, "{label}");
       let onboarding = if interactive {
         ScriptedOnboarding::with_answers(&["y"])
       } else {

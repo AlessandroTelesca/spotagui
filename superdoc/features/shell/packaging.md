@@ -1,20 +1,22 @@
-# Packaging — the desktop entry, the icon decision and `SPOTAGUI.md`
+# Packaging — the installer layout, the desktop entry, the icon and `SPOTAGUI.md`
 
-What ships next to the binary so the window shows up in a desktop's application list and the owner has a short, user-facing page. Files: `packaging/spotagui.desktop`, `SPOTAGUI.md` (repo root). No code is involved.
+What sits in the repository root so the owner's installer tool can install spotagui and the window shows up (with its icon) in a desktop's application list. Files: `install.sh`, `spotagui.desktop`, `icon.png`, `icon.svg`, `SPOTAGUI.md` (all repo root), `packaging/upstream-install.sh`. The icon is wired into the window by `egui_ui/icon.rs`.
 
 ## How it works
 
-- **`packaging/spotagui.desktop`** is a freedesktop desktop entry: `Name=spotagui`, `Exec=spotagui` (the binary must be on the user's `PATH`), `Icon=spotagui`, `Terminal=false`, `Type=Application`, `Categories=AudioVideo;Audio;Player;`. It is installed by copying it into the user's applications folder (`~/.local/share/applications/`); `SPOTAGUI.md` has the command. Checked with `desktop-file-validate` (no output, exit 0).
-- **The window's app id is `spotagui`** (`egui_ui/mod.rs`, `ViewportBuilder::with_app_id`), and the entry sets `StartupWMClass=spotagui` to match. *Why this matters:* on Wayland the compositor and the shell find the entry through the app id, so a changed app id in code needs the same change in the entry's file name and `StartupWMClass`. The window also sets an empty `IconData::default()` with the comment that the compositor takes the icon from the app id's desktop entry.
-- **No icon exists yet, on purpose** (decision D29 of the plan: no agent draws, edits or resizes an icon; the owner's `icon.png` in the repo root is the master). Until it is there the toolkit's default shows. `Icon=spotagui` names an icon theme entry, so it resolves only after the owner's `icon.png` is installed as `spotagui` into an icon folder (for example `~/.local/share/icons/hicolor/<size>x<size>/apps/spotagui.png`); wiring the file into the window and into the install steps is a follow-up, not done.
-- **`SPOTAGUI.md`** is user-facing and short: what spotagui is, build and run, the test command, the headless-compositor pointer, the shortcut help overlay, what is missing compared to Spotify, and how to pull upstream (which files may conflict, measured in [../../architecture/performance.md](../../architecture/performance.md)).
-- **The release profile is upstream's** (`Cargo.toml` `[profile.release]`: `codegen-units = 1`, `lto = true`, `opt-level = "s"`, `strip = true`). It is not edited, because every edit in `Cargo.toml` is a future merge conflict with upstream; the measured size and speed are in [../../architecture/performance.md](../../architecture/performance.md).
+- **Layout is dictated by the installer tool.** *Why:* the owner's tool (ritz-get) expects `install.sh`, the desktop entry and the two icon files at the repo root, per its program spec; upstream's own installer therefore moved to `packaging/upstream-install.sh` and the root `install.sh` is the spec's script (`--install` / `--remove`, builds only the `spotagui` bin with `--features spotagui`, copies it to `build/spotagui`, links `~/.local/bin/spotagui` to it). It links only the binary today: the desktop entry and the icon are not linked by it yet.
+- **`spotagui.desktop`**: `Name=spotagui`, `Exec=spotagui` (the binary must be on `PATH`), `Icon=spotagui`, `Terminal=false`, `Type=Application`, `Categories=AudioVideo;Audio;Player;`, `StartupWMClass=spotagui`. Installed by copying it into `~/.local/share/applications/` (`SPOTAGUI.md` has the command).
+- **The window's app id is `spotagui`** (`egui_ui/mod.rs`, `ViewportBuilder::with_app_id`), equal to the entry's base name and `StartupWMClass`. *Why this matters:* on Wayland the compositor and shell find the entry through the app id, so a changed app id needs the same change in the entry's file name and `StartupWMClass`.
+- **The icon** is the owner's `icon.png` (1024 x 1024; `icon.svg` is the master). No agent draws, edits or resizes the files. `egui_ui/icon.rs` embeds the PNG (`include_bytes!`), decodes it and scales it to 256 x 256 in memory on a thread started in the creation closure, and sends it as `ViewportCommand::Icon`. *Why a command and not `with_icon`:* the builder needs the pixels before the window exists, which would put the decode on the first-frame path. This icon serves X11, Windows and macOS.
+- **On Wayland the icon comes from the desktop entry**: the compositor looks up the app id `spotagui` as `spotagui.desktop`, and `Icon=spotagui` then names an icon-theme entry. For it to show, the entry must be in an applications folder and `icon.png` installed as `spotagui` (for example `~/.local/share/icons/hicolor/1024x1024/apps/spotagui.png`); nothing in the repo does either yet.
+- **`SPOTAGUI.md`** is user-facing and short: what spotagui is, build and run, tests, the headless-compositor pointer, the shortcut overlay, what is missing compared to Spotify, how to pull upstream (conflicting files measured in [../../architecture/performance.md](../../architecture/performance.md)).
+- **The release profile is upstream's** (`Cargo.toml` `[profile.release]`); it is not edited, because every `Cargo.toml` edit is a future merge conflict.
 
 ## Known limits
 
-- No icon file, so `Icon=spotagui` resolves to nothing and the default icon shows.
-- The entry's `Exec=spotagui` needs the binary on the `PATH`; nothing in the repo installs it there.
-- No workflow builds or packages the `spotagui` feature (see [../../architecture/building-and-testing.md](../../architecture/building-and-testing.md)); there is no AppImage, Flatpak or distro package.
+- The installer does not link the desktop entry or the icon, so on Wayland the icon shows only after a manual install.
+- The entry's `Exec=spotagui` needs the binary on `PATH` (the installer's `~/.local/bin` link provides it).
+- No workflow builds or packages the `spotagui` feature (see [../../architecture/building-and-testing.md](../../architecture/building-and-testing.md)); no AppImage, Flatpak or distro package.
 
 ## Related
 
