@@ -713,6 +713,329 @@ pub async fn unlist(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
   Ok(())
 }
 
+// --- Library order: moving entries of the user's list (rootlist) -------------------------------
+//
+// The rootlist is flat: playlists are `spotify:playlist:<id>`, a folder is a pair of markers
+// `spotify:start-group:<group id>:<name>` ... `spotify:end-group:<group id>` around its contents
+// (folders nest). The window talks in identities (a playlist uri, or `spotify:folder:<group id>`
+// for a whole folder block) and these functions turn them into raw rootlist indices.
+
+/// A resolved move of `length` raw entries starting at `from` to the gap `to` (an index into the
+/// list as it is BEFORE the move, like the playlist `MOV`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LibraryMove {
+  pub from: usize,
+  pub length: usize,
+  pub to: usize,
+}
+
+/// Why a library move could not be resolved.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LibraryMoveError {
+  /// The moved item is not in the list (it changed since the window loaded it).
+  ItemMissing,
+  /// The `before` entry or the target folder is not in the list.
+  TargetMissing,
+  /// A folder cannot go into itself.
+  IntoItself,
+  /// The `before` entry is not inside the named folder.
+  WrongFolder,
+}
+
+fn group_id(folder_uri: &str) -> Option<&str> {
+  folder_uri.strip_prefix("spotify:folder:")
+}
+
+/// The raw index of an addressable entry: a playlist (or any non-marker uri) by its uri, a folder
+/// (`spotify:folder:<id>`) by its start marker.
+fn entry_index(raw: &[String], uri: &str) -> Option<usize> {
+  match group_id(uri) {
+    Some(id) => {
+      let prefix = format!("spotify:start-group:{id}");
+      raw
+        .iter()
+        .position(|entry| *entry == prefix || entry.starts_with(&format!("{prefix}:")))
+    }
+    None => raw.iter().position(|entry| entry == uri),
+  }
+}
+
+/// The raw index of a folder's end marker.
+fn end_marker_index(raw: &[String], group: &str) -> Option<usize> {
+  let marker = format!("spotify:end-group:{group}");
+  raw.iter().position(|entry| *entry == marker)
+}
+
+/// The group id of the folder that directly holds the entry at `index` (`None` = the top level).
+fn container_of(raw: &[String], index: usize) -> Option<String> {
+  let mut open: Vec<&str> = Vec::new();
+  for entry in raw.iter().take(index) {
+    if let Some(rest) = entry.strip_prefix("spotify:start-group:") {
+      open.push(rest.split(':').next().unwrap_or(rest));
+    } else if entry.starts_with("spotify:end-group:") {
+      open.pop();
+    }
+  }
+  open.last().map(|id| id.to_string())
+}
+
+/// Resolves "move `item_uri` before `before_uri` (or to the end of `into_folder`, or of the top
+/// level)" into raw indices. `item_uri` is a playlist uri or `spotify:folder:<id>` (the block from
+/// its start marker to its end marker moves as one). `Ok(None)` when the gap changes nothing.
+pub(crate) fn resolve_library_move(
+  raw: &[String],
+  item_uri: &str,
+  before_uri: Option<&str>,
+  into_folder: Option<&str>,
+) -> Result<Option<LibraryMove>, LibraryMoveError> {
+  let from = entry_index(raw, item_uri).ok_or(LibraryMoveError::ItemMissing)?;
+  let length = match group_id(item_uri) {
+    Some(id) => end_marker_index(raw, id).ok_or(LibraryMoveError::ItemMissing)? + 1 - from,
+    None => 1,
+  };
+  let gap = match before_uri {
+    Some(before) => {
+      let gap = entry_index(raw, before).ok_or(LibraryMoveError::TargetMissing)?;
+      if let Some(folder) = into_folder {
+        let wanted = group_id(folder).ok_or(LibraryMoveError::TargetMissing)?;
+        if container_of(raw, gap).as_deref() != Some(wanted) {
+          return Err(LibraryMoveError::WrongFolder);
+        }
+      }
+      gap
+    }
+    None => match into_folder {
+      Some(folder) => {
+        let id = group_id(folder).ok_or(LibraryMoveError::TargetMissing)?;
+        end_marker_index(raw, id).ok_or(LibraryMoveError::TargetMissing)?
+      }
+      None => raw.len(),
+    },
+  };
+  let end = from + length;
+  if gap == from || gap == end {
+    return Ok(None);
+  }
+  if gap > from && gap < end {
+    return Err(LibraryMoveError::IntoItself);
+  }
+  Ok(Some(LibraryMove {
+    from,
+    length,
+    to: gap,
+  }))
+}
+
+fn library_move_error(error: LibraryMoveError) -> anyhow::Error {
+  match error {
+    LibraryMoveError::ItemMissing | LibraryMoveError::TargetMissing => {
+      anyhow::anyhow!(crate::core::i18n::LocalizedMessage::new(|s| s
+        .status
+        .infra
+        .playlist_changed
+        .to_string()))
+    }
+    LibraryMoveError::IntoItself => api_error(StatusCode::BAD_REQUEST, "A folder cannot go into itself"),
+    LibraryMoveError::WrongFolder => api_error(StatusCode::BAD_REQUEST, "The drop target is not in that folder"),
+  }
+}
+
+/// `PUT me/playlists/order` with `{"item_uri", "before_uri"?, "into_folder"?}`: one entry of the
+/// user's list (a playlist, or a folder with its contents) moves to a new place. UNVERIFIED on the
+/// wire: the rootlist `MOV` is assumed to read `to_index` like the playlist `MOV` does (the gap in
+/// the list before the move). If a live move lands one row off, adjust `LibraryMove::to` here
+/// (`resolve_library_move`, the last `Ok(Some(..))`).
+pub async fn move_library_item(
+  session: &SpotifySession,
+  body: Option<&Value>,
+) -> anyhow::Result<Value> {
+  let text = |key: &str| body.and_then(|body| body[key].as_str());
+  let Some(item_uri) = text("item_uri") else {
+    return Err(api_error(StatusCode::BAD_REQUEST, "item_uri is required"));
+  };
+  let current = rootlist(session, true).await?;
+  let raw: Vec<String> = current
+    .contents
+    .items
+    .iter()
+    .map(|item| item.uri().to_string())
+    .collect();
+  anyhow::ensure!(
+    usize::try_from(current.length().max(0)).is_ok_and(|length| length <= raw.len()),
+    "The library list was only partly loaded; not reordering it"
+  );
+  let Some(plan) = resolve_library_move(&raw, item_uri, text("before_uri"), text("into_folder"))
+    .map_err(library_move_error)?
+  else {
+    return Ok(json!({ "snapshot_id": hex(current.revision()) }));
+  };
+  log::debug!(
+    "library move: {} entr(ies) from {} to gap {}",
+    plan.length,
+    plan.from,
+    plan.to
+  );
+  let changes = list_changes(
+    session,
+    current.revision(),
+    vec![mov_op(plan.from as i32, plan.length as i32, plan.to as i32)],
+  );
+  let reply = session
+    .session()
+    .spclient()
+    .post_rootlist_changes(&changes)
+    .await
+    .map_err(upstream_error)?;
+  forget_rootlist().await;
+  Ok(json!({ "snapshot_id": hex(reply.revision()) }))
+}
+
+/// A folder's two marker uris: `(start, end)` for a group id and a name.
+fn folder_markers(group: &str, name: &str) -> (String, String) {
+  let encoded = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
+  (
+    format!("spotify:start-group:{group}:{encoded}"),
+    format!("spotify:end-group:{group}"),
+  )
+}
+
+/// `POST me/playlists/folders` with `{"name"}`: an empty folder at the top of the user's list.
+/// Answers `{"uri": "spotify:folder:<group id>"}`. UNVERIFIED on the wire (the marker uri format
+/// is the one the engine already parses; a 16-hex group id is what Spotify's clients generate).
+pub async fn create_library_folder(
+  session: &SpotifySession,
+  body: Option<&Value>,
+) -> anyhow::Result<Value> {
+  let name = body
+    .and_then(|body| body["name"].as_str())
+    .map(str::trim)
+    .filter(|name| !name.is_empty())
+    .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "A folder needs a name"))?;
+  let mut raw = [0u8; 8];
+  rand::Rng::fill_bytes(&mut rand::rng(), &mut raw);
+  let group = hex(&raw);
+  let (start, end) = folder_markers(&group, name);
+  let current = rootlist(session, true).await?;
+  let changes = list_changes(
+    session,
+    current.revision(),
+    vec![add_op(
+      vec![item(&start, false, None), item(&end, false, None)],
+      Some(0),
+    )],
+  );
+  session
+    .session()
+    .spclient()
+    .post_rootlist_changes(&changes)
+    .await
+    .map_err(upstream_error)?;
+  forget_rootlist().await;
+  Ok(json!({ "uri": format!("spotify:folder:{group}") }))
+}
+
+#[cfg(test)]
+mod library_order_tests {
+  use super::*;
+
+  /// `[P1, P2, start A, P3, P4, end A, P5]`
+  fn list() -> Vec<String> {
+    [
+      "spotify:playlist:p1",
+      "spotify:playlist:p2",
+      "spotify:start-group:A:Folder+A",
+      "spotify:playlist:p3",
+      "spotify:playlist:p4",
+      "spotify:end-group:A",
+      "spotify:playlist:p5",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+  }
+
+  fn mv(from: usize, length: usize, to: usize) -> Result<Option<LibraryMove>, LibraryMoveError> {
+    Ok(Some(LibraryMove { from, length, to }))
+  }
+
+  #[test]
+  fn a_playlist_moves_down_and_up_at_the_top_level() {
+    let raw = list();
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p5"), None), mv(0, 1, 6));
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p5", Some("spotify:playlist:p2"), None), mv(6, 1, 1));
+  }
+
+  #[test]
+  fn dropping_before_a_folder_lands_before_its_start_marker() {
+    let raw = list();
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p5", Some("spotify:folder:A"), None), mv(6, 1, 2));
+  }
+
+  #[test]
+  fn a_playlist_moves_into_a_folder_before_a_member_or_at_its_end() {
+    let raw = list();
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p4"), Some("spotify:folder:A")),
+      mv(0, 1, 4)
+    );
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", None, Some("spotify:folder:A")), mv(0, 1, 5));
+  }
+
+  #[test]
+  fn a_playlist_moves_out_of_a_folder() {
+    let raw = list();
+    // To the very end of the top level, and between the end marker and the next playlist.
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p3", None, None), mv(3, 1, 7));
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p4", Some("spotify:playlist:p5"), None), mv(4, 1, 6));
+  }
+
+  #[test]
+  fn a_folder_block_moves_with_its_markers_and_contents() {
+    let raw = list();
+    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p1"), None), mv(2, 4, 0));
+    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", None, None), mv(2, 4, 7));
+  }
+
+  #[test]
+  fn a_folder_cannot_go_into_itself_but_can_go_into_another() {
+    let raw = list();
+    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p3"), None), Err(LibraryMoveError::IntoItself));
+    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", None, Some("spotify:folder:A")), Err(LibraryMoveError::IntoItself));
+    let mut nested = list();
+    nested.extend(["spotify:start-group:B:B", "spotify:end-group:B"].map(String::from));
+    assert_eq!(resolve_library_move(&nested, "spotify:folder:B", None, Some("spotify:folder:A")), mv(7, 2, 5));
+  }
+
+  #[test]
+  fn gaps_at_the_edge_of_the_block_change_nothing() {
+    let raw = list();
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p1"), None), Ok(None));
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p2"), None), Ok(None));
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p5", None, None), Ok(None));
+    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p5"), None), Ok(None));
+  }
+
+  #[test]
+  fn unknown_items_and_mismatched_folders_are_refused() {
+    let raw = list();
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:zz", None, None), Err(LibraryMoveError::ItemMissing));
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:zz"), None), Err(LibraryMoveError::TargetMissing));
+    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", None, Some("spotify:folder:Z")), Err(LibraryMoveError::TargetMissing));
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p2"), Some("spotify:folder:A")),
+      Err(LibraryMoveError::WrongFolder)
+    );
+  }
+
+  #[test]
+  fn a_new_folder_has_matching_markers_with_an_encoded_name() {
+    let (start, end) = folder_markers("0123456789abcdef", "Road trip & more");
+    assert!(start.starts_with("spotify:start-group:0123456789abcdef:"));
+    assert!(!start.contains(' ') && !start.contains('&'));
+    assert_eq!(end, "spotify:end-group:0123456789abcdef");
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

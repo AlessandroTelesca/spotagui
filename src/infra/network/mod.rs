@@ -8,6 +8,7 @@ pub mod metadata;
 pub mod native_shuffle;
 pub mod playback;
 pub mod recommend;
+pub mod rootlist;
 pub mod requests;
 pub mod search;
 pub mod sync;
@@ -116,6 +117,14 @@ pub enum IoEvent {
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   RenamePlaylist(String, String, Option<String>),
   GetUser,
+  /// Move one entry of the user's library list: its uri (a playlist, or `spotify:folder:<id>` for
+  /// a folder with its contents), the uri it lands before (`None` = the end of the target), the
+  /// folder it lands in (`spotify:folder:<id>`, `None` = the top level).
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  MoveLibraryItem(String, Option<String>, Option<String>),
+  /// Create an empty folder (its name) at the top of the user's library list.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  CreateLibraryFolder(String),
   /// The audio analysis of a Spotify track, by base62 id, for the pitch view.
   GetAudioAnalysis(String),
   /// Everything known about one track (uri): metadata, then the audio summary.
@@ -968,6 +977,12 @@ impl Network {
             .move_playlist_items(pid, first_uri, from, count, insert_before)
             .await;
         }
+      }
+      IoEvent::MoveLibraryItem(item, before, into) => {
+        self.move_library_item(item, before, into).await;
+      }
+      IoEvent::CreateLibraryFolder(name) => {
+        self.create_library_folder(name).await;
       }
       IoEvent::RenamePlaylist(playlist_id, name, description) => {
         if let Some(pid) = ids::playlist_id(&playlist_id) {
