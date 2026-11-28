@@ -15,6 +15,7 @@ mod party;
 pub(crate) mod playlist_manage;
 pub mod strip;
 mod table;
+pub(crate) mod track_info;
 mod visualizer;
 
 #[cfg(test)]

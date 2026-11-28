@@ -71,13 +71,14 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
       "Remove from this playlist",
       "Go to artist",
       "Go to album",
+      "Track info",
       "Share"
     ]
   );
   // Two groups: what changes the library, then where to go.
   assert_eq!(
     list.iter().map(Entry::group).collect::<Vec<_>>(),
-    [0, 0, 0, 0, 1, 1, 1]
+    [0, 0, 0, 0, 1, 1, 1, 1]
   );
 }
 
@@ -111,6 +112,7 @@ fn a_row_without_an_album_target_or_artist_ids_hides_those_lines() {
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
+      "Track info",
       "Share"
     ]
   );
@@ -149,6 +151,7 @@ fn a_history_row_has_no_removal_at_all() {
       "Add to queue",
       "Go to artist",
       "Go to album",
+      "Track info",
       "Share"
     ]
   );
@@ -505,4 +508,30 @@ fn a_checked_playlist_gives_the_track_up_a_partial_one_gets_the_rest_and_any_oth
     name: "Mix".into(),
   };
   assert!(draw::keeps_open(&remove, true) && !draw::keeps_open(&remove, false));
+}
+
+#[test]
+fn track_info_is_listed_for_a_spotify_track_only_and_asks_for_that_track() {
+  let list = entries(
+    &subject(&[("a1", "Oku")], Some("alb"), false),
+    &Place::Liked,
+  );
+  assert!(list.contains(&Entry::TrackInfo));
+  assert_eq!(Entry::TrackInfo.label(), "Track info");
+  assert!(!entries(&episode(), &Place::Show).contains(&Entry::TrackInfo));
+  let group = Subject::of_group(vec![Member {
+    subject: subject(&[], None, false),
+    position: None,
+    removable: false,
+  }]);
+  assert!(!entries(&group, &Place::Liked).contains(&Entry::TrackInfo));
+  let out = run(
+    &Act::Info,
+    &subject(&[("a1", "Oku")], None, false),
+    &Place::Liked,
+  );
+  let request = out.info.expect("a request");
+  assert_eq!(request.uri, "spotify:track:abc123");
+  assert_eq!(request.title, "Song");
+  assert!(out.commands.is_empty(), "the dialog asks the engine itself");
 }

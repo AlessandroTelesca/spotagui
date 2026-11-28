@@ -10,6 +10,7 @@ The pages of spotagui's content area (`src/egui_ui/pages/`, plus the context men
 - [Playlist editing and queue](playlist-editing.md) — queue groups, faster track switch, reorder and insert in an own playlist, rename, membership marks (`link.rs:Call`, `edit.rs`, `cache/membership.rs`).
 - [Playlist management](playlist-management.md) — rename, edit description, delete or remove from library from the three-dot menu and the right-click menu of playlists, the delete confirmation, cache cleanup (`playlist_manage.rs`).
 - [Track list keys](track-clipboard.md) — Delete, Ctrl+C / X / V on selected tracks of playlists, Liked Songs and the Queue tab (`widgets/clip.rs`).
+- [Track info](track-info.md) — the Track info dialog: everything Spotify says about a track, built from the engine's details (`pages/track_info.rs`).
 - [Context menu](context-menu.md) — entries per row kind and place, what each sends, what is left out and why (`menu/`).
 - [Omnibox](omnibox.md) — search (library plus Spotify) and the `>` command mode (`omni.rs`).
 - [Strip](strip.md) — back/forward, tabs, help and gear, sync dot (`strip.rs`).

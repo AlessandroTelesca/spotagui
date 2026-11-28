@@ -444,6 +444,7 @@ mod tests {
         "Add to playlist",
         "Add to Liked Songs",
         "Add to queue",
+        "Track info",
         "Share"
       ]
     );

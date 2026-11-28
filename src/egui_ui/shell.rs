@@ -83,6 +83,8 @@ pub struct State {
   seen_page: Option<Page>,
   /// The rename, description and delete dialogs of playlists, asked for by menus anywhere.
   manage: crate::egui_ui::pages::playlist_manage::Dialogs,
+  /// The Track info dialog, asked for by track menus anywhere.
+  info: crate::egui_ui::pages::track_info::Dialog,
 }
 
 impl State {
@@ -258,6 +260,29 @@ impl State {
     }
   }
 
+  /// The Track info dialog: its request for details goes out, and a chosen artist or album opens.
+  fn track_info(
+    &mut self,
+    ctx: &Context,
+    palette: &style::Palette,
+    view: &Snapshot,
+    covers: &Covers,
+    at: Instant,
+    out: &mut Vec<Command>,
+  ) {
+    let done = self.info.show(ctx, palette, view, covers);
+    out.extend(done.commands);
+    if let Some(card) = done.open {
+      if let Some(page) = crate::egui_ui::pages::Pick::page(&card) {
+        self.prefs.close(ctx);
+        if self.form.is_small() {
+          self.screen = Screen::Content;
+        }
+        out.extend(self.content.pages.open(page, view, at));
+      }
+    }
+  }
+
   /// Back to the player screen; what is open over the content area closes with it.
   fn go_to_player(&mut self, ctx: &Context) {
     self.screen = Screen::Player;
@@ -365,6 +390,7 @@ impl State {
         // A selection in a list on screen takes the Escape that clears it.
         let taken = Popup::is_any_open(ctx)
           || self.manage.is_open()
+          || self.info.is_open()
           || self.content.pages.escape_taken()
           || crate::egui_ui::widgets::select::clear_for_escape(ctx);
         if pages && !taken {
@@ -518,6 +544,7 @@ pub fn show(
     state.finish_small(view, at, ui.ctx(), &mut commands);
     state.show_toast(ui.ctx(), palette, view, 0.0, toast::BAR_GAP, &mut commands);
     state.manage_playlists(ui.ctx(), palette, view, at, &mut commands);
+    state.track_info(ui.ctx(), palette, view, covers, at, &mut commands);
     state.typing = ui.ctx().text_edit_focused();
     return commands;
   }
@@ -644,6 +671,7 @@ pub fn show(
   }
   state.open_asked(view, at, ui.ctx(), &mut commands);
   state.manage_playlists(ui.ctx(), palette, view, at, &mut commands);
+  state.track_info(ui.ctx(), palette, view, covers, at, &mut commands);
   if state.cheat && cheat::show(ui.ctx(), palette) {
     state.cheat = false;
   }

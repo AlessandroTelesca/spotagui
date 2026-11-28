@@ -855,6 +855,35 @@ impl Stale {
   }
 }
 
+/// How far a Smart DJ analysis run has got (the engine's `FeaturesProgress`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnalysisProgress {
+  pub requested: usize,
+  pub done: usize,
+  pub missing: usize,
+  pub failed: usize,
+  pub running: bool,
+}
+
+/// What the engine knows per track beyond the page rows: the details the Info dialog asked for,
+/// the sound-analysis progress and the added-on dates of the open playlist.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InfoView {
+  /// The details of the tracks the window asked for (a few, newest last).
+  pub details: Vec<crate::core::track_details::TrackDetails>,
+  pub analysis: AnalysisProgress,
+  /// The playlist the dates below belong to (its uri).
+  pub added_for: Option<String>,
+  /// RFC 3339 added-at by the raw position in that playlist.
+  pub added: std::collections::HashMap<usize, String>,
+}
+
+impl InfoView {
+  pub fn details_of(&self, uri: &str) -> Option<&crate::core::track_details::TrackDetails> {
+    self.details.iter().find(|held| held.uri == uri)
+  }
+}
+
 /// Everything the window draws, cloned cheaply at the start of a frame.
 #[derive(Clone)]
 pub struct Snapshot {
@@ -880,6 +909,7 @@ pub struct Snapshot {
   pub prefs: Arc<PrefsView>,
   pub connection: Arc<ConnectionView>,
   pub onboarding: Arc<OnboardingView>,
+  pub info: Arc<InfoView>,
   pub position: Position,
   pub stale: Stale,
 }
@@ -905,6 +935,7 @@ impl Default for Snapshot {
       prefs: Arc::default(),
       connection: Arc::default(),
       onboarding: Arc::default(),
+      info: Arc::default(),
       position: Position::new(0, Instant::now()),
       stale: Stale::default(),
     }

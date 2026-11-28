@@ -13,7 +13,8 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the 
   3. Remove from this playlist: a track in a `Place::Playlist` that is `editable` with a known `position`.
   4. Remove from queue: `Place::Queue { removable: true }` (only what the app queued itself, i.e. the native queue; the Spotify queue is not removable).
   5. Go to artist: artists that carry an id; one is a plain line, several a submenu. Go to album: when the track has an album id, but not on that album's own page (`Place::Album(own)` hides it).
-  6. Share (submenu with "Copy song link" / "Copy episode link"): `share_link` builds `https://open.spotify.com/track|episode/<id>` and rejects local files and other sources.
+  6. Track info: opens the [Track info](track-info.md) dialog; only for a Spotify track. In group 1, after Go to album.
+  7. Share (submenu with "Copy song link" / "Copy episode link"): `share_link` builds `https://open.spotify.com/track|episode/<id>` and rejects local files and other sources.
   A divider separates group 0 (library changes) from group 1 (where to go). An empty list shows "Nothing to do with this one."
 - What each choice sends (`run`):
 

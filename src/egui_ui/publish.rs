@@ -19,6 +19,7 @@ use crate::core::plugin_api::{
   device_list, queue_snapshot, recently_played_snapshot, PlaylistInfo, TrackInfo,
 };
 use rspotify::model::RepeatState;
+use rspotify::prelude::Id as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -233,6 +234,19 @@ pub struct Publisher {
   credits_asked: Option<String>,
   /// A credits lookup came back: the playback view is rebuilt.
   credits_moved: bool,
+  /// The tracks the Info dialog asked details of, oldest first (the last few are published).
+  info_watch: Vec<String>,
+  /// What the info view was last built from, so a tick with nothing new builds nothing.
+  info_key: Option<InfoKey>,
+}
+
+/// What [`InfoView`] depends on, cheap to compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InfoKey {
+  revision: u64,
+  watched: usize,
+  playlist: Option<String>,
+  rows: usize,
 }
 
 impl Publisher {
@@ -249,6 +263,8 @@ impl Publisher {
       credits: Default::default(),
       credits_asked: None,
       credits_moved: false,
+      info_watch: Vec::new(),
+      info_key: None,
       shared,
       pages,
       seen: None,
@@ -402,8 +418,69 @@ impl Publisher {
     self.pages.remove(&PageKey::Playlist(uri.to_owned()));
   }
 
+  /// The Info dialog asked for this track: its details are published from now on.
+  pub fn watch_details(&mut self, uri: &str) {
+    self.info_watch.retain(|held| held != uri);
+    self.info_watch.push(uri.to_owned());
+    if self.info_watch.len() > 8 {
+      self.info_watch.remove(0);
+    }
+    self.info_key = None;
+  }
+
+  /// The track details, analysis progress and added-on dates, rebuilt only when what they read
+  /// moved (the engine's `track_info_revision`, the open playlist, its row count).
+  fn publish_info(&mut self, app: &App) {
+    let playlist = app.current_playlist_track_table_id();
+    let rows = app.playlist_track_positions.as_ref().map_or(0, Vec::len);
+    let key = InfoKey {
+      revision: app.track_info_revision(),
+      watched: self.info_watch.len(),
+      playlist: playlist.as_ref().map(|id| id.id().to_owned()),
+      rows,
+    };
+    if self.info_key.as_ref() == Some(&key) {
+      return;
+    }
+    self.info_key = Some(key);
+    let progress = app.track_features_progress();
+    let mut added = std::collections::HashMap::new();
+    if let (Some(id), Some(positions)) = (&playlist, app.playlist_track_positions.as_ref()) {
+      for &position in positions {
+        if let Some(at) = app
+          .playlist_item_meta(id.id(), position)
+          .and_then(|meta| meta.added_at.clone())
+        {
+          added.insert(position, at);
+        }
+      }
+    }
+    let view = super::model::InfoView {
+      details: self
+        .info_watch
+        .iter()
+        .filter_map(|uri| app.track_details(uri).cloned())
+        .collect(),
+      analysis: super::model::AnalysisProgress {
+        requested: progress.requested,
+        done: progress.done,
+        missing: progress.missing,
+        failed: progress.failed,
+        running: progress.running,
+      },
+      added_for: playlist.map(|id| format!("spotify:playlist:{}", id.id())),
+      added,
+    };
+    if view != *self.shared.snapshot().info {
+      self
+        .shared
+        .update(move |snapshot| snapshot.info = Arc::new(view));
+    }
+  }
+
   pub fn publish(&mut self, app: &App, now: Instant) {
     self.publish_views(app);
+    self.publish_info(app);
     self.publish_position(app, now);
   }
 

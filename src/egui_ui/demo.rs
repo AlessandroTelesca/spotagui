@@ -798,3 +798,87 @@ mod tests {
     assert!(library.albums.len() >= 8 && library.artists.len() >= 4 && library.podcasts.len() >= 3);
   }
 }
+
+/// Invented details for any track the info dialog asks about (the offline window has no engine
+/// to ask): a plausible release, rights, formats and sound analysis.
+pub fn details(uri: &str) -> crate::core::track_details::TrackDetails {
+  use crate::core::smart_order::TrackFeatures;
+  use crate::core::track_details::{
+    AlbumDetails, ArtistCredit, AudioFormat, AudioStatus, AudioSummary, CopyrightLine, TrackDetails,
+  };
+  TrackDetails {
+    uri: uri.to_owned(),
+    title: Some("Porch Light".into()),
+    version_title: Some("Radio Edit".into()),
+    artists: vec![
+      ArtistCredit {
+        name: "Nia Okafor".into(),
+        uri: Some("spotify:artist:demo-nia".into()),
+        role: Some("main".into()),
+      },
+      ArtistCredit {
+        name: "Tomás Reyes".into(),
+        uri: Some("spotify:artist:demo-tomas".into()),
+        role: Some("featured".into()),
+      },
+    ],
+    album: Some(AlbumDetails {
+      name: "Let The Weather Come".into(),
+      uri: Some("spotify:album:demo-weather".into()),
+      album_type: Some("album".into()),
+      total_tracks: Some(12),
+      label: Some("Night Owl Records".into()),
+      popularity: Some(58),
+    }),
+    disc_number: Some(1),
+    track_number: Some(3),
+    duration_ms: Some(187_000),
+    explicit: Some(false),
+    content_ratings: vec!["DE: none".into()],
+    popularity: Some(64),
+    isrc: Some("QZDEM1900003".into()),
+    label: Some("Night Owl Records".into()),
+    copyrights: vec![
+      CopyrightLine {
+        kind: "C".into(),
+        text: "2019 Night Owl Records".into(),
+      },
+      CopyrightLine {
+        kind: "P".into(),
+        text: "2019 Night Owl Records, under license".into(),
+      },
+    ],
+    release_date: Some("2019-03-12".into()),
+    release_date_precision: Some("day".into()),
+    languages: vec!["en".into()],
+    has_lyrics: Some(true),
+    audio_formats: vec![
+      AudioFormat {
+        format: "OGG_VORBIS_320".into(),
+        bitrate_kbps: Some(320),
+      },
+      AudioFormat {
+        format: "OGG_VORBIS_160".into(),
+        bitrate_kbps: Some(160),
+      },
+      AudioFormat {
+        format: "AAC_24".into(),
+        bitrate_kbps: Some(24),
+      },
+    ],
+    audio: Some(AudioSummary {
+      features: TrackFeatures {
+        tempo: Some(123.6),
+        key: Some(9),
+        mode: Some(0),
+        loudness: Some(-8.46),
+        time_signature: Some(4),
+        ..TrackFeatures::default()
+      },
+      source: "audio-analysis".into(),
+    }),
+    audio_status: AudioStatus::Ready,
+    metadata_status: AudioStatus::Ready,
+    ..TrackDetails::default()
+  }
+}

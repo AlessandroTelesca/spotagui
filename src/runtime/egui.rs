@@ -588,6 +588,9 @@ async fn serve_until_quit(
         }
         Some(Inbound::Call(call)) => {
           let mut app = app.lock().await;
+          if let egui_ui::link::Call::TrackDetails { uri } = &call {
+            publisher.watch_details(uri);
+          }
           egui_ui::link::run_call(&mut app, call);
           publisher.publish(&app, Instant::now());
         }

@@ -464,6 +464,11 @@ pub fn seed_membership(shared: &super::link::Shared) {
 }
 
 pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instant) {
+  if let super::link::Call::TrackDetails { uri } = call {
+    let info = Arc::make_mut(&mut snapshot.info);
+    info.details.retain(|held| held.uri != *uri);
+    info.details.push(demo::details(uri));
+  }
   super::edit::optimistic(snapshot, call, super::now::playing::known);
 }
 

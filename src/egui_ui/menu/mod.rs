@@ -174,6 +174,8 @@ pub enum Entry {
     id: String,
     title: String,
   },
+  /// Opens the Track info dialog.
+  TrackInfo,
   /// The track's cover, shown big.
   ShowCover {
     url: String,
@@ -197,6 +199,7 @@ impl Entry {
       Entry::RemoveFromQueue => "Remove from queue",
       Entry::GoToArtist(_) => "Go to artist",
       Entry::GoToAlbum { .. } => "Go to album",
+      Entry::TrackInfo => "Track info",
       Entry::ShowCover { .. } => "Show cover",
       Entry::Share { .. } => "Share",
     }
@@ -212,6 +215,7 @@ impl Entry {
       Entry::RemoveFromQueue => Icon::Close,
       Entry::GoToArtist(_) => Icon::Users,
       Entry::GoToAlbum { .. } => Icon::Folder,
+      Entry::TrackInfo => Icon::Help,
       Entry::ShowCover { .. } => Icon::Expand,
       Entry::Share { .. } => Icon::Share,
     }
@@ -222,6 +226,7 @@ impl Entry {
     match self {
       Entry::GoToArtist(_)
       | Entry::GoToAlbum { .. }
+      | Entry::TrackInfo
       | Entry::ShowCover { .. }
       | Entry::Share { .. } => 1,
       _ => 0,
@@ -300,6 +305,9 @@ pub fn entries(subject: &Subject, place: &Place) -> Vec<Entry> {
       list.push(Entry::GoToAlbum { id, title });
     }
   }
+  if track {
+    list.push(Entry::TrackInfo);
+  }
   if let Some(url) = subject
     .track
     .as_ref()
@@ -375,6 +383,8 @@ pub enum Act {
   Album,
   CopyLink,
   ShowCover,
+  /// Open the Track info dialog.
+  Info,
 }
 
 /// What a choice does: commands for the engine, a page to open, a text for the clipboard.
@@ -386,6 +396,8 @@ pub struct Outcome {
   pub copy: Option<String>,
   /// A picture to show big: its URL and the name a download gets.
   pub show: Option<(String, String)>,
+  /// The track whose info dialog to open.
+  pub info: Option<crate::egui_ui::pages::track_info::Request>,
 }
 
 /// The command that queues the row: the native queue takes a whole track, a bare URI goes to
@@ -507,6 +519,21 @@ pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
         .and_then(|track| track.image_url.clone())
         .map(|url| (url, subject.title.clone()));
     }
+    Act::Info => {
+      out.info = uri.map(|uri| crate::egui_ui::pages::track_info::Request {
+        uri,
+        title: subject.title.clone(),
+        artists: subject
+          .track
+          .as_ref()
+          .map(|track| track.artists.join(", "))
+          .unwrap_or_default(),
+        image_url: subject
+          .track
+          .as_ref()
+          .and_then(|track| track.image_url.clone()),
+      });
+    }
     Act::CopyLink => {
       out.copy = subject
         .uri
@@ -606,7 +633,7 @@ fn run_group(act: &Act, members: &[Member], place: &Place) -> Outcome {
       }
     }
     // About one track: not offered for a group.
-    Act::Artist(_) | Act::Album | Act::CopyLink | Act::ShowCover => {}
+    Act::Artist(_) | Act::Album | Act::CopyLink | Act::ShowCover | Act::Info => {}
   }
   out
 }

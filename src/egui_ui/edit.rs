@@ -150,6 +150,7 @@ pub fn optimistic(
       view.description = description.clone();
     }),
     Call::ForgetPlaylist { uri } => forget_playlist(snapshot, uri),
+    Call::TrackDetails { .. } => {}
     Call::RemoveQueueEntry { uri, index } => {
       let queue = Arc::make_mut(&mut snapshot.queue);
       if let Some(at) = spotify_entry(queue, uri, *index) {

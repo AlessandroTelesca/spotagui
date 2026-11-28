@@ -133,6 +133,9 @@ pub fn show(
     if let Some((url, name)) = outcome.show.take() {
       crate::egui_ui::widgets::open_image(ui.ctx(), &url, &name);
     }
+    if let Some(request) = outcome.info.take() {
+      crate::egui_ui::pages::track_info::ask(ui.ctx(), request);
+    }
     Some(outcome)
   })?;
   inner.inner
@@ -436,6 +439,7 @@ fn entry_ui(
       sub_body(ui, env, id, entry, place, !by_arrow, false)
     }),
     Entry::GoToAlbum { .. } => response.clicked().then_some(Act::Album),
+    Entry::TrackInfo => response.clicked().then_some(Act::Info),
     Entry::ShowCover { .. } => response.clicked().then_some(Act::ShowCover),
   }
 }
