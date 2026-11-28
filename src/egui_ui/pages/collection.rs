@@ -847,6 +847,17 @@ fn actions(
     }
     // `.acts .field{margin-left:auto}`: the filter goes to the right edge when it fits.
     let fits = ui.available_size_before_wrap().x >= FILTER_WIDTH;
+    // How many rows are selected (and that a long list holds only the pages loaded so far).
+    let count = select::with(ui.ctx(), |selection| {
+      selection.count(Id::unique(("collection-table", &view.key)))
+    });
+    if let Some(text) = selection_text(count, view) {
+      ui.label(
+        RichText::new(text)
+          .font(style::regular(12.5))
+          .color(palette.text_2),
+      );
+    }
     let field = |ui: &mut Ui, state: &mut State| {
       super::library::filter_field(
         ui,
@@ -871,6 +882,22 @@ fn actions(
     }
   });
   ui.add_space(14.0);
+}
+
+/// "5 selected"; for a long list that has not loaded every page, how many are loaded (Ctrl+A
+/// selects those).
+fn selection_text(count: usize, view: &CollectionView) -> Option<String> {
+  if count == 0 {
+    return None;
+  }
+  if view.has_more && count >= view.len() {
+    return Some(format!(
+      "{count} selected · {} of {} loaded",
+      view.len(),
+      view.total
+    ));
+  }
+  Some(format!("{count} selected"))
 }
 
 pub(super) const FILTER_ID: &str = "collection-filter";
@@ -1369,6 +1396,21 @@ mod tests {
     assert_eq!(
       link_of(&view_of(Kind::Album, "xyz", 0)),
       "https://open.spotify.com/album/xyz"
+    );
+  }
+
+  #[test]
+  fn the_selection_count_says_when_a_long_list_is_only_partly_loaded() {
+    let mut view = CollectionView::default();
+    view.tracks = (0..200).map(|n| demo::track("T", "A", n)).collect();
+    assert_eq!(selection_text(0, &view), None);
+    assert_eq!(selection_text(3, &view).as_deref(), Some("3 selected"));
+    view.has_more = true;
+    view.total = 1200;
+    assert_eq!(selection_text(3, &view).as_deref(), Some("3 selected"));
+    assert_eq!(
+      selection_text(200, &view).as_deref(),
+      Some("200 selected · 200 of 1200 loaded")
     );
   }
 
