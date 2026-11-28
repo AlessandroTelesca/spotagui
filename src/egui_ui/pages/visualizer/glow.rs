@@ -304,6 +304,49 @@ mod tests {
     assert!(distinct.len() > 200, "{}", distinct.len());
   }
 
+  /// Pinned before the glow styles were added: the Smooth glow is exactly this, bit for bit.
+  #[test]
+  fn smooth_points_match_the_numbers_captured_before_the_glow_styles() {
+    use crate::egui_ui::viz::{golden, Levels};
+    type Point = (f32, [f32; 3]);
+    let want: [(usize, Point, Point); 4] = [
+      (
+        10,
+        (0.84494954, [0.17233121, 0.3446952, 0.48297364]),
+        (0.84527606, [0.2208851, 0.56223005, 0.21688487]),
+      ),
+      (
+        30,
+        (0.9831975, [0.105318025, 0.38239482, 0.51228714]),
+        (0.98323286, [0.19963993, 0.62733847, 0.17302158]),
+      ),
+      (
+        59,
+        (0.9984587, [0.09413366, 0.43350765, 0.47235867]),
+        (0.99846184, [0.2338612, 0.59464985, 0.1714889]),
+      ),
+      (
+        89,
+        (0.99970883, [0.090417154, 0.47124636, 0.43833658]),
+        (0.9997094, [0.2591537, 0.56458783, 0.17625844]),
+      ),
+    ];
+    let mut levels = Levels::default();
+    let mut points = Points::default();
+    for n in 0..90 {
+      let (targets, playing, dt) = golden::input(n);
+      levels.step(&targets, playing, dt, 1.0);
+      points.step(&levels.bands, levels.phi, dt, 1.0);
+      if let Some(row) = want.iter().find(|row| row.0 == n) {
+        assert_eq!(
+          (points.state[0], points.state[5]),
+          (row.1, row.2),
+          "frame {n}"
+        );
+      }
+    }
+  }
+
   #[test]
   fn the_points_ease_towards_their_targets_and_settle() {
     let mut points = Points::default();

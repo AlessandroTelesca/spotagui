@@ -431,6 +431,34 @@ impl VizSlot {
 /// Levels older than this are not heard any more: the capture stopped bringing frames.
 pub const STALE: Duration = Duration::from_millis(600);
 
+/// The input the golden tests feed (self-contained, so a change to the synthetic source cannot
+/// move it): a lively spectrum at 30 Hz, a fall to the idle look, then a paused player.
+#[cfg(test)]
+pub(crate) mod golden {
+  use super::*;
+
+  pub(crate) fn input(n: usize) -> ([f32; BARS], bool, f32) {
+    let dt = if n < 45 { 1.0 / 30.0 } else { 1.0 / 60.0 };
+    let live = |n: usize| -> [f32; BARS] {
+      std::array::from_fn(|i| {
+        let x = i as f32 / (BARS - 1) as f32;
+        let kick = if n % 15 < 3 { 0.6 } else { 0.0 };
+        (0.45 * (-x * 1.5).exp()
+          + 0.25 * (n as f32 * 0.31 + i as f32 * 0.7).sin().abs()
+          + kick * (-x * 3.0).exp())
+        .clamp(0.0, 1.0)
+      })
+    };
+    if n < 60 {
+      (live(n), true, dt)
+    } else if n < 75 {
+      (Levels::idle_targets(), true, dt)
+    } else {
+      (live(n), false, dt)
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -810,6 +838,68 @@ mod tests {
     assert!(fall.windows(2).all(|w| w[0] < w[1]), "{fall:?}");
     // Off follows at once, with no division by zero.
     assert!((rise[0] - 0.9).abs() < 1e-4 && (fall[0] - 0.1).abs() < 1e-4);
+  }
+
+  /// Pinned before the glow styles were added: the Smooth look is exactly this, bit for bit.
+  #[test]
+  fn smooth_levels_match_the_numbers_captured_before_the_glow_styles() {
+    let want: [(usize, f32, f32, f32, [f32; 3], f32); 5] = [
+      (
+        10,
+        0.64770603,
+        0.43526232,
+        0.29212475,
+        [0.41120857, 0.27960458, 0.21124461],
+        4.6977715,
+      ),
+      (
+        30,
+        0.805671,
+        0.49485242,
+        0.31658795,
+        [0.6402254, 0.43143916, 0.32672775],
+        16.312183,
+      ),
+      (
+        59,
+        0.76684093,
+        0.4516608,
+        0.2991023,
+        [0.67991775, 0.44960198, 0.34144467],
+        29.87956,
+      ),
+      (
+        74,
+        0.4769164,
+        0.28964785,
+        0.19713865,
+        [0.56954855, 0.38142303, 0.29210448],
+        34.443367,
+      ),
+      (
+        89,
+        0.66312116,
+        0.40034223,
+        0.25934663,
+        [0.56925404, 0.3839667, 0.29025078],
+        38.77283,
+      ),
+    ];
+    let mut levels = Levels::default();
+    for n in 0..90 {
+      let (targets, playing, dt) = golden::input(n);
+      levels.step(&targets, playing, dt, 1.0);
+      if let Some(row) = want.iter().find(|row| row.0 == n) {
+        let got = (
+          levels.bars[0],
+          levels.bars[20],
+          levels.bars[47],
+          levels.bands,
+          levels.phi,
+        );
+        assert_eq!(got, (row.1, row.2, row.3, row.4, row.5), "frame {n}");
+      }
+    }
   }
 
   #[test]
