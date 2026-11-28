@@ -26,7 +26,7 @@ A pill in the strip (`/` or Ctrl+K focuses it). Typing shows what the library al
 
 - The box takes the arrow, Enter, Tab and Escape keys itself (`take_keys`, `consume_key`) while focused, so the text field does not also read them. Shift+Tab goes nowhere: the box keeps the focus.
 - A press inside the dropdown keeps the box focused (`holding`), as the mock's mousedown handler does. A row menu being open keeps the dropdown open (`Popup::is_any_open`).
-- The command list (`COMMANDS`): transport (play/pause, next, previous, shuffle, repeat, volume, like, clear queue), navigation (Home, Library, Liked Songs, Lyrics, Visualizer, Party, back, forward), visualizer style, fullscreen, the four colour modes, party host/join/leave, preferences and the shortcut sheet. Each maps to a `keys::Cmd`; the shell runs it. Test `every_command_has_a_name_a_line_under_it_and_runs_something_real` keeps the table honest. The doc comment above `COMMANDS` still says preferences have no target; that is stale, "Open preferences" is in the list.
+- The command list (`COMMANDS`): transport (play/pause, next, previous, shuffle, repeat, volume, like, clear queue), navigation (Home, Library, Liked Songs, Lyrics, Visualizer, Party, back, forward), visualizer style, cycle glow style (`Cmd::GlowStyle`), fullscreen, the four colour modes, party host/join/leave, preferences and the shortcut sheet. Each maps to a `keys::Cmd`; the shell runs it. Test `every_command_has_a_name_a_line_under_it_and_runs_something_real` keeps the table honest. The doc comment above `COMMANDS` still says preferences have no target; that is stale, "Open preferences" is in the list.
 
 ## Layout rules
 
