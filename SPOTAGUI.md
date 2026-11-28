@@ -6,18 +6,34 @@ spotatui's login and its config and state folders unchanged, and keeps its own s
 spotatui's folders and never inside them. It takes the same single-instance lock as spotatui, so
 only one of the two runs at a time.
 
-## Build and run
+## Install
+
+With [ritz-get](https://github.com/Ritze03/ritz-get): `ritz-get install spotagui`. It clones this
+repo, builds it and links `~/.local/bin/spotagui`; ask it for a shortcut to get a menu entry from
+`spotagui.desktop`. Without ritz-get, from a clone of this repo:
+
+```bash
+./install.sh --install   # build from source, link ~/.local/bin/spotagui
+./install.sh --remove    # remove the link (config and caches stay)
+```
+
+`install.sh` checks the build tools first (Rust via rustup, gcc, clang, and the ALSA, PipeWire and
+OpenSSL development packages) and lists what is missing. It builds only the window, not the
+console `spotatui`. The upstream `spotatui` installer, which downloads a prebuilt console
+binary, is kept as `packaging/upstream-install.sh`.
+
+## Build and run by hand
 
 ```bash
 cargo build --release --no-default-features --features spotagui --bin spotagui
 ```
 
 The binary lands in `target/release/spotagui` (or in the `release/` folder of your
-`CARGO_TARGET_DIR`). Put it on your `PATH`, then add it to the application list by copying the
+`CARGO_TARGET_DIR`). Put it on your `PATH`. To add it to the application list yourself, copy the
 desktop entry into your applications folder:
 
 ```bash
-install -Dm644 packaging/spotagui.desktop ~/.local/share/applications/spotagui.desktop
+install -Dm644 spotagui.desktop ~/.local/share/applications/spotagui.desktop
 ```
 
 The window's app id is `spotagui`, which is what the entry's `StartupWMClass` matches.

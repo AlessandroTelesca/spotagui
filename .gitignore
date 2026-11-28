@@ -36,3 +36,6 @@ gui/dist/
 gui/shots/
 gui/test-results/
 gui/playwright-report/
+
+# ritz-get install.sh output (the binary the command link points to)
+/build/

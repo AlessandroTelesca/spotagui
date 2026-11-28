@@ -1,138 +1,167 @@
-#!/usr/bin/env bash
-# spotatui installer for macOS, Linux, and WSL.
-#
-#   curl -fsSL https://spotatui.com/install.sh | bash
-#
-# Environment overrides:
-#   SPOTATUI_VERSION      install a specific tag (e.g. v0.40.3); default: latest
-#   SPOTATUI_INSTALL_DIR  where to put the binary; default: $HOME/.local/bin
-set -euo pipefail
+#!/bin/sh
+# ritz-get-spec: 1
+# install.sh for a program managed by ritz-get.  Spec: https://github.com/Ritze03/ritz-get/blob/main/SPEC.md
+# ritz-get runs it from the clone root, stdin /dev/null:
+#     ./install.sh --install --yes     first install AND every update/repair (idempotent, safe while running)
+#     ./install.sh --remove  --yes     never touches config or user data
+# By hand:  ./install.sh --install | --remove
+# Copy this file to the repo root and edit ONLY the per-program section. If this file and SPEC.md disagree, SPEC.md wins.
+set -eu
 
-REPO="LargeModGames/spotatui"
-BINARY="spotatui"
-INSTALL_DIR="${SPOTATUI_INSTALL_DIR:-$HOME/.local/bin}"
+# Available everywhere below: $dir (the clone, absolute, from pwd -P), $bin (~/.local/bin), $cfg (XDG config), $data (XDG data),
+# $first (non-empty on a first install), $yes (1 under --yes).
+dir=$(cd "$(dirname "$0")" && pwd -P)
+cd "$dir"
+bin=$HOME/.local/bin
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}
+data=${XDG_DATA_HOME:-$HOME/.local/share}
 
-# --- pretty output ---------------------------------------------------------
-if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
-  BOLD="$(printf '\033[1m')"; DIM="$(printf '\033[2m')"; RED="$(printf '\033[31m')"
-  GREEN="$(printf '\033[32m')"; YELLOW="$(printf '\033[33m')"; RESET="$(printf '\033[0m')"
-else
-  BOLD=""; DIM=""; RED=""; GREEN=""; YELLOW=""; RESET=""
-fi
-info()  { printf '%s\n' "${DIM}·${RESET} $*" >&2; }
-ok()    { printf '%s\n' "${GREEN}✓${RESET} $*" >&2; }
-warn()  { printf '%s\n' "${YELLOW}!${RESET} $*" >&2; }
-error() { printf '%s\n' "${RED}✗${RESET} $*" >&2; exit 1; }
+# ---- per-program section (edit) --------------------------------------------------------
+NAME=spotagui                   # the manifest NAME; the command will be ~/.local/bin/NAME
+TARGET=build/$NAME              # the executable inside the clone that ~/.local/bin/NAME points to
+ROOT_LINK=no                    # yes: also link /usr/local/bin/NAME (needs root once, first install only; SPEC rules R32-R36)
 
-# --- prerequisites ---------------------------------------------------------
-if command -v curl >/dev/null 2>&1; then
-  dl() { curl -fsSL "$1" -o "$2"; }
-elif command -v wget >/dev/null 2>&1; then
-  dl() { wget -qO "$2" "$1"; }
-else
-  error "need curl or wget to download spotatui"
-fi
-
-sha256_of() { # print the sha256 of file $1 using whatever tool is available
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
-  elif command -v shasum   >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
-  elif command -v openssl  >/dev/null 2>&1; then openssl dgst -sha256 "$1" | awk '{print $NF}'
-  else echo ""; fi
+# Name every tool and library the build needs; ALL are checked before anything changes (exit 3).
+#   need TOOL     pacman:PKG dnf:PKG apt:PKG        a command; PKG may be several packages joined by commas
+#   need_pc LIB   pacman:PKG dnf:PKG apt:PKG        a pkg-config library (adds pkg-config itself as a tool)
+# Leave out a package manager you do not know. Do not detect the distro here: ritz-get does that.
+# PKG is always a concrete package, never a group: pacman:gcc, not pacman:base-devel; apt:gcc,make, not apt:build-essential.
+check_tools() {
+	# rustup, not the distro's rust: the crate needs Rust 1.90, newer than most distro packages
+	need cargo pacman:rustup dnf:rustup apt:rustup
+	need gcc pacman:gcc dnf:gcc apt:gcc
+	# bindgen (pipewire-sys, libspa-sys) loads libclang
+	need clang pacman:clang dnf:clang apt:clang,libclang-dev
+	# native streaming (librespot, cpal): ALSA
+	need_pc alsa pacman:alsa-lib dnf:alsa-lib-devel apt:libasound2-dev
+	# audio visualizer capture (feature audio-viz)
+	need_pc libpipewire-0.3 pacman:pipewire dnf:pipewire-devel apt:libpipewire-0.3-dev
+	need_pc libspa-0.2 pacman:pipewire dnf:pipewire-devel apt:libspa-0.2-dev
+	# the openssl crate (system OpenSSL on glibc; only musl vendors it)
+	need_pc openssl pacman:openssl dnf:openssl-devel apt:libssl-dev
+	# The window loads Wayland, X11, xkbcommon and GL at run time (dlopen); nothing to link at build time.
 }
 
-# --- detect platform -------------------------------------------------------
-os="$(uname -s)"; arch="$(uname -m)"
-case "$os" in
-  Linux)  platform_os="linux" ;;
-  Darwin) platform_os="macos" ;;
-  *) error "unsupported OS '$os'. Build from source instead: ${BOLD}cargo install --locked spotatui${RESET}" ;;
-esac
-case "$arch" in
-  x86_64|amd64)  platform_arch="x86_64" ;;
-  aarch64|arm64) platform_arch="aarch64" ;;
-  *) error "no prebuilt binary for '$arch'. Build from source instead: ${BOLD}cargo install --locked spotatui${RESET}" ;;
-esac
-asset="${BINARY}-${platform_os}-${platform_arch}.tar.gz"
-
-# --- resolve version / URL -------------------------------------------------
-if [ -n "${SPOTATUI_VERSION:-}" ]; then
-  tag="${SPOTATUI_VERSION#v}"; tag="v${tag}"
-  base="https://github.com/${REPO}/releases/download/${tag}"
-  label="$tag"
-else
-  base="https://github.com/${REPO}/releases/latest/download"
-  label="latest"
-fi
-
-info "installing ${BOLD}spotatui${RESET} (${label}) for ${platform_os}/${platform_arch}"
-
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-if ! dl "${base}/${asset}" "${tmp}/${asset}"; then
-  error "could not download ${asset}. That build may not exist yet for this release; try ${BOLD}cargo install --locked spotatui${RESET}"
-fi
-
-# --- verify checksum (best effort) -----------------------------------------
-if dl "${base}/${asset}.sha256" "${tmp}/${asset}.sha256" 2>/dev/null; then
-  expected="$(awk '{print $1}' "${tmp}/${asset}.sha256")"
-  actual="$(sha256_of "${tmp}/${asset}")"
-  if [ -z "$actual" ]; then
-    warn "no sha256 tool found; skipping checksum verification"
-  elif [ "$expected" != "$actual" ]; then
-    error "checksum mismatch (expected ${expected}, got ${actual}); aborting"
-  else
-    ok "checksum verified"
-  fi
-else
-  warn "no published checksum; skipping verification"
-fi
-
-# --- extract & install -----------------------------------------------------
-tar -xzf "${tmp}/${asset}" -C "$tmp"
-[ -f "${tmp}/${BINARY}" ] || error "archive did not contain '${BINARY}'"
-
-mkdir -p "$INSTALL_DIR"
-install -m 0755 "${tmp}/${BINARY}" "${INSTALL_DIR}/${BINARY}" 2>/dev/null \
-  || { cp "${tmp}/${BINARY}" "${INSTALL_DIR}/${BINARY}" && chmod 0755 "${INSTALL_DIR}/${BINARY}"; }
-ok "installed to ${BOLD}${INSTALL_DIR}/${BINARY}${RESET}"
-
-# --- PATH management -------------------------------------------------------
-# Append the install dir to the right shell profile (idempotently) and set
-# PATH_RC to the file we touched. Returns non-zero only if it couldn't write.
-PATH_RC=""
-add_to_path() {
-  dir="$1"; disp="$1"
-  case "$dir" in "$HOME"/*) disp="\$HOME/${dir#"$HOME"/}" ;; esac
-  case "$(basename "${SHELL:-sh}")" in
-    zsh)  PATH_RC="${ZDOTDIR:-$HOME}/.zshrc";      line="export PATH=\"$disp:\$PATH\"" ;;
-    bash) PATH_RC="$HOME/.bashrc";                 line="export PATH=\"$disp:\$PATH\"" ;;
-    fish) PATH_RC="$HOME/.config/fish/config.fish"; line="fish_add_path $dir" ;;
-    *)    PATH_RC="$HOME/.profile";                line="export PATH=\"$disp:\$PATH\"" ;;
-  esac
-  [ -f "$PATH_RC" ] && grep -qF -- "$line" "$PATH_RC" 2>/dev/null && return 0  # already there
-  mkdir -p "$(dirname "$PATH_RC")" 2>/dev/null || true
-  { printf '\n# Added by spotatui installer\n'; printf '%s\n' "$line"; } >> "$PATH_RC" 2>/dev/null || return 1
-  return 0
+# Build into build/ under a temporary name, then mv it over the final name (atomic: a running
+# program keeps its old file, and a failed build never reaches the mv, because of set -e).
+build() {
+	# rustup with no default toolchain (fresh rustup): build with stable, never touch the user's default
+	if command -v rustup >/dev/null 2>&1 && ! cargo --version >/dev/null 2>&1; then
+		d=$(rustup default 2>/dev/null) || d=
+		rustup toolchain install stable --profile minimal --no-self-update
+		[ -n "$d" ] || rustup default none || :     # rustup makes the first toolchain the default; undo that
+		export RUSTUP_TOOLCHAIN=stable
+	fi
+	# The crate also has a console binary (spotatui); only the window is built and installed.
+	CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never \
+		cargo build --release --locked --no-default-features --features spotagui --bin spotagui
+	# A preset CARGO_TARGET_DIR is honoured; the binary is copied into build/ either way, so the
+	# command link points into the clone (R12, R13).
+	cp "${CARGO_TARGET_DIR:-target}/release/$NAME" "build/.$NAME.new"
+	mv -f "build/.$NAME.new" "build/$NAME"
 }
 
-manual_path_hint() {
-  warn "${INSTALL_DIR} is not on your PATH. Add it, e.g.:"
-  printf '%s\n' "    export PATH=\"${INSTALL_DIR}:\$PATH\"" >&2
+# Everything created outside the clone is made with link TARGET LINK (a symlink into the clone).
+# Optional extras (autostart, systemd unit): see SPEC.md patterns P4 and P5.
+install_files() {
+	link "$dir/$TARGET" "$bin/$NAME"
 }
 
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*)
-    : # already on PATH, nothing to do
-    ;;
-  *)
-    if [ -n "${SPOTATUI_NO_MODIFY_PATH:-}" ]; then
-      manual_path_hint
-    elif add_to_path "$INSTALL_DIR"; then
-      ok "added ${INSTALL_DIR} to your PATH in ${BOLD}${PATH_RC}${RESET}"
-      info "restart your terminal or run ${BOLD}source ${PATH_RC}${RESET} to use it now"
-    else
-      manual_path_hint
-    fi
-    ;;
-esac
+# Remove exactly what install_files created, with unlink_ours. Must work with the build tools gone.
+remove_files() {
+	unlink_ours "$bin/$NAME"
+}
+# ---- end per-program section -----------------------------------------------------------
 
-printf '\n%s\n' "${GREEN}Done.${RESET} Run ${BOLD}${BINARY}${RESET} to get started." >&2
+# ---- ritz-get plumbing: do not edit below ----------------------------------------------
+usage() { echo "usage: $0 --install | --remove [--yes]" >&2; exit 2; }
+mode= yes=
+for a; do
+	case $a in
+	--install|--remove) [ -z "$mode" ] || usage; mode=$a ;;
+	--yes) yes=1 ;;
+	*) usage ;;
+	esac
+done
+[ -n "$mode" ] || usage
+[ "$(id -u)" -ne 0 ] || { echo "$NAME: do not run install.sh as root" >&2; exit 1; }
+
+first=; [ -L "$bin/$NAME" ] || first=1      # first install = no ~/.local/bin/NAME link yet (decided before anything changes)
+stable=$HOME/.local/share/ritz-get/links/$NAME    # fixed path (not XDG): the system link points here, so it never needs root again
+sys=/usr/local/bin/$NAME
+need_root= missing= pcdone=
+# $yes is 1 under --yes: if you ever ask a question, ask only when it is empty. With --yes never read stdin.
+
+link() { mkdir -p "$(dirname "$2")"; ln -sfn "$1" "$2"; }       # link TARGET LINK  (absolute TARGET)
+unlink_ours() {                                                  # delete LINK only if it points into this clone
+	case $(readlink "$1" 2>/dev/null || true) in "$dir"/*) rm -f "$1"; echo "removed $1" ;; esac
+}
+miss() { echo "missing: $1 (try: $2)" >&2; missing=1; }
+need() {
+	t=$1; shift
+	command -v "$t" >/dev/null 2>&1 || miss "$t" "$*"
+}
+need_pc() {
+	if [ -z "$pcdone" ]; then pcdone=1; need pkg-config pacman:pkgconf dnf:pkgconf-pkg-config apt:pkg-config; fi
+	command -v pkg-config >/dev/null 2>&1 || return 0
+	l=$1; shift
+	pkg-config --exists "$l" 2>/dev/null || miss "$l" "$*"
+}
+
+# The only root: one call, ln -sfn / rm -f, values as arguments (pkexec drops the environment).
+run_root() {                                                     # run_root 'SCRIPT using "$1" "$2"' ARG...
+	r=0; s=$1; shift
+	$RITZ_GET_SUDO /bin/sh -c "$s" sh "$@" || r=$?
+	case $r in
+	0) ;;
+	126) echo "cancelled: no root permission was given" >&2; exit 1 ;;
+	127) echo "needs root: no password agent running; run ritz-get ${mode#--} $NAME in a terminal" >&2; exit 4 ;;
+	*) echo "$NAME: the root step failed (exit $r)" >&2; exit 1 ;;
+	esac
+}
+root_check() {                                                   # before the build: exit 1 / 4 now, nothing changed yet
+	[ "$ROOT_LINK" = yes ] || return 0
+	cur=$(readlink "$sys" 2>/dev/null || true)
+	[ "$cur" = "$stable" ] && return 0
+	if [ -e "$sys" ] || [ -L "$sys" ]; then
+		# only a dead ritz-get link may be replaced; a user file, a distro file or a live link is never ours
+		if [ -L "$sys" ] && [ ! -e "$sys" ]; then
+			case $cur in */ritz-get/links/"$NAME") ;; *) cur= ;; esac
+		else cur=; fi
+		[ -n "$cur" ] || { echo "$NAME: $sys exists and is not ours; not replacing it" >&2; exit 1; }
+	fi
+	need_root=1
+	[ -n "${RITZ_GET_SUDO:-}" ] || { echo "needs root: run ritz-get install $NAME" >&2; exit 4; }
+}
+root_link() {                                                    # after the build
+	[ "$ROOT_LINK" = yes ] || return 0
+	link "$dir/$TARGET" "$stable"                                # user level: follows the clone wherever it moves
+	[ -n "$need_root" ] || return 0
+	run_root 'ln -sfn "$1" "$2"' "$stable" "$sys"
+}
+root_unlink() {                                                  # first thing in --remove
+	[ "$ROOT_LINK" = yes ] || return 0
+	[ "$(readlink "$sys" 2>/dev/null || true)" = "$stable" ] || return 0
+	[ -n "${RITZ_GET_SUDO:-}" ] || { echo "needs root: run ritz-get remove $NAME" >&2; exit 4; }
+	run_root 'rm -f "$1"' "$sys"
+}
+
+case $mode in
+--install)
+	check_tools
+	[ -z "$missing" ] || exit 3
+	root_check
+	mkdir -p build
+	build
+	install_files
+	root_link
+	echo "$NAME installed"
+	case ":$PATH:" in *":$bin:"*) ;; *) echo "note: $bin is not in your PATH" ;; esac
+	;;
+--remove)
+	root_unlink
+	remove_files
+	if [ "$ROOT_LINK" = yes ]; then unlink_ours "$stable"; fi
+	echo "$NAME removed (config and user data left alone)"
+	;;
+esac
