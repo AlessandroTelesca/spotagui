@@ -12,6 +12,7 @@ use super::visualizer::{self, Env as VizEnv};
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::model::{NowPlaying, Snapshot};
 use crate::egui_ui::settings::VizStyle;
+use crate::egui_ui::shell::BAR_HEIGHT;
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::paint_cover;
 use chrono::{NaiveDateTime, Timelike};
@@ -53,6 +54,10 @@ pub struct Fullscreen {
   pointer: Option<Pos2>,
   /// The controls and the pointer are hidden this frame.
   idle: bool,
+  /// The player bar asks to stay (the pointer is over it, a slider is held, a menu is open).
+  hold: bool,
+  /// How far the controls (and the player bar over the scene) are shown, 0 to 1.
+  controls: f32,
   scene: visualizer::State,
   clock: bool,
   lyrics: bool,
@@ -88,6 +93,7 @@ impl Fullscreen {
     self.on = true;
     self.confirmed = self.was_fullscreen;
     self.woke = None;
+    self.hold = false;
     self.pointer = None;
     self.started = false;
     self.track = None;
@@ -118,6 +124,20 @@ impl Fullscreen {
       self.asked = Some(false);
       ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
     }
+  }
+
+  /// The player bar over the scene wants to stay (its answer for the next frame). When it stops
+  /// wanting to, the idle time starts over from then, so it does not vanish at once.
+  pub fn hold_controls(&mut self, hold: bool) {
+    if self.hold && !hold {
+      self.woke = None;
+    }
+    self.hold = hold;
+  }
+
+  /// How far the controls and the player bar are shown, 0 (hidden) to 1.
+  pub fn controls_amount(&self) -> f32 {
+    self.controls
   }
 
   /// The controls and the pointer are hidden (the last frame's answer).
@@ -161,10 +181,10 @@ impl Fullscreen {
       self.woke = Some(time);
     }
     let woke = self.woke.unwrap_or(time);
-    self.idle = is_idle(woke, time);
+    self.idle = is_idle(woke, time) && !self.hold;
     if self.idle {
       ctx.set_cursor_icon(CursorIcon::None);
-    } else {
+    } else if !self.hold {
       ctx.request_repaint_after(Duration::from_secs_f64(
         (IDLE_SECS - (time - woke)).max(0.0),
       ));
@@ -215,6 +235,7 @@ impl Fullscreen {
       }
       let opacity =
         ctx.animate_bool_with_time(ui.scope_id().with("controls"), !self.idle, CONTROLS_FADE);
+      self.controls = opacity;
       if let Some(item) = item {
         self.card(ui, &palette, covers, area, item, view, at, time, opacity);
       }
@@ -297,7 +318,8 @@ impl Fullscreen {
     let rect = Rect::from_min_size(
       pos2(
         area.center().x - width / 2.0,
-        area.bottom() - area.height() * 0.06 - COVER_SIDE,
+        // The player bar slides in under the card: the card gives way by the bar's height.
+        area.bottom() - area.height() * 0.06 - COVER_SIDE - BAR_HEIGHT * controls,
       ),
       vec2(width, COVER_SIDE),
     );
@@ -366,8 +388,7 @@ impl Fullscreen {
       );
       ui.add_space(14.0);
       let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-      // The bar goes with the controls.
-      ui.set_opacity(controls);
+      // The progress line stays visible: only the pills and the player bar go with the idle time.
       let round = CornerRadius::same(99);
       ui.painter().rect_filled(bar, round, palette.track);
       let done = if item.duration_ms == 0 {
@@ -709,6 +730,60 @@ mod tests {
       }],
     );
     assert!(!view.idle(), "a click wakes it too");
+  }
+
+  #[test]
+  fn the_controls_stay_while_the_player_bar_holds_them_and_the_idle_time_restarts_after() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let slot = VizSlot::default();
+    let mut view = Fullscreen::default();
+    view.enter(&ctx);
+    let snapshot = playing(false);
+    for k in 0..40 {
+      frame(
+        &ctx,
+        &mut view,
+        &snapshot,
+        &slot,
+        1.0 + f64::from(k) * 0.05,
+        vec![],
+      );
+    }
+    view.hold_controls(true);
+    // Long past the idle time, still shown, and (the rest settled) nothing wakes the window.
+    let mut wakes = true;
+    for k in 0..40 {
+      wakes = frame(
+        &ctx,
+        &mut view,
+        &snapshot,
+        &slot,
+        3.0 + f64::from(k) * 0.2,
+        vec![],
+      );
+    }
+    assert!(!view.idle() && !wakes);
+    view.hold_controls(false);
+    frame(&ctx, &mut view, &snapshot, &slot, 11.1, vec![]);
+    assert!(!view.idle(), "the idle time starts over when the hold ends");
+    frame(&ctx, &mut view, &snapshot, &slot, 13.7, vec![]);
+    assert!(view.idle());
+  }
+
+  #[test]
+  fn the_card_with_its_progress_line_is_drawn_while_the_controls_are_hidden() {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let slot = VizSlot::default();
+    let mut view = Fullscreen::default();
+    view.enter(&ctx);
+    let snapshot = playing(true);
+    frame(&ctx, &mut view, &snapshot, &slot, 1.0, vec![]);
+    frame(&ctx, &mut view, &snapshot, &slot, 20.0, vec![]);
+    assert!(view.idle());
+    // The line's own opacity is not tied to the controls any more: only the pills and the bar are.
+    assert!(view.controls_amount() < 0.01);
   }
 
   #[test]

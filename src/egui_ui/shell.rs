@@ -15,7 +15,10 @@ use super::settings::Colouring;
 use super::theme::{Surround, Theme};
 use super::{bar, cheat, content, now, prefs, style};
 use crate::core::action::Action;
-use eframe::egui::{CentralPanel, Color32, Context, Margin, Panel, Popup, Rect, Stroke, Ui, Vec2};
+use eframe::egui::{
+  vec2, Area, CentralPanel, Color32, Context, Id, Margin, Order, Panel, Popup, Rect, Sense, Stroke,
+  Ui, UiBuilder, Vec2,
+};
 use std::time::Instant;
 
 /// The bottom bar's height and the left column's width, in points.
@@ -381,6 +384,7 @@ pub fn show(
     };
     state.fullscreen.show(ui, view, covers, &lyrics, viz, at);
     if state.fullscreen.is_on() {
+      fullscreen_bar(ui, view, state, covers, palette, at, &mut commands);
       if state.cheat && cheat::show(ui.ctx(), palette) {
         state.cheat = false;
       }
@@ -529,6 +533,69 @@ pub fn show(
   super::widgets::image_viewer(ui.ctx(), palette, covers);
   state.typing = ui.ctx().text_edit_focused();
   commands
+}
+
+/// How far above the bar the volume card reaches: the pointer over it keeps the bar shown.
+const FULLSCREEN_BAR_REACH: f32 = 140.0;
+
+/// The normal player bar over the fullscreen scene while the view shows its controls (the same
+/// `bar::show` as the bottom bar, not a copy). It fades and rises in with the pointer and goes
+/// again after the idle time; it stays while the pointer is over it (or the volume card above
+/// it), a slider or the cover is being dragged, or a popup is open. What its buttons asked for
+/// (Lyrics, the fullscreen button) runs here, since the fullscreen view skips the normal drain.
+fn fullscreen_bar(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  covers: &Covers,
+  palette: &style::Palette,
+  at: Instant,
+  commands: &mut Vec<Command>,
+) {
+  let ctx = ui.ctx().clone();
+  let amount = state.fullscreen.controls_amount();
+  if amount > 0.01 && *view.phase == Phase::Running {
+    let screen = ctx.content_rect();
+    let rise = (1.0 - amount) * 24.0;
+    let size = vec2(screen.width(), BAR_HEIGHT);
+    let at_rest = Rect::from_min_size(
+      eframe::egui::pos2(screen.left(), screen.bottom() - BAR_HEIGHT),
+      size,
+    );
+    Area::new(Id::new("fullscreen-bar"))
+      .order(Order::Foreground)
+      .fixed_pos(at_rest.min + vec2(0.0, rise))
+      .constrain(false)
+      .show(&ctx, |ui| {
+        ui.multiply_opacity(amount);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        ui.painter()
+          .rect_filled(rect, 0.0, Color32::from_black_alpha(0xd0));
+        ui.painter().rect_filled(rect, 0.0, palette.bar);
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(rect));
+        commands.extend(bar::show(
+          &mut inner,
+          view,
+          &mut state.bar,
+          covers,
+          palette,
+          at,
+        ));
+      });
+    let zone = Rect::from_min_max(at_rest.min - vec2(0.0, FULLSCREEN_BAR_REACH), at_rest.max);
+    let over = ctx
+      .input(|input| input.pointer.hover_pos())
+      .is_some_and(|p| zone.contains(p));
+    let hold = over || ctx.dragged_id().is_some() || Popup::is_any_open(&ctx);
+    state.fullscreen.hold_controls(hold);
+  } else {
+    state.fullscreen.hold_controls(false);
+  }
+  let asked = state.bar.take_asked();
+  for cmd in asked {
+    state.run(cmd, view, at, &ctx, commands);
+  }
+  state.open_asked(view, at, &ctx, commands);
 }
 
 /// The rectangle a page's own gradient covers: the content panel including the margin its frame
