@@ -36,6 +36,18 @@ struct Session {
   /// Switched off after the order took over: the playlist resumes at the next track boundary.
   exiting: bool,
   done: usize,
+  /// The engine is Soloist: the first hand-over is checked (it is built for it but unverified).
+  soloist: bool,
+  /// Set by the first hand-over under Soloist, until it is judged.
+  verify: Option<Verify>,
+}
+
+/// What the first hand-over is judged against.
+struct Verify {
+  since: Instant,
+  /// The errors the engine showed before it, so an old one does not count.
+  api_error: String,
+  status: Option<String>,
 }
 
 pub(super) struct Dj {
@@ -75,17 +87,13 @@ impl Dj {
     if self.session.is_some() {
       return;
     }
-    if snap.playback.engine == Some(PlaybackEngine::Soloist) {
-      app.set_status_message("Smart DJ is not available with this player", 5);
-      return;
-    }
     let playback = &snap.playback;
     let Some(context) = playback
       .context_uri
       .clone()
-      .filter(|uri| uri.starts_with("spotify:playlist:"))
+      .filter(|uri| uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:album:"))
     else {
-      app.set_status_message("Smart DJ works on a playing playlist", 5);
+      app.set_status_message("Smart DJ works on a playing playlist or album", 5);
       return;
     };
     let name = playback
@@ -108,10 +116,17 @@ impl Dj {
       restore_shuffle,
       exiting: false,
       done: 0,
+      soloist: snap.playback.engine == Some(PlaybackEngine::Soloist),
+      verify: None,
     });
     let tx = self.tx.clone();
     tokio::spawn(async move {
-      let uris = super::read_uris(&context).await.ok();
+      let uris = if context.starts_with("spotify:album:") {
+        super::read_album_uris(&context).await
+      } else {
+        super::read_uris(&context).await
+      }
+      .ok();
       let _ = tx.send(Event::Read(context, uris));
     });
   }
@@ -147,7 +162,7 @@ impl Dj {
           return;
         }
         let Some(uris) = uris else {
-          app.set_status_message("Smart DJ could not read the playlist", 5);
+          app.set_status_message("Smart DJ could not read the tracks", 5);
           self.finish(app);
           return;
         };
@@ -157,7 +172,7 @@ impl Dj {
           .filter(|uri| uri.starts_with("spotify:track:") && seen.insert(uri.clone()))
           .collect();
         if all.len() < 2 {
-          app.set_status_message("Smart DJ needs a playlist of at least two tracks", 5);
+          app.set_status_message("Smart DJ needs at least two tracks", 5);
           self.finish(app);
           return;
         }
@@ -216,7 +231,17 @@ impl Dj {
     if list.is_empty() {
       return;
     }
+    let first = session.sent.is_empty();
     session.sent = from..from + list.len();
+    if session.soloist && first {
+      session.verify = Some(Verify {
+        since: Instant::now(),
+        api_error: app.api_error().to_owned(),
+        status: app
+          .status_message_is_error()
+          .then(|| app.status_message().unwrap_or_default().to_owned()),
+      });
+    }
     app.apply(Action::PlayUris {
       uris: list,
       offset: None,
@@ -228,16 +253,34 @@ impl Dj {
     let Some(session) = self.session.as_ref() else {
       return;
     };
-    if snap.playback.engine == Some(PlaybackEngine::Soloist) && session.stage == Stage::On {
-      app.set_status_message("Smart DJ is not available with this player", 5);
-      self.finish(app);
-      return;
-    }
     let playing = snap
       .playback
       .item
       .as_ref()
       .and_then(|item| item.uri.clone());
+    if let Some(verify) = &session.verify {
+      let error = (!app.api_error().is_empty() && app.api_error() != verify.api_error)
+        || (app.status_message_is_error() && app.status_message() != verify.status.as_deref());
+      let sent = &session.order[session.sent.clone()];
+      let elapsed = verify.since.elapsed().as_millis() as u64;
+      match smartdj::start_outcome(playing.as_deref(), sent, elapsed, error) {
+        smartdj::Start::Waiting => return,
+        smartdj::Start::Playing => {
+          if let Some(session) = self.session.as_mut() {
+            session.verify = None;
+          }
+        }
+        smartdj::Start::Failed => {
+          // The player did not take the list: the session ends and shuffle comes back.
+          app.set_error_status_message("Smart DJ could not start on this player", 6);
+          self.finish(app);
+          return;
+        }
+      }
+    }
+    let Some(session) = self.session.as_ref() else {
+      return;
+    };
     let took_over = !session.sent.is_empty();
     if smartdj::session_over(
       playing.as_deref(),

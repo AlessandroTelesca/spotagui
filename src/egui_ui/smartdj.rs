@@ -77,6 +77,38 @@ impl DjView {
   }
 }
 
+/// How long the first hand-over is given to show up as playing before it counts as failed.
+pub const VERIFY_MS: u64 = 8000;
+
+/// How the first hand-over of a session went, for an engine whose acceptance of a uri list is
+/// not known to work (Soloist).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+  /// Nothing to say yet.
+  Waiting,
+  /// One of the sent tracks plays: it works.
+  Playing,
+  /// The engine reported an error, or nothing of the list played in time: the session ends.
+  Failed,
+}
+
+/// Judges the first hand-over: `playing` is the track on now, `sent` the uris handed over,
+/// `elapsed_ms` the time since, `engine_error` whether the engine reported a new error since.
+pub fn start_outcome(
+  playing: Option<&str>,
+  sent: &[String],
+  elapsed_ms: u64,
+  engine_error: bool,
+) -> Start {
+  if playing.is_some_and(|uri| sent.iter().any(|sent| sent == uri)) {
+    Start::Playing
+  } else if engine_error || elapsed_ms > VERIFY_MS {
+    Start::Failed
+  } else {
+    Start::Waiting
+  }
+}
+
 /// The slice of `order` one `PlayUris` call carries when it starts at `from`.
 pub fn chunk(order: &[String], from: usize) -> &[String] {
   let from = from.min(order.len());
@@ -260,6 +292,31 @@ mod tests {
     let mut sorted = out.clone();
     sorted.sort();
     assert_eq!(sorted, all);
+  }
+
+  #[test]
+  fn a_first_hand_over_that_does_not_play_or_errors_ends_the_session() {
+    let sent = uris(3);
+    let first = Some("spotify:track:t0");
+    assert_eq!(start_outcome(first, &sent, 500, false), Start::Playing);
+    // An error from the engine ends it at once, even while the old track still plays.
+    assert_eq!(
+      start_outcome(Some("spotify:track:old"), &sent, 500, true),
+      Start::Failed
+    );
+    // Nothing of the list plays in time (or nothing plays at all).
+    assert_eq!(
+      start_outcome(None, &sent, VERIFY_MS + 1, false),
+      Start::Failed
+    );
+    assert_eq!(
+      start_outcome(Some("spotify:track:old"), &sent, VERIFY_MS + 1, false),
+      Start::Failed
+    );
+    // Not yet: the engine is still switching.
+    assert_eq!(start_outcome(None, &sent, 2000, false), Start::Waiting);
+    // A track that did start wins over a late error.
+    assert_eq!(start_outcome(first, &sent, 9000, true), Start::Playing);
   }
 
   #[test]

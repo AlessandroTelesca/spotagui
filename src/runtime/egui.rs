@@ -690,6 +690,37 @@ async fn read_uris(uri: &str) -> Result<Vec<String>, Outcome> {
   }
 }
 
+/// `GET albums/{id}/tracks`, every page: the album's track uris in order (Smart DJ on an album).
+async fn read_album_uris(uri: &str) -> Result<Vec<String>, Outcome> {
+  let Some(id) = uri.strip_prefix("spotify:album:") else {
+    return Err(Outcome::Skip);
+  };
+  let path = format!("albums/{id}/tracks");
+  let mut uris = Vec::new();
+  loop {
+    let query = [
+      ("limit", "50".to_owned()),
+      ("offset", uris.len().to_string()),
+    ];
+    let page = spotify_api_request_json_for(reqwest::Method::GET, &path, &query, None)
+      .await
+      .map_err(|e| {
+        log::debug!("[smart-dj] {uri} not read: {e}");
+        Outcome::Stop
+      })?;
+    let items = page["items"].as_array().map_or(&[][..], Vec::as_slice);
+    uris.extend(
+      items
+        .iter()
+        .filter_map(|item| item["uri"].as_str().map(str::to_owned)),
+    );
+    let total = page["total"].as_u64().unwrap_or(0) as usize;
+    if items.is_empty() || uris.len() >= total {
+      return Ok(uris);
+    }
+  }
+}
+
 /// `DELETE playlists/{id}/items` for each uri (all its occurrences).
 async fn remove_uris(playlist: &str, uris: &[String]) -> Result<(), String> {
   let id = playlist
