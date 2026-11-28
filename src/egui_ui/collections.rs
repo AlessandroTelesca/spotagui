@@ -5,7 +5,7 @@
 //! keeps the view it published before. A page's header and its rows always come from the same
 //! build, so they cannot belong to different pages.
 
-use super::cache::{pick, Mosaics, PageKey};
+use super::cache::{has_picture, pick, Mosaics, PageKey};
 use super::catalogue::{album_card, artist_card};
 use super::model::{CollectionView, Kind};
 use crate::core::app::{AlbumTableContext, App, EpisodeTableContext};
@@ -61,7 +61,7 @@ pub fn playlist_view(app: &App) -> Option<CollectionView> {
 /// remembered covers. The rows that landed so far are enough once four distinct covers are
 /// in; fewer wait for the whole list.
 pub fn dress_playlist(view: &mut CollectionView, mosaics: &mut Mosaics) -> bool {
-  let own = view.image_url.as_deref().is_some_and(|url| !url.is_empty());
+  let own = has_picture(view.image_url.as_deref());
   let moved = if own {
     mosaics.forget(&view.key)
   } else {
@@ -434,9 +434,16 @@ mod tests {
   #[test]
   fn a_playlist_with_its_own_picture_never_gets_a_mosaic() {
     let mut mosaics = Mosaics::default();
-    let mut view = view_with_covers(&["a", "b", "c", "d"], Some("own"), false);
+    let mut view = view_with_covers(
+      &["a", "b", "c", "d"],
+      Some("https://i.scdn.co/image/own"),
+      false,
+    );
     assert!(!dress_playlist(&mut view, &mut mosaics));
-    assert_eq!(view.image_url.as_deref(), Some("own"));
+    assert_eq!(
+      view.image_url.as_deref(),
+      Some("https://i.scdn.co/image/own")
+    );
     assert_eq!(mosaics.cover_of("spotify:playlist:p"), None);
   }
 }

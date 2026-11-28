@@ -241,7 +241,7 @@ impl Publisher {
     // The library's image-less playlists first, then the Made For You ones (Spotify's own mixes
     // often come without a picture; they are not in the library, so they are asked for here).
     let imageless = |uri: &str, image: Option<&str>| {
-      uri.starts_with("spotify:playlist:") && image.is_none_or(str::is_empty)
+      uri.starts_with("spotify:playlist:") && !crate::egui_ui::cache::has_picture(image)
     };
     let library = app
       .all_playlists()
@@ -1606,7 +1606,7 @@ mod tests {
   fn only_playlists_without_a_picture_or_a_mosaic_are_looked_up_one_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let (mut publisher, _) = publisher(dir.path());
-    let app = app_with_playlists(&[Some("own"), None, None]);
+    let app = app_with_playlists(&[Some("https://i.scdn.co/image/own"), None, None]);
     let t0 = Instant::now();
     assert_eq!(
       publisher.backfill_next(&app, t0).as_deref(),
@@ -1700,6 +1700,46 @@ mod tests {
       .image_url
       .as_deref()
       .is_some_and(|u| u.starts_with("mosaic:"))));
+  }
+
+  /// The user's sequence: Home shows blank Made For You cards, the playlist is opened (its
+  /// mosaic is stored under its `spotify:playlist:` uri), Home is rebuilt and the card has it.
+  /// One card carries a picture URL from a host the cover cache refuses, which is as blank as none.
+  #[test]
+  fn opening_a_made_for_you_playlist_gives_its_home_card_the_mosaic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_playlists(&[]);
+    let mut shelves = crate::core::test_helpers::discover_shelves();
+    shelves[0].playlists[0].image_url = Some("https://elsewhere.example/daylist.jpg".into());
+    let id = "37i9dQZF1E000000000001";
+    let uri = format!("spotify:playlist:{id}");
+    assert_eq!(shelves[0].playlists[0].uri, uri);
+    app.end_discover_fetch(Some(shelves));
+    app.note_display_changes();
+    let t0 = Instant::now();
+    publisher.publish(&app, t0);
+    let card = |shared: &Arc<Shared>| {
+      shared.snapshot().home.made_for_you[0].cards[0]
+        .image_url
+        .clone()
+    };
+    assert_eq!(card(&shared), None, "nothing to show before it was opened");
+    let rows = ["w", "x", "y", "z"]
+      .iter()
+      .map(|n| crate::core::plugin_api::TrackInfo {
+        image_url: Some(format!("https://i.scdn.co/image/{n}")),
+        ..crate::egui_ui::demo::track("t", "A", 1)
+      })
+      .collect();
+    app.set_track_table(rows, crate::core::app::TrackTableContext::MyPlaylists);
+    app.playlist_track_table_id = rspotify::model::PlaylistId::from_id(id).ok();
+    app.note_display_changes();
+    publisher.publish(&app, t0);
+    let mosaic = crate::egui_ui::cache::mosaic_key(
+      &["w", "x", "y", "z"].map(|n| format!("https://i.scdn.co/image/{n}")),
+    );
+    assert_eq!(card(&shared), Some(mosaic));
   }
 
   #[test]

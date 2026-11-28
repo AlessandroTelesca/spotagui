@@ -217,7 +217,8 @@ fn cover_art(ui: &Ui, palette: &Palette, covers: &Covers, card: &Card, rect: Rec
     let glyph = match card.kind {
       CardKind::Folder => Some(Icon::Folder),
       CardKind::Artist => None,
-      _ => None,
+      // A playlist, album or show whose picture is missing or still not made: a neutral list mark.
+      _ => Some(Icon::Lyrics),
     };
     if let Some(icon) = glyph {
       let side = (rect.width() * 0.3).min(48.0);

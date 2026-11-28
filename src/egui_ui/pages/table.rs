@@ -801,10 +801,26 @@ fn has_header(kind: Kind) -> bool {
   kind != Kind::Artist
 }
 
+/// The header's fill: the window gradient's colour at height `y` of a window `height` high.
+fn head_fill(palette: &Palette, y: f32, height: f32) -> Color32 {
+  let t = if height > 0.0 {
+    (y / height).clamp(0.0, 1.0)
+  } else {
+    0.0
+  };
+  mix(palette.window_top, palette.window_bottom, t)
+}
+
 /// `.th`: the header's cells, the sorted one lit with its arrow.
 fn head_row(ui: &mut Ui, palette: &Palette, props: &Props, cols: &Cols, rect: Rect, out: &mut Out) {
-  ui.painter()
-    .rect_filled(rect, CornerRadius::ZERO, palette.header);
+  // The page's own surface, not a darker bar (the mock's `color-mix(... #000)` stood out): the
+  // gradient's colour where the header is, opaque so the rows scroll under it unseen.
+  let screen = ui.ctx().content_rect().height();
+  ui.painter().rect_filled(
+    rect,
+    CornerRadius::ZERO,
+    head_fill(palette, rect.center().y, screen),
+  );
   ui.painter().hline(
     rect.x_range(),
     rect.bottom() - 0.5,
@@ -903,6 +919,17 @@ mod tests {
       [Command::Act(action)] => (**action).clone(),
       other => panic!("expected one action, got {other:?}"),
     }
+  }
+
+  #[test]
+  fn the_header_takes_the_pages_surface_colour_not_a_darker_bar() {
+    let palette = Palette::NEUTRAL;
+    assert_eq!(head_fill(&palette, 0.0, 800.0), palette.window_top);
+    assert_eq!(head_fill(&palette, 800.0, 800.0), palette.window_bottom);
+    assert_ne!(head_fill(&palette, 100.0, 800.0), palette.header);
+    let mid = head_fill(&palette, 400.0, 800.0);
+    assert!(mid.r() >= palette.window_bottom.r().min(palette.window_top.r()));
+    assert_eq!(head_fill(&palette, 5.0, 0.0), palette.window_top);
   }
 
   #[test]

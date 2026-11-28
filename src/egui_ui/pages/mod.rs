@@ -26,7 +26,7 @@ use super::cache::Covers;
 use super::keys::Cmd;
 use super::link::{Command, Load};
 use super::model::{Card, CardKind, Phase, Snapshot};
-use super::nav::{History, Page, Target};
+use super::nav::{History, Page, Tab, TabClick, Target};
 use super::style::{self, Palette};
 use crate::core::action::Action;
 use eframe::egui::{
@@ -301,11 +301,24 @@ pub fn show(
     match go {
       strip::Go::Back => out.commands.extend(state.back(view, at)),
       strip::Go::Forward => out.commands.extend(state.forward(view, at)),
-      strip::Go::Tab(tab) => {
-        if let Some(page) = tab.page() {
+      strip::Go::Tab(tab) => match tab.click(state.nav.current()) {
+        TabClick::Open(page) => {
+          // The Library tab always lands on the Library's main page, not in its last folder.
+          if page == Page::Library {
+            state.library.go_to_root();
+          }
           out.commands.extend(state.open(page, view, at));
         }
-      }
+        TabClick::ScrollTop => {
+          if tab == Tab::Library {
+            state.library.go_to_root();
+          }
+          ui.ctx()
+            .data_mut(|data| data.insert_temp(scroll_top_id(), true));
+          ui.ctx().request_repaint();
+        }
+        TabClick::Nothing => {}
+      },
       strip::Go::Open(page) => out.commands.extend(state.open(page, view, at)),
       strip::Go::Command(command) => out.commands.push(command),
       strip::Go::Run(cmd) => state.asked.push(cmd),
@@ -411,10 +424,24 @@ fn play_pick(card: &Card, view: &Snapshot) -> Option<Vec<Command>> {
 
 /// The page area's scroll area: one offset per page, the area's full width so the scroll bar
 /// sits at the edge, and the page inset inside it.
+/// Where a tab click on the open page leaves its "scroll to the top" request for the page.
+fn scroll_top_id() -> Id {
+  Id::unique("scroll-top-request")
+}
+
+/// Whether the page should jump to its top now (a click on its own tab); read once.
+fn take_scroll_top(ctx: &egui::Context) -> bool {
+  ctx.data_mut(|data| data.remove_temp::<bool>(scroll_top_id()).unwrap_or(false))
+}
+
 fn scroll<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-  ScrollArea::vertical()
+  let mut area = ScrollArea::vertical()
     .id_salt(("page-scroll", key))
-    .auto_shrink([false, false])
+    .auto_shrink([false, false]);
+  if take_scroll_top(ui.ctx()) {
+    area = area.vertical_scroll_offset(0.0);
+  }
+  area
     .show(ui, |ui| {
       ui.spacing_mut().item_spacing.y = 0.0;
       egui::Frame::new()

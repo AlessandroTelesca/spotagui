@@ -77,6 +77,17 @@ pub struct State {
   naming: Option<String>,
 }
 
+impl State {
+  /// The Library's main page: the playlists section at its top level, no filter.
+  pub fn go_to_root(&mut self) {
+    self.section = Section::Playlists;
+    self.filter.clear();
+    self.folders.clear();
+    self.asked_at = 0;
+    self.naming = None;
+  }
+}
+
 /// The cards a section shows: the folder level that is open (or, while filtering, every playlist
 /// of every folder), filtered by name and line, then sorted. Pinned playlists stay first.
 pub fn visible<'a>(
@@ -218,34 +229,37 @@ pub fn show(
   let grid = Grid::new(grid_width(page_width, spacing), Tile::Grid);
   let rows = grid.rows(cards.len());
   let mut opened_folder = None;
-  ScrollArea::vertical()
+  let mut area = ScrollArea::vertical()
     .id_salt(("library-scroll", state.section.label()))
-    .auto_shrink([false, false])
-    .show_rows(ui, grid.row_height(), rows, |ui, range| {
-      ui.spacing_mut().item_spacing.y = 0.0;
-      egui::Frame::new()
-        .inner_margin(Margin::symmetric(SIDE, 0))
-        .show(ui, |ui| {
-          for row in range.clone() {
-            grid.row(ui, row, cards.len(), |ui, index| {
-              let card = cards[index];
-              let out = card::tile(ui, palette, covers, card, grid.width, Tile::Grid);
-              if card.kind == CardKind::Folder && out.open {
-                opened_folder = Some(card.uri.clone());
-              } else {
-                push_pick(out, card, picks);
-              }
-            });
-          }
-        });
-      commands.extend(next_page(
-        state.section,
-        library,
-        range.end * grid.columns,
-        cards.len(),
-        &mut state.asked_at,
-      ));
-    });
+    .auto_shrink([false, false]);
+  if super::take_scroll_top(ui.ctx()) {
+    area = area.vertical_scroll_offset(0.0);
+  }
+  area.show_rows(ui, grid.row_height(), rows, |ui, range| {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::Frame::new()
+      .inner_margin(Margin::symmetric(SIDE, 0))
+      .show(ui, |ui| {
+        for row in range.clone() {
+          grid.row(ui, row, cards.len(), |ui, index| {
+            let card = cards[index];
+            let out = card::tile(ui, palette, covers, card, grid.width, Tile::Grid);
+            if card.kind == CardKind::Folder && out.open {
+              opened_folder = Some(card.uri.clone());
+            } else {
+              push_pick(out, card, picks);
+            }
+          });
+        }
+      });
+    commands.extend(next_page(
+      state.section,
+      library,
+      range.end * grid.columns,
+      cards.len(),
+      &mut state.asked_at,
+    ));
+  });
   if let Some(folder) = opened_folder {
     state.folders.push(folder);
   }

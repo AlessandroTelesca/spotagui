@@ -439,9 +439,21 @@ pub fn blurred(bytes: &[u8]) -> Result<egui::ColorImage, String> {
   ))
 }
 
-/// Decodes and shrinks to fit the bucket's edge (never enlarges).
+/// The picture's middle square: a wide one loses its sides, a tall one its top and bottom.
+fn centre_square(image: image::DynamicImage) -> image::DynamicImage {
+  let (w, h) = (image.width(), image.height());
+  if w == h {
+    return image;
+  }
+  let side = w.min(h);
+  image.crop_imm((w - side) / 2, (h - side) / 2, side, side)
+}
+
+/// Decodes, cuts the middle square out of a picture that is not one (a cover is never stretched)
+/// and shrinks to fit the bucket's edge (never enlarges).
 pub fn decode(bytes: &[u8], size: Size) -> Result<egui::ColorImage, String> {
   let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+  let image = centre_square(image);
   let edge = size.edge();
   let image = if image.width() > edge || image.height() > edge {
     image.thumbnail(edge, edge)
@@ -563,5 +575,36 @@ mod tests {
       .unwrap();
     assert_eq!(decode(&small, Size::Large).unwrap().size, [50, 50]);
     assert!(decode(b"not an image", Size::Card).is_err());
+  }
+
+  #[test]
+  fn a_wide_or_tall_picture_is_cut_to_its_middle_square_never_stretched() {
+    // Left third red, middle green, right third blue: a 300 x 100 picture keeps the green.
+    let mut wide = image::RgbaImage::new(300, 100);
+    for (x, _, pixel) in wide.enumerate_pixels_mut() {
+      *pixel = match x / 100 {
+        0 => image::Rgba([255, 0, 0, 255]),
+        1 => image::Rgba([0, 255, 0, 255]),
+        _ => image::Rgba([0, 0, 255, 255]),
+      };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(wide)
+      .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+      .unwrap();
+    let cover = decode(&png, Size::Large).unwrap();
+    assert_eq!(cover.size, [100, 100]);
+    assert!(cover
+      .pixels
+      .iter()
+      .all(|p| *p == Color32::from_rgb(0, 255, 0)));
+    let mut tall = Vec::new();
+    image::DynamicImage::new_rgba8(60, 200)
+      .write_to(
+        &mut std::io::Cursor::new(&mut tall),
+        image::ImageFormat::Png,
+      )
+      .unwrap();
+    assert_eq!(decode(&tall, Size::Large).unwrap().size, [60, 60]);
   }
 }

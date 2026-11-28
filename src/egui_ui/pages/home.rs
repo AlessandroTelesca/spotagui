@@ -6,6 +6,7 @@ use super::{heading, quiet, scroll, Pick};
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::model::{Card, Phase, Snapshot};
 use crate::egui_ui::style::Palette;
+use crate::egui_ui::widgets::Icon;
 use chrono::Timelike;
 use eframe::egui::{vec2, Ui};
 
@@ -108,7 +109,7 @@ fn wide_cards(
       ui.spacing_mut().item_spacing = vec2(WIDE_GAP, 0.0);
       for card in pair {
         push_pick(
-          card::wide(ui, palette, covers, card, width, None),
+          card::wide(ui, palette, covers, card, width, Some(Icon::Lyrics)),
           card,
           picks,
         );

@@ -102,6 +102,15 @@ fn fill(image: &DynamicImage, edge: u32) -> RgbImage {
     .to_rgb8()
 }
 
+/// Whether a playlist's own picture is one the window can show. A URL the cover cache would
+/// refuse (a host outside Spotify's image domains) counts as none, so the mosaic shows instead of
+/// an empty tile.
+pub fn has_picture(own: Option<&str>) -> bool {
+  own.is_some_and(|own| {
+    !own.is_empty() && (own.starts_with(PREFIX) || super::covers::fetchable(own))
+  })
+}
+
 #[derive(Serialize, Deserialize)]
 struct Remembered {
   uri: String,
@@ -139,7 +148,7 @@ impl Mosaics {
   /// The picture to show for a playlist: its own when it has one, else its mosaic.
   pub fn dress(&self, uri: &str, own: Option<&str>) -> Option<String> {
     match own {
-      Some(own) if !own.is_empty() => Some(own.to_owned()),
+      Some(own) if has_picture(Some(own)) => Some(own.to_owned()),
       _ => self.cover_of(uri),
     }
   }
@@ -342,7 +351,13 @@ mod tests {
   fn a_playlist_with_a_picture_of_its_own_never_shows_a_mosaic() {
     let mut mosaics = Mosaics::default();
     mosaics.set("u".into(), four(["a", "b", "c", "d"]));
-    assert_eq!(mosaics.dress("u", Some("own")), Some("own".into()));
+    let own = "https://i.scdn.co/image/own";
+    assert_eq!(mosaics.dress("u", Some(own)), Some(own.into()));
+    // A picture on a host the cover cache refuses is as blank as none.
+    assert_eq!(
+      mosaics.dress("u", Some("https://elsewhere.example/a.jpg")),
+      mosaics.cover_of("u")
+    );
     assert_eq!(
       mosaics.dress("u", None),
       Some(key(&four(["a", "b", "c", "d"])))

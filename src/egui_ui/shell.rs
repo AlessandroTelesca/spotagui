@@ -15,7 +15,7 @@ use super::settings::Colouring;
 use super::theme::{Surround, Theme};
 use super::{bar, cheat, content, now, prefs, style};
 use crate::core::action::Action;
-use eframe::egui::{CentralPanel, Color32, Context, Panel, Popup, Stroke, Ui, Vec2};
+use eframe::egui::{CentralPanel, Color32, Context, Margin, Panel, Popup, Rect, Stroke, Ui, Vec2};
 use std::time::Instant;
 
 /// The bottom bar's height and the left column's width, in points.
@@ -457,7 +457,9 @@ pub fn show(
       // the mock it runs on under the bar, so the area ends short of the gradient's bottom.
       let page = &theme.page;
       if page != palette {
-        let area = ui.max_rect();
+        // The whole panel, its top margin included: painted over the margin's band only the
+        // window's gradient (the track's colours) would show along the top edge.
+        let area = page_gradient_area(ui.max_rect(), style::content_frame().inner_margin);
         let rise = area.height() / (area.height() + BAR_HEIGHT);
         let bottom = style::mix(page.window_top, page.window_bottom, rise);
         style::gradient(ui.painter(), area, page.window_top, bottom);
@@ -520,6 +522,15 @@ pub fn show(
   commands
 }
 
+/// The rectangle a page's own gradient covers: the content panel including the margin its frame
+/// leaves round `inner` (the frame's top margin is the band above the strip).
+fn page_gradient_area(inner: Rect, margin: Margin) -> Rect {
+  Rect::from_min_max(
+    inner.min - eframe::egui::vec2(f32::from(margin.left), f32::from(margin.top)),
+    inner.max + eframe::egui::vec2(f32::from(margin.right), f32::from(margin.bottom)),
+  )
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -527,6 +538,20 @@ mod tests {
   use crate::egui_ui::settings::Colouring;
   use eframe::egui::Context;
   use std::sync::Arc;
+
+  #[test]
+  fn the_pages_gradient_reaches_the_window_top_edge_over_the_frames_margin() {
+    let inner = Rect::from_min_max(
+      eframe::egui::pos2(280.0, 16.0),
+      eframe::egui::pos2(1000.0, 700.0),
+    );
+    let area = page_gradient_area(inner, style::content_frame().inner_margin);
+    assert_eq!(area.top(), 0.0, "no band of the window's gradient above it");
+    assert_eq!(
+      (area.left(), area.right(), area.bottom()),
+      (280.0, 1000.0, 700.0)
+    );
+  }
 
   fn running() -> Snapshot {
     Snapshot {

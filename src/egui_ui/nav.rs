@@ -84,6 +84,30 @@ impl Tab {
   }
 }
 
+/// What a click on a tab does, given the page that is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabClick {
+  /// Go to the tab's page as a history step (Back returns to where the click was made).
+  Open(Page),
+  /// The tab's own page is open: scroll it to the top (the Library also leaves its folder).
+  ScrollTop,
+  /// The tab opens nothing yet.
+  Nothing,
+}
+
+impl Tab {
+  /// A click on the tab from `current`: from a page reached through the Library (a playlist, an
+  /// album, ...) the Library tab opens the Library's main page; on the tab's own page it scrolls
+  /// to the top. Home and the other tabs follow the same rule.
+  pub fn click(self, current: &Page) -> TabClick {
+    match self.page() {
+      None => TabClick::Nothing,
+      Some(page) if page == *current => TabClick::ScrollTop,
+      Some(page) => TabClick::Open(page),
+    }
+  }
+}
+
 impl Page {
   pub fn target(&self) -> Option<&Target> {
     match self {
@@ -357,6 +381,32 @@ mod tests {
     );
     assert_eq!(Page::Home.open_action(false), None);
     assert_eq!(Page::Library.open_action(false), None);
+  }
+
+  #[test]
+  fn the_library_tab_from_a_playlist_opens_the_library_and_back_returns_to_the_playlist() {
+    let mut history = History::default();
+    history.push(Page::Library);
+    history.push(playlist("a"));
+    let click = Tab::Library.click(history.current());
+    assert_eq!(click, TabClick::Open(Page::Library));
+    if let TabClick::Open(page) = click {
+      history.push(page);
+    }
+    assert_eq!(*history.current(), Page::Library);
+    assert!(history.back());
+    assert_eq!(*history.current(), playlist("a"));
+  }
+
+  #[test]
+  fn a_tab_clicked_on_its_own_page_scrolls_to_the_top() {
+    assert_eq!(Tab::Library.click(&Page::Library), TabClick::ScrollTop);
+    assert_eq!(Tab::Home.click(&Page::Home), TabClick::ScrollTop);
+    assert_eq!(Tab::Home.click(&Page::Library), TabClick::Open(Page::Home));
+    assert_eq!(
+      Tab::Library.click(&Page::LikedSongs),
+      TabClick::Open(Page::Library)
+    );
   }
 
   #[test]
