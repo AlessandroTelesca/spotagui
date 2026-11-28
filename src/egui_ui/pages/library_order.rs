@@ -6,7 +6,7 @@
 //! track drag (`widgets::dnd::Tracks`) and this one never answer each other's targets.
 
 use crate::egui_ui::link::{Call, Command};
-use eframe::egui::{Pos2, Rect};
+use eframe::egui::{pos2, Pos2, Rect};
 
 /// What a drag of a Library card carries (egui's drag payload is keyed by type).
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +44,14 @@ pub fn spot(tile: Rect, pointer: Pos2, index: usize, folder: bool) -> Option<Spo
   } else {
     Spot::Gap(index + 1)
   })
+}
+
+/// [`spot`] for a row of a vertical list (the left column's Playlists tab): the same split, with
+/// the row's top half as the gap before it and its bottom half as the gap after it; a folder
+/// row's middle half is "into". The axes are swapped and the horizontal rule is reused.
+pub fn spot_in_column(row: Rect, pointer: Pos2, index: usize, folder: bool) -> Option<Spot> {
+  let flip = |r: Rect| Rect::from_min_max(pos2(r.top(), r.left()), pos2(r.bottom(), r.right()));
+  spot(flip(row), pos2(pointer.y, pointer.x), index, folder)
 }
 
 /// The move a drop is: `(before, into)` for `Call::MoveLibraryItem`. `uris` are the visible
@@ -94,6 +102,32 @@ mod tests {
 
   fn uris() -> Vec<String> {
     ["a", "f", "b"].map(String::from).to_vec()
+  }
+
+  #[test]
+  fn a_row_of_a_column_splits_at_its_middle_from_the_top_and_a_folder_row_has_an_into_zone() {
+    let row = Rect::from_min_size(pos2(0.0, 100.0), vec2(250.0, 48.0));
+    assert_eq!(
+      spot_in_column(row, pos2(30.0, 105.0), 4, false),
+      Some(Spot::Gap(4))
+    );
+    assert_eq!(
+      spot_in_column(row, pos2(30.0, 140.0), 4, false),
+      Some(Spot::Gap(5))
+    );
+    assert_eq!(
+      spot_in_column(row, pos2(30.0, 105.0), 4, true),
+      Some(Spot::Gap(4))
+    );
+    assert_eq!(
+      spot_in_column(row, pos2(30.0, 124.0), 4, true),
+      Some(Spot::Into(4))
+    );
+    assert_eq!(
+      spot_in_column(row, pos2(30.0, 146.0), 4, true),
+      Some(Spot::Gap(5))
+    );
+    assert_eq!(spot_in_column(row, pos2(30.0, 99.0), 4, true), None);
   }
 
   #[test]

@@ -10,7 +10,8 @@ use super::lists;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{Card, CardKind, LibraryView, Node, Snapshot};
-use crate::egui_ui::pages::{arrange, Order, LIKED_URI};
+use crate::egui_ui::pages::library_order::{self, Dragged, Spot};
+use crate::egui_ui::pages::{arrange, Order, Sort, LIKED_URI};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{
   dnd, image_menu, menu_took_click, paint_cover, Icon, ROW_HEIGHT as HEIGHT,
@@ -87,6 +88,48 @@ fn walk<'a>(
   }
 }
 
+/// Where a row sits among its siblings (the rows of its own folder level): for the drag that
+/// rearranges the library.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Level {
+  /// The folder the row is in (`None`: the top level).
+  pub parent: Option<String>,
+  /// The uris of the level's rows in the order shown (Liked Songs is not one of them).
+  pub siblings: Vec<String>,
+  /// The row's place among them.
+  pub index: usize,
+}
+
+/// The level of `rows[at]`; `None` for Liked Songs and for a row that is not there.
+pub fn level_of(rows: &[Row], at: usize) -> Option<Level> {
+  let depth_of = |row: &Row| match row {
+    Row::Liked(_) => 0,
+    Row::Folder { depth, .. } | Row::Playlist { depth, .. } => *depth,
+  };
+  let row = rows.get(at)?;
+  if matches!(row, Row::Liked(_)) {
+    return None;
+  }
+  let depth = depth_of(row);
+  // The folder row above that opened this level, if any.
+  let parent = (depth > 0)
+    .then(|| (0..at).rev().find(|k| depth_of(&rows[*k]) < depth))
+    .flatten();
+  let first = parent.map_or(1, |p| p + 1);
+  let siblings: Vec<String> = rows[first..]
+    .iter()
+    .take_while(|r| depth_of(r) >= depth)
+    .filter(|r| depth_of(r) == depth)
+    .map(|r| r.uri().to_owned())
+    .collect();
+  let index = siblings.iter().position(|uri| uri == row.uri())?;
+  Some(Level {
+    parent: parent.map(|p| rows[p].uri().to_owned()),
+    siblings,
+    index,
+  })
+}
+
 /// The Liked Songs card the first row opens.
 fn liked_card() -> Card {
   Card {
@@ -128,6 +171,15 @@ pub fn show(
   let rows = rows(&view.library, open, order);
   let context = view.playback.context_uri.as_deref();
   let mut toggled = None;
+  // Custom order: a row can be dragged into a new place (the Library page's drag, see
+  // `library_order`); in any other order the drag says how to get there.
+  let reorder = order.sort == Sort::Custom;
+  let ctx = ui.ctx().clone();
+  let dragged = reorder
+    .then(|| egui::DragAndDrop::payload::<Dragged>(&ctx))
+    .flatten();
+  let pointer = ctx.input(|input| input.pointer.latest_pos());
+  let mut hot: Option<(Option<String>, Option<String>)> = None;
   lists::list(
     ui,
     "now-playlists",
@@ -139,7 +191,50 @@ pub fn show(
       let playing = is_playing(row, context);
       let takes =
         matches!(row, Row::Playlist { .. }) && dnd::accepts(&view.library.editable, row.uri());
-      match line(ui, palette, covers, row, (playing, takes), click_plays) {
+      let mut probe = Probe::default();
+      let clicked = line(
+        ui,
+        palette,
+        covers,
+        row,
+        (playing, takes),
+        click_plays,
+        &mut probe,
+      );
+      if let Some(level) = level_of(&rows, i) {
+        if probe.drag_started {
+          if reorder {
+            egui::DragAndDrop::set_payload(
+              ui.ctx(),
+              Dragged {
+                uri: row.uri().to_owned(),
+                name: match row {
+                  Row::Folder { card, .. } | Row::Playlist { card, .. } => card.name.clone(),
+                  Row::Liked(_) => String::new(),
+                },
+              },
+            );
+          } else {
+            commands.push(Command::Notice(Box::new(crate::egui_ui::toast::Notice {
+              text: "Switch to Custom order to rearrange".to_owned(),
+              action: None,
+            })));
+          }
+        }
+        if let (Some(item), Some(at)) = (&dragged, pointer) {
+          let folder = matches!(row, Row::Folder { .. });
+          let moved =
+            library_order::spot_in_column(probe.rect, at, level.index, folder).and_then(|spot| {
+              library_order::plan(&level.siblings, &item.uri, spot, level.parent.as_deref())
+                .map(|moved| (spot, moved))
+            });
+          if let Some((spot, moved)) = moved {
+            paint_spot(ui, palette, probe.rect, spot, level.index);
+            hot = Some(moved);
+          }
+        }
+      }
+      match clicked {
         Click::Open(card) => opens.push(card),
         Click::Toggle(uri) => toggled = Some(uri),
         Click::Added(sent) => commands.extend(sent),
@@ -154,6 +249,97 @@ pub fn show(
   if let Some(uri) = toggled {
     if !open.remove(&uri) {
       open.insert(uri);
+    }
+  }
+  drag_feedback(&ctx, dragged.as_deref(), hot, commands);
+}
+
+/// Where the dragged row would land: a line between two rows, or a ring round a folder.
+fn paint_spot(ui: &Ui, palette: &Palette, rect: Rect, spot: Spot, index: usize) {
+  match spot {
+    Spot::Into(_) => {
+      ui.painter().rect_stroke(
+        rect.shrink(1.0),
+        10.0,
+        egui::Stroke::new(2.0, palette.accent),
+        egui::StrokeKind::Inside,
+      );
+    }
+    Spot::Gap(n) => {
+      let y = if n == index {
+        rect.top()
+      } else {
+        rect.bottom()
+      };
+      ui.painter().line_segment(
+        [pos2(rect.left() + 4.0, y), pos2(rect.right() - 4.0, y)],
+        egui::Stroke::new(3.0, palette.accent),
+      );
+    }
+  }
+}
+
+/// The key of the last frame's drop target: the drag may end on a frame in which the Library
+/// page (drawn before or after this list) already cleared the payload, so the move is read from
+/// here, not from the payload.
+fn last_hot_id() -> Id {
+  Id::new("rail-reorder-hot")
+}
+
+/// The label at the pointer while a row is dragged, and on release the move.
+fn drag_feedback(
+  ctx: &egui::Context,
+  dragged: Option<&Dragged>,
+  hot: Option<(Option<String>, Option<String>)>,
+  commands: &mut Vec<Command>,
+) {
+  let last: Option<(String, Option<String>, Option<String>)> =
+    ctx.data(|data| data.get_temp(last_hot_id()));
+  if ctx.input(|input| input.pointer.any_released()) {
+    if let Some((uri, before, into)) = last {
+      commands.push(library_order::command(&uri, before, into));
+    }
+    ctx.data_mut(|data| data.remove::<(String, Option<String>, Option<String>)>(last_hot_id()));
+    egui::DragAndDrop::clear_payload(ctx);
+    return;
+  }
+  let Some(item) = dragged else {
+    ctx.data_mut(|data| data.remove::<(String, Option<String>, Option<String>)>(last_hot_id()));
+    return;
+  };
+  ctx.data_mut(|data| {
+    match hot {
+      Some((before, into)) => {
+        data.insert_temp(last_hot_id(), (item.uri.clone(), before, into));
+      }
+      None => data.remove::<(String, Option<String>, Option<String>)>(last_hot_id()),
+    };
+  });
+  if let Some(at) = ctx.input(|input| input.pointer.latest_pos()) {
+    egui::Area::new(Id::new("rail-drag-ghost"))
+      .order(egui::Order::Tooltip)
+      .fixed_pos(at + vec2(14.0, 14.0))
+      .interactable(false)
+      .show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+          ui.label(egui::RichText::new(&item.name).font(style::semibold(13.0)));
+        });
+      });
+  }
+  ctx.request_repaint();
+}
+
+/// What a row tells the list about this frame.
+struct Probe {
+  rect: Rect,
+  drag_started: bool,
+}
+
+impl Default for Probe {
+  fn default() -> Self {
+    Probe {
+      rect: Rect::NOTHING,
+      drag_started: false,
     }
   }
 }
@@ -175,10 +361,18 @@ fn line(
   row: &Row,
   (playing, takes): (bool, bool),
   click_plays: bool,
+  probe: &mut Probe,
 ) -> Click {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
   let id = Id::unique(("now-playlist-row", row.uri()));
-  let response = ui.interact(rect, id, Sense::click());
+  let sense = if matches!(row, Row::Liked(_)) {
+    Sense::click()
+  } else {
+    Sense::click_and_drag()
+  };
+  let response = ui.interact(rect, id, sense);
+  probe.rect = rect;
+  probe.drag_started = response.drag_started();
   let t = ui
     .ctx()
     .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
@@ -343,6 +537,53 @@ fn click_of(folder: bool, double: bool, click_plays: bool) -> Act {
 mod tests {
   use super::*;
   use crate::egui_ui::pages::Sort;
+
+  #[test]
+  fn a_row_knows_its_level_its_siblings_and_its_place_among_them() {
+    let library = nested();
+    let open: HashSet<String> = library
+      .playlists
+      .iter()
+      .filter(|n| n.card.kind == CardKind::Folder)
+      .map(|n| n.card.uri.clone())
+      .collect();
+    let rows = rows(&library, &open, Order::ENGINE);
+    // Liked Songs is not a sibling of anything.
+    assert_eq!(level_of(&rows, 0), None);
+    assert_eq!(level_of(&rows, 99), None);
+    for (at, row) in rows.iter().enumerate().skip(1) {
+      let level = level_of(&rows, at).unwrap();
+      assert_eq!(level.siblings[level.index], row.uri());
+      // Every sibling is a row of the same depth.
+      for uri in &level.siblings {
+        let depth = |uri: &str| {
+          rows
+            .iter()
+            .find_map(|r| match r {
+              Row::Folder { card, depth, .. } | Row::Playlist { card, depth }
+                if card.uri == uri =>
+              {
+                Some(*depth)
+              }
+              _ => None,
+            })
+            .unwrap()
+        };
+        assert_eq!(depth(uri), depth(row.uri()));
+      }
+      // The top level has no parent, a nested row has its folder.
+      let nested_row = !matches!(row, Row::Liked(_))
+        && rows.iter().any(|r| match r {
+          Row::Folder { card, .. } => level.parent.as_deref() == Some(card.uri.as_str()),
+          _ => false,
+        });
+      assert_eq!(level.parent.is_some(), nested_row);
+    }
+    // The top level lists the root's rows only, in the order shown.
+    let top = level_of(&rows, 1).unwrap();
+    assert_eq!(top.parent, None);
+    assert_eq!(top.siblings.len(), library.playlists.len());
+  }
 
   #[test]
   fn a_click_opens_in_the_normal_layout_and_plays_in_the_small_one() {
