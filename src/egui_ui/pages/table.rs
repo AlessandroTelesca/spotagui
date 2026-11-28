@@ -8,11 +8,12 @@ use crate::core::action::Action;
 use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::glyphs;
-use crate::egui_ui::link::Command;
+use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
 use crate::egui_ui::model::{Card, CollectionView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
+use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
 use crate::egui_ui::widgets::{dnd, middle_click_command, paint_cover, Icon, IconButton, Tone};
 use eframe::egui::text::LayoutJob;
@@ -175,6 +176,22 @@ pub fn queue(view: &CollectionView, index: usize) -> Option<Command> {
     return Some(Command::act(Action::AddToQueue(uri)));
   }
   middle_click_command(&TrackRow::of_track(view.tracks.get(index)?))
+}
+
+/// Ctrl+middle click: these rows (ascending) go to the front of the queue, in order. An episode
+/// has no whole track and goes to the end like a plain middle click.
+pub fn play_next(view: &CollectionView, rows: &[usize]) -> Vec<Command> {
+  if view.kind == Kind::Podcast {
+    return rows.iter().filter_map(|&row| queue(view, row)).collect();
+  }
+  let tracks: Vec<_> = rows
+    .iter()
+    .filter_map(|&row| view.tracks.get(row).cloned())
+    .collect();
+  match tracks.is_empty() {
+    true => Vec::new(),
+    false => vec![Command::Call(crate::egui_ui::link::Call::QueueNext(tracks))],
+  }
 }
 
 /// The heart: saves the track to the liked songs, or takes it out.
@@ -340,6 +357,9 @@ pub struct Props<'a> {
   pub menu_key: bool,
   /// Ctrl+A went down over the page: every row shown is selected.
   pub select_all: bool,
+  /// The table is an own playlist in its own order with no filter: dragged rows show where they
+  /// would land, and a drop moves or inserts them.
+  pub reorder: bool,
 }
 
 /// What happened in the table this frame.
@@ -356,6 +376,93 @@ pub struct Out {
   pub built_to: usize,
   /// The pages a row's menu asked to open (Go to artist, Go to album), as cards.
   pub open: Vec<Card>,
+  /// The gap (0..=rows) a drag over a reordering table points at; the line is drawn there.
+  pub drop_gap: Option<usize>,
+}
+
+/// The name the rows of a playlist table carry as the list they were dragged from.
+pub const PLAYLIST_LIST: &str = "playlist";
+
+/// How near the top or bottom edge of the page a drag scrolls it.
+const EDGE: f32 = 36.0;
+const EDGE_SPEED: f32 = 14.0;
+
+/// The insertion gap for a pointer at height `y` over a table whose rows start at `top`: the
+/// nearest line between two rows, `0..=count`.
+pub fn gap_at(y: f32, top: f32, count: usize) -> usize {
+  (((y - top) / ROW).round().max(0.0) as usize).min(count)
+}
+
+/// Whether every row `rows` of the dragged payload is the row of `view` it names: the drag came
+/// out of this very playlist's table.
+pub fn is_own_drag(view: &CollectionView, tracks: &dnd::Tracks) -> bool {
+  let Some(from) = tracks
+    .from
+    .as_ref()
+    .filter(|from| from.list == PLAYLIST_LIST)
+  else {
+    return false;
+  };
+  !from.rows.is_empty()
+    && from.rows.iter().all(|&row| {
+      view
+        .tracks
+        .get(row)
+        .and_then(|track| track.uri.as_ref())
+        .is_some_and(|uri| tracks.uris.iter().any(|dragged| dragged == uri))
+    })
+}
+
+/// The engine calls a drop of `rows` (ascending, own playlist) at `gap` makes, in order. A block
+/// of neighbouring rows is one call; scattered rows are the planner's single moves, each with
+/// indices valid after the ones before it and the uri of the row it moves as the guard (the
+/// engine refuses a move whose guard no longer matches, so a failed call cannot be followed by
+/// one that lands wrongly).
+pub fn move_calls(view: &CollectionView, rows: &[usize], gap: usize) -> Vec<Call> {
+  let len = view.tracks.len();
+  if rows.is_empty() || rows.iter().any(|&row| row >= len) || reorder::is_noop(len, rows, gap) {
+    return Vec::new();
+  }
+  let uri_at = |working: &[usize], at: usize| {
+    working
+      .get(at)
+      .and_then(|&row| view.tracks.get(row))
+      .and_then(|track| track.uri.clone())
+  };
+  let mut working: Vec<usize> = (0..len).collect();
+  let contiguous = rows.windows(2).all(|pair| pair[1] == pair[0] + 1);
+  if contiguous {
+    return uri_at(&working, rows[0])
+      .map(|first_uri| Call::MovePlaylistItems {
+        playlist: view.key.clone(),
+        first_uri,
+        from: rows[0],
+        count: rows.len(),
+        insert_before: gap,
+      })
+      .into_iter()
+      .collect();
+  }
+  let mut calls = Vec::new();
+  for step in reorder::plan(len, rows, gap) {
+    let Some(first_uri) = uri_at(&working, step.from) else {
+      return Vec::new();
+    };
+    calls.push(Call::MovePlaylistItems {
+      playlist: view.key.clone(),
+      first_uri,
+      from: step.from,
+      count: 1,
+      insert_before: if step.to > step.from {
+        step.to + 1
+      } else {
+        step.to
+      },
+    });
+    let moved = working.remove(step.from);
+    working.insert(step.to, moved);
+  }
+  calls
 }
 
 fn single_line(
@@ -534,7 +641,48 @@ pub fn show(
   if headed {
     head_row(ui, palette, props, &cols, header, &mut out);
   }
+  if props.reorder {
+    drag_line(ui, palette, props, top, clip, &mut out);
+  }
   out
+}
+
+/// While tracks are dragged over a reordering table: the accent line at the gap the pointer is
+/// nearest (none where a drop of this very selection would change nothing), and the page scrolls
+/// when the pointer is at its top or bottom edge.
+fn drag_line(ui: &Ui, palette: &Palette, props: &Props, top: f32, clip: Rect, out: &mut Out) {
+  let Some(tracks) = dnd::payload(ui.ctx()) else {
+    return;
+  };
+  let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
+    return;
+  };
+  let count = props.shown.len();
+  let table = Rect::from_x_y_ranges(clip.x_range(), top..=top + count as f32 * ROW);
+  let over = clip.contains(pointer) && table.expand2(vec2(0.0, ROW / 2.0)).contains(pointer);
+  if !over {
+    return;
+  }
+  let gap = gap_at(pointer.y, top, count);
+  out.drop_gap = Some(gap);
+  let own = is_own_drag(props.view, &tracks);
+  let hidden = own
+    && tracks
+      .from
+      .as_ref()
+      .is_some_and(|from| reorder::is_noop(count, &from.rows, gap));
+  if !hidden {
+    let y = top + gap as f32 * ROW;
+    let line = Stroke::new(2.0, palette.accent);
+    ui.painter().hline(table.x_range(), y, line);
+    ui.painter()
+      .circle_filled(pos2(table.left() + 3.0, y), 3.5, palette.accent);
+  }
+  let dy = reorder::edge_scroll(pointer.y - clip.top(), clip.height(), EDGE, EDGE_SPEED);
+  if dy != 0.0 {
+    ui.scroll_with_delta(vec2(0.0, dy));
+    ui.ctx().request_repaint();
+  }
 }
 
 /// What a row is keyed by in the selection, next to its index: its URI.
@@ -575,11 +723,23 @@ fn drag_tracks(ui: &Ui, props: &Props, index: usize) -> Option<dnd::Tracks> {
     .into_iter()
     .filter_map(|row| props.view.line(row))
     .collect();
-  dnd::Tracks::of_rows(
+  let mut tracks = dnd::Tracks::of_rows(
     lines
       .iter()
       .filter_map(|line| Some((line.uri?, line.title, line.image_url))),
-  )
+  );
+  // The rows of a playlist remember where they came from, so a drop on the same table moves them.
+  if props.view.kind == Kind::Playlist {
+    if let Some(held) = tracks.as_mut() {
+      let mut rows = selected_rows(ui, props);
+      rows.sort_unstable();
+      held.from = Some(dnd::Origin {
+        list: PLAYLIST_LIST,
+        rows,
+      });
+    }
+  }
+  tracks
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -758,7 +918,18 @@ fn row(
     *selected = Some(index);
   }
   if response.middle_clicked() {
-    out.commands.extend(queue(view, index));
+    if ui.input(|input| input.modifiers.command) {
+      // Ctrl+middle: the front of the queue; the whole selection when the row is part of one.
+      let rows = selected_rows(ui, props);
+      let rows = if rows.len() > 1 && rows.contains(&index) {
+        rows
+      } else {
+        vec![index]
+      };
+      out.commands.extend(play_next(view, &rows));
+    } else {
+      out.commands.extend(queue(view, index));
+    }
   }
   let env = menu::Env {
     palette,
@@ -1294,6 +1465,89 @@ mod tests {
     ));
   }
 
+  fn five() -> CollectionView {
+    playlist(&[
+      ("a", "x", "m", 1),
+      ("b", "x", "m", 1),
+      ("c", "x", "m", 1),
+      ("d", "x", "m", 1),
+      ("e", "x", "m", 1),
+    ])
+  }
+
+  fn move_of(call: &Call) -> (String, usize, usize, usize) {
+    match call {
+      Call::MovePlaylistItems {
+        first_uri,
+        from,
+        count,
+        insert_before,
+        ..
+      } => (first_uri.clone(), *from, *count, *insert_before),
+      other => panic!("not a move: {other:?}"),
+    }
+  }
+
+  #[test]
+  fn the_gap_under_the_pointer_is_the_nearest_line_between_rows() {
+    assert_eq!(gap_at(0.0, 0.0, 5), 0);
+    assert_eq!(gap_at(ROW * 0.4, 0.0, 5), 0);
+    assert_eq!(gap_at(ROW * 0.6, 0.0, 5), 1);
+    assert_eq!(gap_at(ROW * 1.6, 0.0, 5), 2);
+    assert_eq!(gap_at(ROW * 99.0, 0.0, 5), 5);
+    assert_eq!(gap_at(-30.0, 0.0, 5), 0);
+  }
+
+  #[test]
+  fn a_block_of_neighbouring_rows_moves_in_one_call_with_the_guard_of_its_first_row() {
+    let view = five();
+    let calls = move_calls(&view, &[0, 1], 4);
+    assert_eq!(calls.len(), 1);
+    let (uri, from, count, before) = move_of(&calls[0]);
+    assert_eq!(uri, view.tracks[0].uri.clone().unwrap());
+    assert_eq!((from, count, before), (0, 1 + 1, 4));
+  }
+
+  #[test]
+  fn scattered_rows_move_one_by_one_each_valid_after_the_previous_and_guarded_by_its_row() {
+    let view = five();
+    // b and d to the top: d is the later one, so the planner moves each to its place in turn.
+    let calls = move_calls(&view, &[1, 3], 0);
+    let steps: Vec<_> = calls.iter().map(move_of).collect();
+    assert_eq!(steps.len(), 2);
+    let mut order: Vec<usize> = (0..5).collect();
+    for (uri, from, count, before) in &steps {
+      assert_eq!(*count, 1);
+      assert_eq!(view.tracks[order[*from]].uri.as_deref(), Some(uri.as_str()));
+      let at = if before > from { before - 1 } else { *before };
+      let moved = order.remove(*from);
+      order.insert(at, moved);
+    }
+    assert_eq!(order, vec![1, 3, 0, 2, 4]);
+  }
+
+  #[test]
+  fn a_drop_that_changes_nothing_sends_nothing() {
+    let view = five();
+    assert!(move_calls(&view, &[2], 2).is_empty());
+    assert!(move_calls(&view, &[2], 3).is_empty());
+    assert!(move_calls(&view, &[7], 0).is_empty());
+  }
+
+  #[test]
+  fn ctrl_middle_click_puts_the_rows_at_the_front_of_the_queue_in_order() {
+    let view = sample();
+    let command = play_next(&view, &[0, 2]);
+    assert_eq!(
+      command,
+      vec![Command::Call(crate::egui_ui::link::Call::QueueNext(vec![
+        view.tracks[0].clone(),
+        view.tracks[2].clone()
+      ]))]
+    );
+    assert!(play_next(&view, &[]).is_empty());
+  }
+
   #[test]
   fn a_middle_click_or_the_queue_button_queues_the_track_and_an_episode_by_its_uri() {
     let view = sample();
@@ -1501,6 +1755,7 @@ mod tests {
           id: Id::unique("test-table"),
           menu_key: false,
           select_all: false,
+          reorder: false,
         };
         out = show(ui, &Palette::NEUTRAL, &Covers::off(), &props, selected);
       });

@@ -34,7 +34,7 @@ pub fn track(view: &Snapshot) -> Option<TrackInfo> {
   Some(track)
 }
 
-fn known(view: &Snapshot, uri: &str) -> Option<TrackInfo> {
+pub(crate) fn known(view: &Snapshot, uri: &str) -> Option<TrackInfo> {
   let queue = &view.queue;
   let pages = view
     .collections
@@ -444,6 +444,7 @@ mod tests {
         "Add to playlist",
         "Add to Liked Songs",
         "Add to queue",
+        "Play next",
         "Share"
       ]
     );

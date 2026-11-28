@@ -16,7 +16,7 @@ use super::model::{
 };
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
-  device_list, queue_snapshot, recently_played_snapshot, PlaylistInfo,
+  device_list, queue_snapshot, recently_played_snapshot, PlaylistInfo, TrackInfo,
 };
 use rspotify::model::RepeatState;
 use std::sync::Arc;
@@ -752,21 +752,26 @@ fn playback_view(
     .as_ref()
     .and_then(|snapshot| snapshot.item_uri.as_deref())
     .and_then(|uri| credits.get(uri));
+  let reported = app.soloist_reported_uri();
+  let mut item = snapshot.as_ref().map(|snapshot| NowPlaying {
+    title: snapshot.metadata.title.clone(),
+    artists: snapshot.metadata.artists.clone(),
+    album: snapshot.metadata.album.clone(),
+    image_url: snapshot.metadata.image_url.clone(),
+    duration_ms: snapshot.metadata.duration_ms,
+    uri: snapshot.item_uri.clone(),
+    is_playing: snapshot.is_playing,
+    is_live: snapshot.is_live,
+    album_id: known.and_then(|credits| credits.album_id.clone()),
+    artist_refs: known
+      .map(|credits| credits.artists.clone())
+      .unwrap_or_default(),
+  });
+  if let Some(item) = item.as_mut() {
+    show_known(item, reported.as_deref(), |uri| known_track(app, uri));
+  }
   PlaybackView {
-    item: snapshot.as_ref().map(|snapshot| NowPlaying {
-      title: snapshot.metadata.title.clone(),
-      artists: snapshot.metadata.artists.clone(),
-      album: snapshot.metadata.album.clone(),
-      image_url: snapshot.metadata.image_url.clone(),
-      duration_ms: snapshot.metadata.duration_ms,
-      uri: snapshot.item_uri.clone(),
-      is_playing: snapshot.is_playing,
-      is_live: snapshot.is_live,
-      album_id: known.and_then(|credits| credits.album_id.clone()),
-      artist_refs: known
-        .map(|credits| credits.artists.clone())
-        .unwrap_or_default(),
-    }),
+    item,
     volume_percent: (*volume).min(100) as u8,
     device: device.clone(),
     liked: *liked,
@@ -802,6 +807,60 @@ fn playback_view(
       )
     }),
   }
+}
+
+/// Shows the track that really plays from what the window already knows. The engine's item can
+/// lag it: Soloist's push brings the new uri at once while the title and the cover wait for the
+/// next poll (`reported` is that uri), and under the built-in player the cover follows the
+/// identity by seconds. A track in the queue, the native queue or the history is the same track by
+/// uri, so its title, artists, album, duration and cover are shown at once.
+fn show_known(
+  item: &mut NowPlaying,
+  reported: Option<&str>,
+  known: impl FnOnce(&str) -> Option<TrackInfo>,
+) -> bool {
+  let uri = reported.or(item.uri.as_deref()).map(str::to_owned);
+  let Some(uri) = uri else { return false };
+  let switched = item.uri.as_deref() != Some(uri.as_str());
+  if !switched && item.image_url.is_some() {
+    return false;
+  }
+  let Some(track) = known(&uri) else {
+    return false;
+  };
+  if switched {
+    item.title = track.name.clone();
+    item.artists = track.artists.clone();
+    item.album = track.album.clone();
+    item.duration_ms = u32::try_from(track.duration_ms).unwrap_or(u32::MAX);
+    item.uri = Some(uri);
+    item.album_id = track.album_id.clone();
+    item.artist_refs = track.artist_refs.clone();
+  }
+  if track.image_url.is_some() {
+    item.image_url = track.image_url.clone();
+  }
+  true
+}
+
+/// A track the window already holds, by uri: the queues first, then the history.
+fn known_track(app: &App, uri: &str) -> Option<TrackInfo> {
+  let spotify = app.queue.as_ref().into_iter().flat_map(|queue| {
+    queue.queue.iter().filter_map(|item| match item {
+      crate::core::plugin_api::PlayableInfo::Track(track) => Some(track),
+      _ => None,
+    })
+  });
+  let native = app.queue_view().1.iter();
+  let history = app
+    .recently_played
+    .iter()
+    .flat_map(|page| page.items.iter());
+  native
+    .chain(spotify)
+    .chain(history)
+    .find(|track| track.uri.as_deref() == Some(uri))
+    .cloned()
 }
 
 /// What the playing context is called: a playlist by its name in the library, an album by the
@@ -1048,6 +1107,8 @@ fn queue_view(app: &App) -> QueueView {
   QueueView {
     spotify: queue_snapshot(app),
     native: app.queue_view().1.clone(),
+    manual: app.queue_manual_count(),
+    loaded: app.queue.is_some(),
   }
 }
 
@@ -1352,6 +1413,7 @@ mod tests {
     let queue = QueueView {
       spotify: Default::default(),
       native: vec![track("queued")],
+      ..Default::default()
     };
     let history = HistoryView {
       tracks: vec![track("heard"), track("heard before")],
@@ -1397,6 +1459,7 @@ mod tests {
       snapshot.queue = Arc::new(QueueView {
         spotify: Default::default(),
         native: vec![crate::egui_ui::demo::track("queued", "Someone", 1)],
+        ..Default::default()
       });
       snapshot.stale = crate::egui_ui::model::Stale {
         playback: true,
@@ -1943,5 +2006,53 @@ mod tests {
         .and_then(|c| c.album_id.as_deref()),
       Some("alb")
     );
+  }
+}
+
+#[cfg(test)]
+mod known_track_tests {
+  use super::*;
+  use crate::egui_ui::demo;
+
+  fn playing(uri: &str, title: &str) -> NowPlaying {
+    NowPlaying {
+      title: title.into(),
+      uri: Some(uri.into()),
+      ..NowPlaying::default()
+    }
+  }
+
+  #[test]
+  fn a_track_the_soloist_push_names_is_shown_from_what_the_window_knows() {
+    let mut next = demo::track("New Song", "Band", 7);
+    next.uri = Some("spotify:track:new".into());
+    next.image_url = Some("http://c/new.jpg".into());
+    let mut item = playing("spotify:track:old", "Old Song");
+    let shown = show_known(&mut item, Some("spotify:track:new"), |_| Some(next.clone()));
+    assert!(shown);
+    assert_eq!(item.title, "New Song");
+    assert_eq!(item.uri.as_deref(), Some("spotify:track:new"));
+    assert_eq!(item.image_url.as_deref(), Some("http://c/new.jpg"));
+  }
+
+  #[test]
+  fn an_unknown_new_track_keeps_what_the_engine_shows_until_its_poll() {
+    let mut item = playing("spotify:track:old", "Old Song");
+    assert!(!show_known(&mut item, Some("spotify:track:new"), |_| None));
+    assert_eq!(item.title, "Old Song");
+  }
+
+  #[test]
+  fn a_matching_item_with_a_cover_is_left_alone_and_one_without_gets_the_known_cover() {
+    let mut known = demo::track("Song", "Band", 1);
+    known.image_url = Some("http://c/s.jpg".into());
+    let mut with_cover = playing("spotify:track:a", "Song");
+    with_cover.image_url = Some("http://c/own.jpg".into());
+    assert!(!show_known(&mut with_cover, None, |_| Some(known.clone())));
+    assert_eq!(with_cover.image_url.as_deref(), Some("http://c/own.jpg"));
+    let mut bare = playing("spotify:track:a", "Song");
+    assert!(show_known(&mut bare, None, |_| Some(known.clone())));
+    assert_eq!(bare.image_url.as_deref(), Some("http://c/s.jpg"));
+    assert_eq!(bare.title, "Song");
   }
 }

@@ -332,6 +332,7 @@ fn entry_ui(
     }),
     Entry::Like { .. } => response.clicked().then_some(Act::Like),
     Entry::AddToQueue => response.clicked().then_some(Act::Queue),
+    Entry::PlayNext => response.clicked().then_some(Act::PlayNext),
     Entry::RemoveFromPlaylist => response.clicked().then_some(Act::RemoveFromPlaylist),
     Entry::RemoveFromQueue => response.clicked().then_some(Act::RemoveFromQueue),
     Entry::GoToArtist(artists) if artists.len() == 1 => {

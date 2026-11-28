@@ -7,6 +7,7 @@
 use super::bootstrap::{self, BootOptions};
 use super::instance;
 use super::startup::{prepare_frontend, shutdown_frontend, FrontendHandles};
+use crate::core::action::Action;
 use crate::core::app::{App, PlaybackOwner};
 use crate::core::driver::{Driver, TickEnv, VizNeed};
 use crate::core::i18n::system_language;
@@ -383,6 +384,9 @@ async fn serve_until_quit(
   // Nothing in the startup route loads the history the left column shows, so ask for it here;
   // the silent event does not navigate anywhere.
   request_history(&mut *app.lock().await);
+  // The Queue tab lists Spotify's upcoming tracks: the engine fetches them on every playback
+  // change from now on, and once playback is known.
+  app.lock().await.keep_up_next_fresh();
   let mut history_asked = Instant::now();
   // Home and the Library load once the session is up (it may come after the window), and the
   // window asks again when the user opens them.
@@ -493,12 +497,27 @@ async fn serve_until_quit(
             app.user_config.behavior.volume_increment,
             egui_ui::volume::cap(),
           );
+          let edits_queue = matches!(
+            action,
+            Action::AddToQueue(_)
+              | Action::QueueTrack(_)
+              | Action::RemoveFromQueue { .. }
+              | Action::ClearQueue
+          );
           app.apply(action);
+          if edits_queue {
+            app.refresh_up_next();
+          }
           publisher.publish(&app, Instant::now());
         }
         Some(Inbound::Load(what)) => {
           let mut app = app.lock().await;
           load(&mut app, what);
+          publisher.publish(&app, Instant::now());
+        }
+        Some(Inbound::Call(call)) => {
+          let mut app = app.lock().await;
+          egui_ui::link::run_call(&mut app, call);
           publisher.publish(&app, Instant::now());
         }
         Some(Inbound::DismissError) => {
@@ -591,6 +610,7 @@ fn load(app: &mut App, what: Load) {
       app.dispatch(IoEvent::GetFollowedArtists(None));
       app.dispatch(IoEvent::GetCurrentUserSavedShows(None));
     }
+    Load::Queue => app.refresh_up_next(),
   }
 }
 

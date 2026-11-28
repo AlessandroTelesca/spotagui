@@ -207,6 +207,9 @@ pub fn queue() -> QueueView {
       currently_playing: None,
       items: (5..30).map(|i| item(nth(i))).collect(),
     },
+    // Two of the Spotify entries were queued by hand, the rest is the playing playlist.
+    manual: 2,
+    loaded: true,
   }
 }
 

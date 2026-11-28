@@ -4,6 +4,7 @@
 
 mod head;
 mod lists;
+pub mod next;
 pub mod playing;
 mod rail;
 mod tabs;
@@ -15,7 +16,7 @@ use super::link::Command;
 use super::model::{Card, Snapshot};
 use super::pages::{Order, Sort};
 use super::style::Palette;
-use eframe::egui::{Ui, Vec2};
+use eframe::egui::{Id, Ui, Vec2};
 
 /// The bar's height and the part of the column that is not cover and not list (the mock's
 /// `H - 88 - 222`).
@@ -155,6 +156,15 @@ pub fn queue_and_history(
     ui.multiply_opacity(STALE_OPACITY);
   }
   let queued = view.queue.len();
+  // Spotify's queue is asked for when its tab comes into view, never in a loop.
+  let was_queue: bool = ui
+    .data(|data| data.get_temp(Id::unique("now-last-tab-queue")))
+    .unwrap_or(false);
+  let is_queue = state.tab == Tab::Queue;
+  ui.data_mut(|data| data.insert_temp(Id::unique("now-last-tab-queue"), is_queue));
+  if is_queue && !was_queue {
+    commands.push(Command::Load(crate::egui_ui::link::Load::Queue));
+  }
   if let Some(command) = tabs::show(ui, palette, &mut state.tab, queued, playlists.is_some()) {
     commands.push(command);
   }

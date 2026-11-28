@@ -441,6 +441,11 @@ pub fn dismiss_party_error(snapshot: &mut Snapshot) {
   }
 }
 
+/// Applies what `call` would have done to the snapshot (the visible part: see `edit`).
+pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instant) {
+  super::edit::optimistic(snapshot, call, super::now::playing::known);
+}
+
 /// Applies what `action` would have done to the snapshot, as far as the echo knows.
 pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
   match action {

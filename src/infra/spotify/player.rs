@@ -426,16 +426,24 @@ async fn wake_lan_device(
 pub async fn queue(session: &SpotifySession) -> anyhow::Result<Value> {
   let cluster = observer(session).await?.cluster();
   let state = &cluster.player_state;
-  let uris: Vec<String> = state
+  let kept: Vec<_> = state
     .next_tracks
     .iter()
-    .map(|track| track.uri.clone())
-    .filter(|uri| uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:"))
+    .filter(|track| {
+      track.uri.starts_with("spotify:track:") || track.uri.starts_with("spotify:episode:")
+    })
     .take(QUEUE_LENGTH)
     .collect();
+  // The entries queued by hand come first and carry the provider `queue`.
+  let manual_count = kept
+    .iter()
+    .take_while(|track| track.provider == "queue")
+    .count();
+  let uris: Vec<String> = kept.iter().map(|track| track.uri.clone()).collect();
   Ok(json!({
     "currently_playing": playable(session, &state.track.uri).await?,
     "queue": playables(session, &uris).await?,
+    "manual_count": manual_count,
   }))
 }
 
