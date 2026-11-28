@@ -102,6 +102,15 @@ pub enum IoEvent {
   AddTrackToPlaylist(String, String),
   /// Playlist id/URI, track id/URI, position.
   RemoveTrackFromPlaylistAtPosition(String, String, usize),
+  /// Playlist id/URI, track URIs, index of the row to insert before (the
+  /// Web API's `position`): the tracks land there instead of at the end.
+  AddTracksToPlaylistAt(String, Vec<String>, usize),
+  /// Playlist id/URI, URI of the first moved item, index of that item, item
+  /// count, index of the row to insert before (an index into the list as it
+  /// is now).
+  MovePlaylistItems(String, String, usize, usize, usize),
+  /// Playlist id/URI, new name, new description (`None` keeps it).
+  RenamePlaylist(String, String, Option<String>),
   GetUser,
   /// The audio analysis of a Spotify track, by base62 id, for the pitch view.
   GetAudioAnalysis(String),
@@ -920,6 +929,23 @@ impl Network {
         }
       }
 
+      IoEvent::AddTracksToPlaylistAt(playlist_id, uris, position) => {
+        if let Some(pid) = ids::playlist_id(&playlist_id) {
+          self.add_tracks_to_playlist_at(pid, uris, position).await;
+        }
+      }
+      IoEvent::MovePlaylistItems(playlist_id, first_uri, from, count, insert_before) => {
+        if let Some(pid) = ids::playlist_id(&playlist_id) {
+          self
+            .move_playlist_items(pid, first_uri, from, count, insert_before)
+            .await;
+        }
+      }
+      IoEvent::RenamePlaylist(playlist_id, name, description) => {
+        if let Some(pid) = ids::playlist_id(&playlist_id) {
+          self.rename_playlist(pid, name, description).await;
+        }
+      }
       IoEvent::ToggleSaveTrack(uri) => {
         if let Some(id) = ids::playable_id(&uri) {
           self.toggle_save_track(id).await;
@@ -2076,6 +2102,21 @@ mod tests {
     assert!(!Network::runs_on_service_lane(&event));
     assert!(!Network::event_bypasses_spotify_auth(&event));
     assert!(!Network::event_is_transport(&event));
+  }
+
+  #[test]
+  fn the_playlist_edits_run_on_the_pump_behind_the_auth_gate() {
+    let events = [
+      IoEvent::AddTracksToPlaylistAt(String::new(), Vec::new(), 0),
+      IoEvent::MovePlaylistItems(String::new(), String::new(), 0, 1, 0),
+      IoEvent::RenamePlaylist(String::new(), String::new(), None),
+    ];
+    for event in events {
+      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::event_bypasses_spotify_auth(&event));
+      assert!(!Network::event_is_transport(&event));
+    }
   }
 
   #[test]

@@ -39,6 +39,8 @@ enum Route {
   PlaylistItems(String),
   AddPlaylistItems(String),
   RemovePlaylistItems(String),
+  MovePlaylistItems(String),
+  ChangePlaylistDetails(String),
   Search,
   PlaybackState,
   Devices,
@@ -106,6 +108,8 @@ impl Route {
       ("DELETE", ["playlists", playlist, "items" | "tracks"]) => {
         Self::RemovePlaylistItems(id(playlist))
       }
+      ("PUT", ["playlists", playlist, "items" | "tracks"]) => Self::MovePlaylistItems(id(playlist)),
+      ("PUT", ["playlists", playlist]) => Self::ChangePlaylistDetails(id(playlist)),
       _ => return None,
     };
     Some(route)
@@ -209,6 +213,8 @@ async fn run(
     Route::PlaylistItems(id) => playlists::playlist_items(session, &id, query).await,
     Route::AddPlaylistItems(id) => playlists::add_items(session, &id, body).await,
     Route::RemovePlaylistItems(id) => playlists::remove_items(session, &id, body).await,
+    Route::MovePlaylistItems(id) => playlists::move_items(session, &id, body).await,
+    Route::ChangePlaylistDetails(id) => playlists::change_details(session, &id, body).await,
     Route::Search => search::search(session, query).await,
     Route::PlaybackState => player::playback_state(session).await,
     Route::Devices => player::devices(session).await,
@@ -327,6 +333,22 @@ fn user_json(username: &str, country: &str, profile: &Value) -> Value {
 mod tests {
   use super::*;
   use rspotify::prelude::Id;
+
+  #[test]
+  fn a_playlist_put_is_a_move_or_a_rename() {
+    assert_eq!(
+      Route::parse(&Method::PUT, "playlists/abc/tracks"),
+      Some(Route::MovePlaylistItems("abc".to_string()))
+    );
+    assert_eq!(
+      Route::parse(&Method::PUT, "playlists/abc/items"),
+      Some(Route::MovePlaylistItems("abc".to_string()))
+    );
+    assert_eq!(
+      Route::parse(&Method::PUT, "playlists/abc"),
+      Some(Route::ChangePlaylistDetails("abc".to_string()))
+    );
+  }
 
   #[test]
   fn me_is_routed_only_for_get() {
