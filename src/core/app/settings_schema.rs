@@ -110,6 +110,7 @@ pub(crate) fn setting_requirement(id: &str) -> Requirement {
     | "behavior.streaming_bitrate"
     | "behavior.streaming_audio_cache"
     | "behavior.streaming_autoplay"
+    | "behavior.normalize_volume"
     | "behavior.playback_engine"
     | "behavior.soloist_path"
     | "behavior.soloist_api_key"
@@ -540,6 +541,13 @@ impl App {
         name: strings.behavior_streaming_autoplay_name.to_string(),
         description: strings.behavior_streaming_autoplay_description.to_string(),
         value: SettingValue::Bool(self.user_config.behavior.streaming_autoplay),
+      },
+      #[cfg(feature = "streaming")]
+      SettingItem {
+        id: "behavior.normalize_volume".to_string(),
+        name: strings.behavior_normalize_volume_name.to_string(),
+        description: strings.behavior_normalize_volume_description.to_string(),
+        value: SettingValue::Bool(self.user_config.behavior.normalize_volume),
       },
       // Soloist has no build for Intel Macs.
       #[cfg(all(

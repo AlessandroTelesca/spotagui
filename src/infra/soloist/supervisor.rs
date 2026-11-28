@@ -32,6 +32,7 @@ pub struct Config {
   pub data_dir: PathBuf,
   pub cache_dir: PathBuf,
   pub quality: u8,
+  pub normalize: bool,
   pub initial_volume: u8,
   pub startup_behavior: Option<StartupBehavior>,
   pub startup_shuffle: bool,
@@ -447,7 +448,12 @@ async fn connect(
 
 /// Seed the quality keys for accounts that appeared since the spawn: `None` while Soloist
 /// has written no account prefs yet, else whether Soloist must restart to read them.
-fn seed_new_accounts(data_dir: &Path, quality: u8, before: &BTreeSet<String>) -> Option<bool> {
+fn seed_new_accounts(
+  data_dir: &Path,
+  quality: u8,
+  normalize: bool,
+  before: &BTreeSet<String>,
+) -> Option<bool> {
   let present = prefs::user_dirs(data_dir);
   if present.is_empty() {
     return None;
@@ -456,7 +462,7 @@ fn seed_new_accounts(data_dir: &Path, quality: u8, before: &BTreeSet<String>) ->
   if fresh.is_empty() {
     return Some(false);
   }
-  if let Err(error) = prefs::write_quality(data_dir, quality) {
+  if let Err(error) = prefs::write_quality(data_dir, quality, normalize) {
     warn!("soloist: could not write the quality prefs: {error}");
     return Some(false);
   }
@@ -478,7 +484,7 @@ async fn run_once(
   }
   clear_orphan(config).await;
   remove_stale(&config.data_dir);
-  match prefs::write_quality(&config.data_dir, config.quality) {
+  match prefs::write_quality(&config.data_dir, config.quality, config.normalize) {
     Ok(0) => {}
     Ok(written) => {
       info!("soloist: set the quality and normalization keys in {written} prefs file(s)")
@@ -625,7 +631,12 @@ async fn run_once(
             }
           }
           if seed_watch {
-            if let Some(restart) = seed_new_accounts(&config.data_dir, config.quality, &users_before) {
+            if let Some(restart) = seed_new_accounts(
+              &config.data_dir,
+              config.quality,
+              config.normalize,
+              &users_before,
+            ) {
               seed_watch = false;
               seed_restart = restart;
             }
@@ -790,18 +801,21 @@ mod tests {
   fn the_seed_waits_for_the_account_prefs_then_restarts_once() {
     let dir = tempfile::tempdir().unwrap();
     let before = BTreeSet::new();
-    assert_eq!(seed_new_accounts(dir.path(), 5, &before), None);
+    assert_eq!(seed_new_accounts(dir.path(), 5, false, &before), None);
 
     let user = dir.path().join("settings").join("Users").join("someone");
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("prefs"), "app.first=1\n").unwrap();
 
-    assert_eq!(seed_new_accounts(dir.path(), 5, &before), Some(true));
+    assert_eq!(seed_new_accounts(dir.path(), 5, false, &before), Some(true));
     let prefs = std::fs::read_to_string(user.join("prefs")).unwrap();
     assert!(
       prefs.contains("audio.play_bitrate_enumeration=5\n"),
       "{prefs}"
     );
-    assert_eq!(seed_new_accounts(dir.path(), 5, &before), Some(false));
+    assert_eq!(
+      seed_new_accounts(dir.path(), 5, false, &before),
+      Some(false)
+    );
   }
 }

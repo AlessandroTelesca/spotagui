@@ -340,6 +340,11 @@ impl App {
             self.user_config.behavior.streaming_autoplay = *v;
           }
         }
+        "behavior.normalize_volume" => {
+          if let SettingValue::Bool(v) = &setting.value {
+            self.user_config.behavior.normalize_volume = *v;
+          }
+        }
         #[cfg(feature = "soloist")]
         "behavior.playback_engine" => {
           if let SettingValue::Cycle(v, _) = &setting.value {

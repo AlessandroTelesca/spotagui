@@ -63,6 +63,8 @@ pub const ZH_HANS: SettingsStrings = SettingsStrings {
   behavior_streaming_audio_cache_description: "将播放过的音频保留在缓存目录中（重启后生效）",
   behavior_streaming_autoplay_name: "自动续播",
   behavior_streaming_autoplay_description: "列表结束后播放相关歌曲（重启后生效）",
+  behavior_normalize_volume_name: "统一音量",
+  behavior_normalize_volume_description: "平衡不同歌曲之间的响度，与 Spotify 一致（重启后生效）",
   behavior_startup_behavior_name: "启动时的播放状态",
   behavior_startup_behavior_description: "spotatui 启动时的播放状态。继续：恢复上次会话原有状态，包括已保存的非 Spotify 曲目；播放：始终开始播放；暂停：始终暂停。",
   behavior_startup_route_name: "启动页面",
