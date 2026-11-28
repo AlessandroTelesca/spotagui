@@ -20,6 +20,7 @@ use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
 use crate::egui_ui::nav::Page;
 use crate::egui_ui::style::{self, mix, Palette};
+use crate::egui_ui::widgets::select;
 use crate::egui_ui::widgets::{cover, dnd, image_menu, prefs, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
@@ -382,6 +383,10 @@ pub fn show(
       .find(|card| card.uri == view.key && view.kind == Kind::Playlist)
       .map(|card| card.pinned);
     actions(ui, palette, view, pinned, state, commands);
+    // A new filter ends the selection: rows it hides must not be acted on unseen.
+    if state.shown.filter != state.filter {
+      select::with(ui.ctx(), |selection| selection.clear());
+    }
     let shown = state.shown.rows(view, state.sort, &state.filter);
     let artist = view.kind == Kind::Artist;
     let filtering = !state.filter.trim().is_empty();
@@ -439,10 +444,20 @@ pub fn show(
         library: &snapshot.library,
         id: Id::unique(("collection-table", &key)),
         menu_key,
+        // Ctrl+A over the page selects the rows shown.
+        select_all: select::select_all_pressed(ui.ctx(), ui.rect_contains_pointer(ui.clip_rect())),
       };
       let table_top = ui.cursor().top();
       let out = table::show(ui, palette, covers, &props, &mut state.selected);
       commands.extend(out.commands);
+      // A click below the rows (on the page, not on a row) ends the selection.
+      let empty = ui.clip_rect().intersect(egui::Rect::from_x_y_ranges(
+        ui.max_rect().x_range(),
+        ui.cursor().top()..=f32::MAX,
+      ));
+      if ui.rect_contains_pointer(empty) && ui.input(|input| input.pointer.primary_clicked()) {
+        select::with(ui.ctx(), |selection| selection.clear());
+      }
       // An own playlist takes tracks dropped anywhere on its table (appended).
       if view.kind == Kind::Playlist && view.editable {
         let area =

@@ -45,6 +45,24 @@ impl Tracks {
     }
   }
 
+  /// The Spotify tracks among `rows` (URI, title, cover), in the order given: one track is
+  /// named, several are "N tracks"; the cover is the first one's. None when no row is a track.
+  pub fn of_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+  ) -> Option<Tracks> {
+    let mut tracks: Option<Tracks> = None;
+    for (uri, title, image) in rows {
+      if !uri.starts_with("spotify:track:") {
+        continue;
+      }
+      match &mut tracks {
+        None => tracks = Some(Tracks::one(uri, title, image)),
+        Some(held) => held.uris.push(uri.to_owned()),
+      }
+    }
+    tracks
+  }
+
   /// The ghost's text.
   pub fn ghost_text(&self) -> String {
     match self.uris.len() {
@@ -261,6 +279,21 @@ mod tests {
       sent,
       vec![expect("spotify:track:a"), expect("spotify:track:b")]
     );
+  }
+
+  #[test]
+  fn rows_make_one_payload_of_their_spotify_tracks_in_order_with_the_first_cover() {
+    let rows = [
+      ("spotify:track:a", "First", Some("img-a")),
+      ("local:file", "Local", None),
+      ("spotify:track:b", "Second", Some("img-b")),
+    ];
+    let tracks = Tracks::of_rows(rows).unwrap();
+    assert_eq!(tracks.uris, ["spotify:track:a", "spotify:track:b"]);
+    assert_eq!(tracks.label, "First");
+    assert_eq!(tracks.image_url.as_deref(), Some("img-a"));
+    assert_eq!(tracks.ghost_text(), "2 tracks");
+    assert_eq!(Tracks::of_rows([("local:file", "Local", None)]), None);
   }
 
   #[test]

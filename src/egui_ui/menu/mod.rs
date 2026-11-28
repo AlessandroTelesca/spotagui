@@ -25,15 +25,44 @@ pub struct Subject {
   /// The track itself; an episode has none.
   pub track: Option<TrackInfo>,
   pub liked: bool,
+  /// Several selected rows, in list order: the menu is then for all of them (the fields above
+  /// stay empty). See [`Subject::of_group`].
+  pub group: Vec<Member>,
+}
+
+/// One row of a group the menu acts on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Member {
+  pub subject: Subject,
+  /// The row's position in its playlist, or in the queue.
+  pub position: Option<usize>,
+  /// A queue row the app queued itself (only those can be taken out).
+  pub removable: bool,
 }
 
 impl Subject {
+  /// The menu of several selected rows: [`entries`] lists what works on a list of tracks and
+  /// [`run`] does it for each, in order.
+  pub fn of_group(members: Vec<Member>) -> Subject {
+    Subject {
+      title: format!("{} tracks", members.len()),
+      group: members,
+      ..Subject::default()
+    }
+  }
+
+  /// "5 tracks" for a group, nothing for one row.
+  pub fn heading(&self) -> Option<String> {
+    (self.group.len() > 1).then(|| self.title.clone())
+  }
+
   pub fn of_track(track: &TrackInfo, liked: bool) -> Subject {
     Subject {
       uri: track.uri.clone(),
       title: track.name.clone(),
       track: Some(track.clone()),
       liked,
+      group: Vec::new(),
     }
   }
 
@@ -43,6 +72,7 @@ impl Subject {
       title: episode.name.clone(),
       track: None,
       liked: false,
+      group: Vec::new(),
     }
   }
 
@@ -53,6 +83,7 @@ impl Subject {
       title: row.title.clone(),
       track: row.track.clone(),
       liked,
+      group: Vec::new(),
     }
   }
 
@@ -220,6 +251,9 @@ pub fn share_link(uri: &str) -> Option<(String, &'static str)> {
 
 /// The lines the menu lists for `subject` at `place`, in Spotify's order.
 pub fn entries(subject: &Subject, place: &Place) -> Vec<Entry> {
+  if !subject.group.is_empty() {
+    return group_entries(&subject.group, place);
+  }
   let mut list = Vec::new();
   let track = subject.is_spotify_track();
   if track {
@@ -280,6 +314,38 @@ pub fn entries(subject: &Subject, place: &Place) -> Vec<Entry> {
   list
 }
 
+/// The lines for several rows: only what works on a list. Going to an artist or album, the
+/// cover and the share link are about one track and are not listed.
+fn group_entries(members: &[Member], place: &Place) -> Vec<Entry> {
+  let spotify: Vec<&Member> = members
+    .iter()
+    .filter(|member| member.subject.is_spotify_track())
+    .collect();
+  let mut list = Vec::new();
+  if !spotify.is_empty() {
+    list.push(Entry::AddToPlaylist);
+    list.push(Entry::Like {
+      liked: spotify.iter().all(|member| member.subject.liked),
+    });
+  }
+  if members.iter().any(|member| member.subject.uri.is_some()) {
+    list.push(Entry::AddToQueue);
+  }
+  if matches!(place, Place::Playlist { editable: true, .. })
+    && spotify.iter().any(|member| member.position.is_some())
+  {
+    list.push(Entry::RemoveFromPlaylist);
+  }
+  if matches!(place, Place::Queue { .. })
+    && members
+      .iter()
+      .any(|member| member.removable && member.subject.uri.is_some())
+  {
+    list.push(Entry::RemoveFromQueue);
+  }
+  list
+}
+
 /// What the user chose.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
@@ -321,6 +387,9 @@ fn queue_command(subject: &Subject) -> Option<Command> {
 
 /// What `act` sends for `subject` at `place`.
 pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
+  if !subject.group.is_empty() {
+    return run_group(act, &subject.group, place);
+  }
   let mut out = Outcome::default();
   let uri = subject.uri.clone();
   match act {
@@ -415,6 +484,82 @@ pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
         .and_then(share_link)
         .map(|(url, _)| url)
     }
+  }
+  out
+}
+
+/// What `act` sends for every member of a group: the very command of one row, per row, in list
+/// order. Removals go last row first, so the positions of the rows still to go stay right.
+fn run_group(act: &Act, members: &[Member], place: &Place) -> Outcome {
+  let mut out = Outcome::default();
+  let one = |member: &Member, place: &Place| run(act, &member.subject, place).commands;
+  match act {
+    Act::AddTo(_) | Act::Queue => {
+      for member in members {
+        out.commands.extend(one(member, place));
+      }
+    }
+    Act::Like => {
+      // All liked: take them out. Else save the ones that are not yet (a toggle on a liked
+      // song would remove it).
+      let all_liked = members
+        .iter()
+        .filter(|member| member.subject.is_spotify_track())
+        .all(|member| member.subject.liked);
+      for member in members
+        .iter()
+        .filter(|member| member.subject.is_spotify_track())
+      {
+        if all_liked || !member.subject.liked {
+          out.commands.extend(one(member, place));
+        }
+      }
+    }
+    Act::NewPlaylist => {
+      let uris: Vec<String> = members
+        .iter()
+        .filter(|member| member.subject.is_spotify_track())
+        .filter_map(|member| member.subject.uri.clone())
+        .collect();
+      if let Some(first) = members.first() {
+        out.commands.push(Command::act(Action::CreatePlaylist {
+          name: crate::egui_ui::pages::name_dialog::clean(&first.subject.title)
+            .unwrap_or_else(|| first.subject.title.clone()),
+          track_uris: uris,
+        }));
+      }
+    }
+    Act::RemoveFromPlaylist => {
+      let Place::Playlist { uri, editable, .. } = place else {
+        return out;
+      };
+      let mut rows: Vec<&Member> = members.iter().filter(|m| m.position.is_some()).collect();
+      rows.sort_by_key(|member| std::cmp::Reverse(member.position));
+      for member in rows {
+        let at = Place::Playlist {
+          uri: uri.clone(),
+          editable: *editable,
+          position: member.position,
+        };
+        out.commands.extend(one(member, &at));
+      }
+    }
+    Act::RemoveFromQueue => {
+      let mut rows: Vec<&Member> = members
+        .iter()
+        .filter(|member| member.removable && member.position.is_some())
+        .collect();
+      rows.sort_by_key(|member| std::cmp::Reverse(member.position));
+      for member in rows {
+        let at = Place::Queue {
+          position: member.position.unwrap_or_default(),
+          removable: true,
+        };
+        out.commands.extend(one(member, &at));
+      }
+    }
+    // About one track: not offered for a group.
+    Act::Artist(_) | Act::Album | Act::CopyLink | Act::ShowCover => {}
   }
   out
 }

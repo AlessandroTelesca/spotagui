@@ -4,10 +4,11 @@
 use crate::core::action::Action;
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::link::Command;
-use crate::egui_ui::menu::{self, Place, Subject};
+use crate::egui_ui::menu::{self, Member, Place, Subject};
 use crate::egui_ui::model::{Card, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::widgets::{middle_click_command, track_row, Trailing, ROW_HEIGHT};
+use crate::egui_ui::widgets::select::{self, Mode};
+use crate::egui_ui::widgets::{dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT};
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{self, vec2, Id, Margin, RichText, ScrollArea, Sense, Ui, UiBuilder};
 
@@ -51,13 +52,13 @@ pub fn play_history_item(row: &TrackRow) -> Option<Command> {
   })
 }
 
-/// A row's menu: its choices go into `out` and `opens` (the pages it asked for).
+/// A row's menu: its choices go into `out` and `opens` (the pages it asked for). `build` says
+/// what the menu is for when it opens.
 fn row_menu(
   response: &egui::Response,
   view: &Snapshot,
   palette: &Palette,
-  row: &TrackRow,
-  place: Place,
+  build: impl FnOnce() -> (Subject, Place),
   out: &mut Vec<Command>,
   opens: &mut Vec<Card>,
 ) {
@@ -65,17 +66,174 @@ fn row_menu(
     palette,
     library: &view.library,
   };
-  let liked = row
-    .track
-    .as_ref()
-    .and_then(|track| track.id.as_deref())
-    .is_some_and(|id| view.liked.contains(id));
-  if let Some(chosen) = menu::show(response, false, &env, || {
-    (Subject::of_row(row, liked), place)
-  }) {
+  if let Some(chosen) = menu::show(response, false, &env, build) {
     out.extend(chosen.commands);
     opens.extend(chosen.open);
   }
+}
+
+fn is_liked(view: &Snapshot, row: &TrackRow) -> bool {
+  row
+    .track
+    .as_ref()
+    .and_then(|track| track.id.as_deref())
+    .is_some_and(|id| view.liked.contains(id))
+}
+
+/// The selection of one list (the queue, the history): rows are keyed by index and URI.
+struct Rows<'a> {
+  owner: Id,
+  len: usize,
+  /// Clicks select (and a double click plays); off, a click plays at once (the small layout).
+  multi: bool,
+  row: &'a dyn Fn(usize) -> Option<TrackRow>,
+}
+
+impl Rows<'_> {
+  fn key(&self, index: usize) -> String {
+    (self.row)(index)
+      .and_then(|row| row.uri)
+      .unwrap_or_default()
+  }
+
+  fn order(&self) -> Vec<usize> {
+    (0..self.len).collect()
+  }
+
+  fn contains(&self, ctx: &egui::Context, index: usize, row: &TrackRow) -> bool {
+    self.multi
+      && select::with(ctx, |selection| {
+        selection.contains(self.owner, index, row.uri.as_deref().unwrap_or(""))
+      })
+  }
+
+  fn click(&self, ctx: &egui::Context, mode: Mode, index: usize) {
+    let order = self.order();
+    select::with(ctx, |selection| {
+      selection.apply(self.owner, mode, &order, index, |at| self.key(at));
+    });
+  }
+
+  /// The selected rows, top to bottom.
+  fn selected(&self, ctx: &egui::Context) -> Vec<usize> {
+    select::with(ctx, |selection| {
+      selection.ordered(self.owner, &self.order())
+    })
+  }
+
+  /// Once a frame: the selection forgets rows that changed, Ctrl+A takes the whole list, and a
+  /// click on the list's empty space clears it.
+  fn frame(&self, ui: &Ui, area: egui::Rect, over_row: bool) {
+    if !self.multi {
+      return;
+    }
+    let ctx = ui.ctx();
+    if select::select_all_pressed(ctx, ui.rect_contains_pointer(area)) {
+      let order = self.order();
+      select::with(ctx, |selection| {
+        selection.select_all(self.owner, &order, |at| self.key(at));
+      });
+    }
+    let empty = !over_row
+      && ui.rect_contains_pointer(area)
+      && ui.input(|input| input.pointer.primary_clicked());
+    if empty {
+      select::with(ctx, |selection| {
+        if selection.count(self.owner) > 0 {
+          selection.clear();
+        }
+      });
+    }
+  }
+
+  /// What a row does with the pointer before it is drawn as selected: a right click or a drag
+  /// that starts on a row outside the selection makes it the selection; a drag then carries
+  /// the selected rows.
+  fn pointer(&self, ui: &Ui, index: usize, row: &TrackRow, result: &RowOut) {
+    if !self.multi {
+      dnd::drag_source(&result.response, || {
+        dnd::Tracks::of_rows([(
+          row.uri.as_deref()?,
+          row.title.as_str(),
+          row.image_url.as_deref(),
+        )])
+      });
+      return;
+    }
+    let ctx = ui.ctx();
+    let secondary = result.response.contains_pointer()
+      && ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary));
+    let inside = self.contains(ctx, index, row);
+    if (secondary || result.response.drag_started()) && !inside {
+      self.click(ctx, Mode::Replace, index);
+    }
+    dnd::drag_source(&result.response, || {
+      let rows: Vec<TrackRow> = self
+        .selected(ctx)
+        .into_iter()
+        .filter_map(|at| (self.row)(at))
+        .collect();
+      dnd::Tracks::of_rows(rows.iter().filter_map(|row| {
+        Some((
+          row.uri.as_deref()?,
+          row.title.as_str(),
+          row.image_url.as_deref(),
+        ))
+      }))
+    });
+  }
+
+  /// The click of a row: plays it, or selects it (a double click plays).
+  fn clicked(&self, ui: &Ui, index: usize, result: &RowOut) -> Click {
+    if !self.multi {
+      return if result.clicked {
+        Click::Play
+      } else {
+        Click::None
+      };
+    }
+    if result.double_clicked {
+      Click::Play
+    } else if result.clicked {
+      self.click(ui.ctx(), Mode::of(ui.input(|input| input.modifiers)), index);
+      Click::None
+    } else {
+      Click::None
+    }
+  }
+
+  /// The menu's subject for a row: the selected rows when this one is among several.
+  fn subject(
+    &self,
+    ctx: &egui::Context,
+    view: &Snapshot,
+    index: usize,
+    row: &TrackRow,
+    member: impl Fn(usize, Subject) -> Member,
+  ) -> Option<Subject> {
+    let rows = self.selected(ctx);
+    if !self.multi || rows.len() < 2 || !rows.contains(&index) {
+      return None;
+    }
+    let members = rows
+      .into_iter()
+      .filter_map(|at| {
+        let row = if at == index {
+          row.clone()
+        } else {
+          (self.row)(at)?
+        };
+        let liked = is_liked(view, &row);
+        Some(member(at, Subject::of_row(&row, liked)))
+      })
+      .collect();
+    Some(Subject::of_group(members))
+  }
+}
+
+enum Click {
+  None,
+  Play,
 }
 
 /// A queue row's trailing button: the remove ✕ only on a row the app queued itself, an empty
@@ -98,6 +256,15 @@ pub fn queue(
   opens: &mut Vec<Card>,
 ) {
   let queue = &view.queue;
+  let rows = Rows {
+    owner: Id::unique("select-queue"),
+    len: queue.len(),
+    multi: !always_remove,
+    row: &|at| queue.row(at),
+  };
+  select::sync(ui.ctx(), rows.owner, |at, uri| rows.key(at) == uri);
+  let area = ui.available_rect_before_wrap();
+  let mut over_row = false;
   list(
     ui,
     "now-queue",
@@ -110,6 +277,7 @@ pub fn queue(
       let tip = format!("{}\n{}", row.title, row.artists);
       // Only what the app queued can be taken out (the engine's own queue is Spotify's).
       let removable = i < queue.native.len();
+      let selected = rows.contains(ui.ctx(), i, &row);
       let result = track_row(
         ui,
         palette,
@@ -117,21 +285,43 @@ pub fn queue(
         id,
         &row,
         queue_trailing(removable, always_remove),
+        selected,
         &tip,
       );
-      if result.clicked {
+      over_row |= result.response.contains_pointer();
+      rows.pointer(ui, i, &row, &result);
+      if matches!(rows.clicked(ui, i, &result), Click::Play) {
         out.extend(play_queue_item(&row, i));
       }
       if result.trailing_clicked {
         out.extend(remove_queue_item(&row, i));
       }
-      let place = Place::Queue {
-        position: i,
-        removable,
-      };
-      row_menu(&result.response, view, palette, &row, place, out, opens);
+      let ctx = ui.ctx().clone();
+      row_menu(
+        &result.response,
+        view,
+        palette,
+        || {
+          let member = |at: usize, subject: Subject| Member {
+            subject,
+            position: Some(at),
+            removable: at < queue.native.len(),
+          };
+          let place = Place::Queue {
+            position: i,
+            removable,
+          };
+          match rows.subject(&ctx, view, i, &row, member) {
+            Some(group) => (group, place),
+            None => (Subject::of_row(&row, is_liked(view, &row)), place),
+          }
+        },
+        out,
+        opens,
+      );
     },
   );
+  rows.frame(ui, area, over_row);
 }
 
 pub fn history(
@@ -139,10 +329,20 @@ pub fn history(
   view: &Snapshot,
   covers: &Covers,
   palette: &Palette,
+  multi: bool,
   out: &mut Vec<Command>,
   opens: &mut Vec<Card>,
 ) {
   let history = &view.history;
+  let rows = Rows {
+    owner: Id::unique("select-history"),
+    len: history.len(),
+    multi,
+    row: &|at| history.row(at),
+  };
+  select::sync(ui.ctx(), rows.owner, |at, uri| rows.key(at) == uri);
+  let area = ui.available_rect_before_wrap();
+  let mut over_row = false;
   list(
     ui,
     "now-history",
@@ -152,6 +352,7 @@ pub fn history(
     |ui, i| {
       let Some(row) = history.row(i) else { return };
       let id = Id::unique(("now-history-row", i));
+      let selected = rows.contains(ui.ctx(), i, &row);
       let result = track_row(
         ui,
         palette,
@@ -159,25 +360,39 @@ pub fn history(
         id,
         &row,
         Trailing::AddToQueue,
+        selected,
         HISTORY_TIP,
       );
-      if result.clicked {
+      over_row |= result.response.contains_pointer();
+      rows.pointer(ui, i, &row, &result);
+      if matches!(rows.clicked(ui, i, &result), Click::Play) {
         out.extend(play_history_item(&row));
       }
       if result.middle_clicked || result.trailing_clicked {
         out.extend(middle_click_command(&row));
       }
+      let ctx = ui.ctx().clone();
       row_menu(
         &result.response,
         view,
         palette,
-        &row,
-        Place::History,
+        || {
+          let member = |at: usize, subject: Subject| Member {
+            subject,
+            position: Some(at),
+            removable: false,
+          };
+          match rows.subject(&ctx, view, i, &row, member) {
+            Some(group) => (group, Place::History),
+            None => (Subject::of_row(&row, is_liked(view, &row)), Place::History),
+          }
+        },
         out,
         opens,
       );
     },
   );
+  rows.frame(ui, area, over_row);
 }
 
 pub(super) fn list(

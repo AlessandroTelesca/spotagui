@@ -154,3 +154,21 @@ fn a_wide_window_keeps_the_submenu_beside_the_list() {
   assert_eq!(rig.level(), None);
   assert!(rig.is_open());
 }
+
+#[test]
+fn only_a_ctrl_click_on_a_playlist_keeps_the_menu_open() {
+  let add = Act::AddTo("spotify:playlist:p".into());
+  assert!(keeps_open(&add, true));
+  assert!(!keeps_open(&add, false));
+  assert!(!keeps_open(&Act::Like, true));
+  assert!(!keeps_open(&Act::NewPlaylist, true));
+}
+
+#[test]
+fn a_playlist_added_to_is_noted_once_per_opening() {
+  let mut added = Vec::new();
+  assert!(note_added(&mut added, "spotify:playlist:a"));
+  assert!(!note_added(&mut added, "spotify:playlist:a"));
+  assert!(note_added(&mut added, "spotify:playlist:b"));
+  assert_eq!(added, ["spotify:playlist:a", "spotify:playlist:b"]);
+}

@@ -51,6 +51,7 @@ fn reset(ctx: &egui::Context, id: Id) {
     data.remove::<String>(id.with("filter"));
     data.remove::<bool>(id.with("focused"));
     data.remove::<f64>(id.with("copied"));
+    data.remove::<Vec<String>>(added_id(id));
     data.remove::<usize>(level_id(id));
     data.remove::<Pos2>(id.with("at"));
   });
@@ -121,7 +122,7 @@ pub fn show(
   .show(|ui| {
     let (subject, place) = build();
     let list = entries(&subject, &place);
-    let act = body(ui, env, id, &place, &list)?;
+    let act = body(ui, env, id, &place, &list, subject.heading())?;
     let mut outcome = run(&act, &subject, &place);
     if let Some(text) = outcome.copy.take() {
       ui.ctx().copy_text(text);
@@ -155,8 +156,45 @@ fn leave(ui: &Ui, id: Id) {
   });
 }
 
-fn body(ui: &mut Ui, env: &Env, id: Id, place: &Place, list: &[Entry]) -> Option<Act> {
+/// The playlists added to in this opening of the menu (Ctrl+click keeps it open).
+fn added_id(id: Id) -> Id {
+  id.with("added")
+}
+
+/// A click that adds to a playlist with Ctrl held keeps the menu open, to add to the next one;
+/// every other choice closes it (a copy waits to say "Copied" first).
+pub(super) fn keeps_open(act: &Act, ctrl: bool) -> bool {
+  ctrl && matches!(act, Act::AddTo(_))
+}
+
+/// Remembers a playlist the menu added to; true the first time.
+pub(super) fn note_added(added: &mut Vec<String>, playlist: &str) -> bool {
+  let first = !added.iter().any(|held| held == playlist);
+  if first {
+    added.push(playlist.to_owned());
+  }
+  first
+}
+
+fn body(
+  ui: &mut Ui,
+  env: &Env,
+  id: Id,
+  place: &Place,
+  list: &[Entry],
+  heading: Option<String>,
+) -> Option<Act> {
   ui.set_width(WIDTH);
+  if let Some(text) = heading {
+    ui.add_sized(
+      vec2(WIDTH, 26.0),
+      egui::Label::new(
+        egui::RichText::new(text)
+          .font(style::medium(12.0))
+          .color(env.palette.text_2),
+      ),
+    );
+  }
   let narrow = narrow(ui.ctx().content_rect().width());
   let level: Option<usize> = ui.data(|data| data.get_temp(level_id(id)));
   let drilled = level.and_then(|n| list.get(n)).filter(|_| narrow);
@@ -182,8 +220,17 @@ fn body(ui: &mut Ui, env: &Env, id: Id, place: &Place, list: &[Entry]) -> Option
     );
   }
   // The copy keeps the menu a moment to say "Copied".
-  if act.as_ref().is_some_and(|act| *act != Act::CopyLink) {
-    ui.close();
+  if let Some(chosen) = act.as_ref() {
+    let ctrl = ui.input(|input| input.modifiers.command);
+    if keeps_open(chosen, ctrl) {
+      if let Act::AddTo(playlist) = chosen {
+        ui.data_mut(|data| {
+          note_added(data.get_temp_mut_or_default(added_id(id)), playlist);
+        });
+      }
+    } else if *chosen != Act::CopyLink {
+      ui.close();
+    }
   }
   act
 }
@@ -403,6 +450,9 @@ fn playlists(
     _ => None,
   };
   let mut any = false;
+  let added: Vec<String> = ui
+    .data(|data| data.get_temp(added_id(id)))
+    .unwrap_or_default();
   ScrollArea::vertical()
     .max_height(LIST_HEIGHT)
     .auto_shrink([true, true])
@@ -415,13 +465,13 @@ fn playlists(
           continue;
         }
         any = true;
-        if row(
+        if row_checked(
           ui,
           palette,
           ui.scope_id().with(&card.uri),
-          None,
-          &card.name,
+          (None, &card.name),
           false,
+          added.contains(&card.uri),
         )
         .clicked()
         {
@@ -429,6 +479,17 @@ fn playlists(
         }
       }
     });
+  if any {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+      ui.add_space(PAD);
+      ui.label(
+        egui::RichText::new("Ctrl+click adds and keeps this open")
+          .font(style::regular(11.5))
+          .color(palette.text_3),
+      );
+    });
+  }
   if !any {
     ui.add_space(4.0);
     // The text starts where the rows' labels do.
@@ -468,6 +529,18 @@ pub fn row(
   label: &str,
   arrow: bool,
 ) -> Response {
+  row_checked(ui, palette, id, (icon, label), arrow, false)
+}
+
+/// [`row`] with a check mark at its right end when `checked`.
+fn row_checked(
+  ui: &mut Ui,
+  palette: &Palette,
+  id: Id,
+  (icon, label): (Option<(Icon, Color32)>, &str),
+  arrow: bool,
+  checked: bool,
+) -> Response {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
   let response = ui.interact(rect, id, Sense::click());
   let open = arrow
@@ -492,8 +565,18 @@ pub fn row(
     label.to_owned(),
     style::regular(14.0),
     palette.text,
-    rect.width() - label_at - PAD - if arrow { ARROW + 8.0 } else { 0.0 },
+    rect.width() - label_at - PAD - if arrow || checked { ARROW + 8.0 } else { 0.0 },
   );
+  if checked {
+    Icon::Check.paint(
+      ui.painter(),
+      Rect::from_center_size(
+        pos2(rect.right() - PAD - ARROW / 2.0, middle),
+        vec2(ARROW, ARROW),
+      ),
+      palette.highlight_text,
+    );
+  }
   ui.painter().galley(
     pos2(rect.left() + label_at, middle - galley.size().y / 2.0),
     galley,

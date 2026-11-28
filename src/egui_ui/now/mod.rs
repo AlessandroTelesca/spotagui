@@ -179,7 +179,15 @@ pub fn queue_and_history(
       commands,
       &mut state.opens,
     ),
-    Tab::History => lists::history(ui, view, covers, palette, commands, &mut state.opens),
+    Tab::History => lists::history(
+      ui,
+      view,
+      covers,
+      palette,
+      !always_remove,
+      commands,
+      &mut state.opens,
+    ),
   }
 }
 

@@ -296,7 +296,10 @@ impl State {
         }
       }
       Cmd::Escape => {
-        let taken = Popup::is_any_open(ctx) || self.content.pages.escape_taken();
+        // A selection in a list on screen takes the Escape that clears it.
+        let taken = Popup::is_any_open(ctx)
+          || self.content.pages.escape_taken()
+          || crate::egui_ui::widgets::select::clear_for_escape(ctx);
         if pages && !taken {
           if self.content.pages.lyrics_paused() {
             self.content.pages.resume_lyrics();

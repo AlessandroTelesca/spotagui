@@ -8,6 +8,7 @@ pub mod icons;
 mod kbd;
 pub mod prefs;
 mod row;
+pub mod select;
 mod slider;
 mod svg;
 
@@ -17,5 +18,5 @@ pub use cover::{
 };
 pub use icons::Icon;
 pub use kbd::{kbd, size as kbd_size};
-pub use row::{middle_click_command, track_row, Trailing, HEIGHT as ROW_HEIGHT};
+pub use row::{middle_click_command, track_row, RowOut, Trailing, HEIGHT as ROW_HEIGHT};
 pub use slider::{Slide, Slider, TRACK_HEIGHT};

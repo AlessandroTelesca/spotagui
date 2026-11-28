@@ -336,3 +336,152 @@ fn copying_the_link_hands_over_the_exact_address_and_sends_nothing() {
     Some("https://open.spotify.com/episode/ep9")
   );
 }
+
+fn member(n: u32, liked: bool, position: Option<usize>) -> Member {
+  let mut info = demo::track(&format!("Song {n}"), "Someone", n);
+  info.uri = Some(format!("spotify:track:t{n}"));
+  Member {
+    subject: Subject::of_track(&info, liked),
+    position,
+    removable: position.is_some(),
+  }
+}
+
+fn group(liked: &[bool], positions: &[usize]) -> Subject {
+  Subject::of_group(
+    liked
+      .iter()
+      .zip(positions)
+      .enumerate()
+      .map(|(n, (liked, at))| member(n as u32, *liked, Some(*at)))
+      .collect(),
+  )
+}
+
+#[test]
+fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
+  let subject = group(&[false, false, false], &[1, 4, 7]);
+  assert_eq!(subject.heading().as_deref(), Some("3 tracks"));
+  assert_eq!(
+    labels(&entries(&subject, &playlist(true, Some(1)))),
+    [
+      "Add to playlist",
+      "Add to Liked Songs",
+      "Add to queue",
+      "Remove from this playlist"
+    ]
+  );
+  // Another person's playlist, an album: nothing to remove from.
+  assert_eq!(
+    labels(&entries(&subject, &playlist(false, Some(1)))),
+    ["Add to playlist", "Add to Liked Songs", "Add to queue"]
+  );
+  assert_eq!(group(&[false], &[0]).heading(), None);
+}
+
+#[test]
+fn a_group_of_liked_songs_offers_the_removal_from_liked() {
+  let list = entries(&group(&[true, true], &[0, 1]), &Place::Liked);
+  assert_eq!(list[1], Entry::Like { liked: true });
+  // One that is not liked makes it a save.
+  let list = entries(&group(&[true, false], &[0, 1]), &Place::Liked);
+  assert_eq!(list[1], Entry::Like { liked: false });
+}
+
+#[test]
+fn adding_a_group_to_a_playlist_sends_the_single_command_per_track_in_list_order() {
+  let subject = group(&[false, false, false], &[2, 5, 9]);
+  let out = run(
+    &Act::AddTo("spotify:playlist:x".into()),
+    &subject,
+    &playlist(true, Some(2)),
+  );
+  let tracks: Vec<String> = out
+    .commands
+    .into_iter()
+    .map(|command| match only(vec![command]) {
+      Action::AddTrackToPlaylist { playlist, track } => {
+        assert_eq!(playlist, "spotify:playlist:x");
+        track
+      }
+      other => panic!("unexpected {other:?}"),
+    })
+    .collect();
+  assert_eq!(
+    tracks,
+    ["spotify:track:t0", "spotify:track:t1", "spotify:track:t2"]
+  );
+}
+
+#[test]
+fn liking_a_mixed_group_saves_only_the_songs_not_yet_liked_and_unliking_takes_all() {
+  let toggled = |subject: &Subject| -> Vec<String> {
+    run(&Act::Like, subject, &Place::Liked)
+      .commands
+      .into_iter()
+      .map(|command| match only(vec![command]) {
+        Action::ToggleSaveTrack(uri) => uri,
+        other => panic!("unexpected {other:?}"),
+      })
+      .collect()
+  };
+  assert_eq!(
+    toggled(&group(&[true, false, false], &[0, 1, 2])),
+    ["spotify:track:t1", "spotify:track:t2"]
+  );
+  assert_eq!(
+    toggled(&group(&[true, true], &[0, 1])),
+    ["spotify:track:t0", "spotify:track:t1"]
+  );
+}
+
+#[test]
+fn removing_a_group_from_a_playlist_goes_from_the_last_position_up() {
+  let subject = group(&[false, false, false], &[3, 11, 6]);
+  let out = run(&Act::RemoveFromPlaylist, &subject, &playlist(true, Some(3)));
+  let positions: Vec<usize> = out
+    .commands
+    .into_iter()
+    .map(|command| match only(vec![command]) {
+      Action::RemoveTrackFromPlaylist { position, .. } => position,
+      other => panic!("unexpected {other:?}"),
+    })
+    .collect();
+  assert_eq!(positions, [11, 6, 3], "earlier positions stay valid");
+}
+
+#[test]
+fn queueing_a_group_keeps_list_order_and_a_new_playlist_takes_every_track() {
+  let subject = group(&[false, false], &[0, 1]);
+  assert_eq!(run(&Act::Queue, &subject, &Place::Liked).commands.len(), 2);
+  let out = run(&Act::NewPlaylist, &subject, &Place::Liked);
+  match only(out.commands) {
+    Action::CreatePlaylist { track_uris, .. } => {
+      assert_eq!(track_uris, ["spotify:track:t0", "spotify:track:t1"])
+    }
+    other => panic!("unexpected {other:?}"),
+  }
+}
+
+#[test]
+fn removing_group_rows_from_the_queue_skips_the_engines_own_and_goes_last_first() {
+  let mut members = vec![member(0, false, Some(1)), member(1, false, Some(2))];
+  members.push(Member {
+    removable: false,
+    ..member(2, false, Some(3))
+  });
+  let subject = Subject::of_group(members);
+  let place = Place::Queue {
+    position: 1,
+    removable: true,
+  };
+  let positions: Vec<usize> = run(&Act::RemoveFromQueue, &subject, &place)
+    .commands
+    .into_iter()
+    .map(|command| match only(vec![command]) {
+      Action::RemoveFromQueue { position, .. } => position,
+      other => panic!("unexpected {other:?}"),
+    })
+    .collect();
+  assert_eq!(positions, [2, 1]);
+}

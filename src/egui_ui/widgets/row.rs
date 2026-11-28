@@ -36,6 +36,7 @@ pub enum Trailing {
 pub struct RowOut {
   pub response: Response,
   pub clicked: bool,
+  pub double_clicked: bool,
   pub middle_clicked: bool,
   pub trailing_clicked: bool,
 }
@@ -50,6 +51,7 @@ pub fn middle_click_command(row: &TrackRow) -> Option<Command> {
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn track_row(
   ui: &mut Ui,
   palette: &Palette,
@@ -57,27 +59,19 @@ pub fn track_row(
   id: Id,
   row: &TrackRow,
   trailing: Trailing,
+  selected: bool,
   tip: &str,
 ) -> RowOut {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
   let response = ui.interact(rect, id, Sense::click_and_drag());
-  super::dnd::drag_source(&response, || {
-    let uri = row
-      .uri
-      .as_deref()
-      .filter(|uri| uri.starts_with("spotify:track:"))?;
-    Some(super::dnd::Tracks::one(
-      uri,
-      &row.title,
-      row.image_url.as_deref(),
-    ))
-  });
   // A row stays marked while its menu is open.
   let hovered = ui.rect_contains_pointer(rect) || crate::egui_ui::menu::is_open(&response);
   let t = ui
     .ctx()
     .animate_bool_with_time(id.with("hover"), hovered, 0.12);
-  if t > 0.0 {
+  if selected {
+    ui.painter().rect_filled(rect, 10.0, palette.raised_hover);
+  } else if t > 0.0 {
     let fill = style::mix(egui::Color32::TRANSPARENT, palette.raised, t);
     ui.painter().rect_filled(rect, 10.0, fill);
   }
@@ -155,6 +149,7 @@ pub fn track_row(
   let response = response.on_hover_text(tip);
   RowOut {
     clicked: response.clicked() && !trailing_clicked,
+    double_clicked: response.double_clicked() && !trailing_clicked,
     middle_clicked: response.middle_clicked(),
     trailing_clicked,
     response,

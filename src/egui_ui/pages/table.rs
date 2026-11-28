@@ -12,6 +12,7 @@ use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
 use crate::egui_ui::model::{Card, CollectionView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
+use crate::egui_ui::widgets::select::{self, Mode};
 use crate::egui_ui::widgets::{dnd, middle_click_command, paint_cover, Icon, IconButton, Tone};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
@@ -334,8 +335,10 @@ pub struct Props<'a> {
   pub library: &'a LibraryView,
   /// The table's own id, for its rows and header cells.
   pub id: Id,
-  /// The menu key (or Shift+F10) went down: the selected row opens its menu.
+  /// The menu key (or Shift+F10) went down: the row last clicked opens its menu.
   pub menu_key: bool,
+  /// Ctrl+A went down over the page: every row shown is selected.
+  pub select_all: bool,
 }
 
 /// What happened in the table this frame.
@@ -391,6 +394,16 @@ pub fn show(
 ) -> Out {
   let mut out = Out::default();
   let view = props.view;
+  select::sync(ui.ctx(), props.id, |index, uri| {
+    view
+      .line(index)
+      .is_some_and(|line| line.uri.unwrap_or("") == uri)
+  });
+  if props.select_all {
+    select::with(ui.ctx(), |selection| {
+      selection.select_all(props.id, props.shown, |index| key_of(view, index));
+    });
+  }
   let width = ui.available_width();
   // A fixed column (the mock's 104 px), so Time sits at the same x on every page.
   let actions = 4;
@@ -434,6 +447,51 @@ pub fn show(
   out
 }
 
+/// What a row is keyed by in the selection, next to its index: its URI.
+fn key_of(view: &CollectionView, index: usize) -> String {
+  view
+    .line(index)
+    .and_then(|line| line.uri)
+    .unwrap_or_default()
+    .to_owned()
+}
+
+/// What a click with `mode` on row `index` does to the table's selection.
+fn click_row(ui: &Ui, props: &Props, mode: Mode, index: usize) {
+  select::with(ui.ctx(), |selection| {
+    selection.apply(props.id, mode, props.shown, index, |row| {
+      key_of(props.view, row)
+    });
+  });
+}
+
+/// The rows selected, as indices into the view, in the order shown.
+pub fn selected_rows(ui: &Ui, props: &Props) -> Vec<usize> {
+  select::with(ui.ctx(), |selection| {
+    selection.ordered(props.id, props.shown)
+  })
+}
+
+/// What dragging row `index` carries: the whole selection when the row is part of it, else the
+/// row alone (which becomes the selection).
+fn drag_tracks(ui: &Ui, props: &Props, index: usize) -> Option<dnd::Tracks> {
+  let inside = select::with(ui.ctx(), |selection| {
+    selection.contains(props.id, index, &key_of(props.view, index))
+  });
+  if !inside {
+    click_row(ui, props, Mode::Replace, index);
+  }
+  let lines: Vec<_> = selected_rows(ui, props)
+    .into_iter()
+    .filter_map(|row| props.view.line(row))
+    .collect();
+  dnd::Tracks::of_rows(
+    lines
+      .iter()
+      .filter_map(|line| Some((line.uri?, line.title, line.image_url))),
+  )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row(
   ui: &mut Ui,
@@ -453,9 +511,23 @@ fn row(
   let id = props.id.with(("row", index));
   let response = ui.interact(rect, id, Sense::click_and_drag());
   dnd::drag_source(&response, || {
-    let uri = line.uri.filter(|uri| uri.starts_with("spotify:track:"))?;
-    Some(dnd::Tracks::one(uri, line.title, line.image_url))
+    *selected = Some(index);
+    drag_tracks(ui, props, index)
   });
+  // A right click on a row outside the selection selects just that row, then opens its menu.
+  let line_key = line.uri.unwrap_or("");
+  let in_selection = |ui: &Ui| {
+    select::with(ui.ctx(), |selection| {
+      selection.contains(props.id, index, line_key)
+    })
+  };
+  if response.contains_pointer()
+    && ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary))
+    && !in_selection(ui)
+  {
+    click_row(ui, props, Mode::Replace, index);
+    *selected = Some(index);
+  }
   let pointer = ui.input(|input| input.pointer.hover_pos());
   // Half open, so a pointer exactly on the line between two rows belongs to the lower one.
   let hovered = props.keep == Some(index)
@@ -470,7 +542,7 @@ fn row(
   let t = ui
     .ctx()
     .animate_bool_with_time(id.with("hover"), hovered, 0.12);
-  let is_selected = *selected == Some(index);
+  let is_selected = in_selection(ui);
   let fill = if is_selected {
     palette.raised_hover
   } else {
@@ -587,6 +659,8 @@ fn row(
   if response.double_clicked() && !button_pressed {
     out.play = Some(at);
   } else if response.clicked() && !button_pressed {
+    let mode = Mode::of(ui.input(|input| input.modifiers));
+    click_row(ui, props, mode, index);
     *selected = Some(index);
   }
   if response.middle_clicked() {
@@ -596,14 +670,41 @@ fn row(
     palette,
     library: props.library,
   };
-  let key = props.menu_key && is_selected;
+  let key = props.menu_key && *selected == Some(index);
   let liked = is_liked(&line, props);
-  if let Some(chosen) = menu::show(&response, key, &env, || {
-    menu_of(view, index, liked).unwrap_or_else(|| (Subject::default(), Place::Liked))
-  }) {
+  if let Some(chosen) = menu::show(&response, key, &env, || menu_for(ui, props, index, liked)) {
     out.commands.extend(chosen.commands);
     out.open.extend(chosen.open);
   }
+}
+
+/// What the menu of row `index` is for: the whole selection when the row is one of several
+/// selected rows, else the row.
+fn menu_for(ui: &Ui, props: &Props, index: usize, liked: bool) -> (Subject, Place) {
+  let single =
+    || menu_of(props.view, index, liked).unwrap_or_else(|| (Subject::default(), Place::Liked));
+  let rows = selected_rows(ui, props);
+  if rows.len() < 2 || !rows.contains(&index) {
+    return single();
+  }
+  let members: Vec<menu::Member> = rows
+    .iter()
+    .filter_map(|&row| {
+      let line = props.view.line(row)?;
+      let (subject, place) = menu_of(props.view, row, is_liked(&line, props))?;
+      let position = match place {
+        Place::Playlist { position, .. } => position,
+        _ => None,
+      };
+      Some(menu::Member {
+        subject,
+        position,
+        removable: false,
+      })
+    })
+    .collect();
+  let (_, place) = single();
+  (Subject::of_group(members), place)
 }
 
 /// What a row's menu is for, and where the row is listed.
@@ -1250,6 +1351,10 @@ mod tests {
     ctx: egui::Context,
     time: f64,
     selected: Option<usize>,
+    /// The keys held, as the window's input reports them.
+    modifiers: egui::Modifiers,
+    /// The keys the window was last told about.
+    reported: egui::Modifiers,
     /// How soon the last frame asked to be drawn again.
     repaint_delay: std::time::Duration,
   }
@@ -1262,6 +1367,8 @@ mod tests {
         ctx,
         time: 1.0,
         selected: None,
+        modifiers: egui::Modifiers::NONE,
+        reported: egui::Modifiers::NONE,
         repaint_delay: std::time::Duration::MAX,
       }
     }
@@ -1276,7 +1383,10 @@ mod tests {
       let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
         time: Some(self.time),
-        events,
+        events: std::iter::once(egui::Event::ModifiersChanged(self.modifiers))
+          .filter(|_| std::mem::replace(&mut self.reported, self.modifiers) != self.modifiers)
+          .chain(events)
+          .collect(),
         ..Default::default()
       };
       let shown: Vec<usize> = (0..view.len()).collect();
@@ -1296,6 +1406,7 @@ mod tests {
           library: &library,
           id: Id::unique("test-table"),
           menu_key: false,
+          select_all: false,
         };
         out = show(ui, &Palette::NEUTRAL, &Covers::off(), &props, selected);
       });
@@ -1381,5 +1492,171 @@ mod tests {
       Place::Album("alb".into())
     );
     assert!(menu_of(&view, 9, false).is_none());
+  }
+
+  /// The title cell of row `at` (a click there selects; the number slot plays).
+  fn title_of(view: &CollectionView, at: usize) -> egui::Pos2 {
+    pos2(
+      PAD + number_width(view.len()) + GAP + 60.0,
+      HEAD + at as f32 * ROW + ROW / 2.0,
+    )
+  }
+
+  fn click_with(
+    rig: &mut Rig,
+    view: &CollectionView,
+    at: usize,
+    modifiers: egui::Modifiers,
+  ) -> Out {
+    let pos = title_of(view, at);
+    rig.modifiers = modifiers;
+    let button = |pressed| egui::Event::PointerButton {
+      pos,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers,
+    };
+    rig.frame(view, None, vec![egui::Event::PointerMoved(pos)]);
+    rig.frame(view, None, vec![button(true)]);
+    let out = rig.frame(view, None, vec![button(false)]);
+    rig.modifiers = egui::Modifiers::NONE;
+    out
+  }
+
+  fn picked(rig: &Rig, view: &CollectionView) -> Vec<usize> {
+    let shown: Vec<usize> = (0..view.len()).collect();
+    select::with(&rig.ctx, |selection| {
+      selection.ordered(Id::unique("test-table"), &shown)
+    })
+  }
+
+  fn long() -> CollectionView {
+    playlist(&[
+      ("A", "Oku", "Low", 1000),
+      ("B", "Oku", "Low", 1000),
+      ("C", "Oku", "Low", 1000),
+      ("D", "Oku", "Low", 1000),
+      ("E", "Oku", "Low", 1000),
+    ])
+  }
+
+  #[test]
+  fn clicking_rows_with_ctrl_and_shift_builds_the_selection_the_user_asked_for() {
+    use egui::Modifiers as M;
+    let view = long();
+    let mut rig = Rig::new();
+    click_with(&mut rig, &view, 1, M::NONE);
+    assert_eq!(picked(&rig, &view), [1]);
+    click_with(&mut rig, &view, 4, M::COMMAND);
+    click_with(&mut rig, &view, 2, M::COMMAND);
+    assert_eq!(picked(&rig, &view), [1, 2, 4]);
+    click_with(&mut rig, &view, 2, M::COMMAND);
+    assert_eq!(picked(&rig, &view), [1, 4]);
+    click_with(&mut rig, &view, 4, M::SHIFT);
+    assert_eq!(picked(&rig, &view), [2, 3, 4], "from the anchor, replacing");
+    click_with(&mut rig, &view, 0, M::NONE);
+    assert_eq!(picked(&rig, &view), [0]);
+  }
+
+  #[test]
+  fn select_all_takes_every_row_shown_in_the_table() {
+    let view = long();
+    let mut rig = Rig::new();
+    click_with(&mut rig, &view, 3, egui::Modifiers::NONE);
+    select::with(&rig.ctx, |selection| {
+      selection.select_all(
+        Id::unique("test-table"),
+        &(0..view.len()).collect::<Vec<_>>(),
+        |index| key_of(&view, index),
+      )
+    });
+    assert_eq!(picked(&rig, &view), [0, 1, 2, 3, 4]);
+  }
+
+  #[test]
+  fn dragging_a_selected_row_carries_the_whole_selection_in_list_order() {
+    use egui::Modifiers as M;
+    let view = long();
+    let mut rig = Rig::new();
+    click_with(&mut rig, &view, 4, M::NONE);
+    click_with(&mut rig, &view, 1, M::COMMAND);
+    // Press on row 4 (selected) and move away: the drag starts there.
+    let start = title_of(&view, 4);
+    let button = |pressed, pos| egui::Event::PointerButton {
+      pos,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: M::NONE,
+    };
+    rig.frame(&view, None, vec![egui::Event::PointerMoved(start)]);
+    rig.frame(&view, None, vec![button(true, start)]);
+    let away = start + vec2(0.0, 30.0);
+    rig.frame(&view, None, vec![egui::Event::PointerMoved(away)]);
+    rig.frame(
+      &view,
+      None,
+      vec![egui::Event::PointerMoved(away + vec2(0.0, 5.0))],
+    );
+    let carried = dnd::payload(&rig.ctx).expect("a drag is going on");
+    assert_eq!(
+      carried.uris,
+      [
+        view.tracks[1].uri.clone().unwrap(),
+        view.tracks[4].uri.clone().unwrap()
+      ]
+    );
+    assert_eq!(carried.ghost_text(), "2 tracks");
+  }
+
+  #[test]
+  fn dragging_a_row_outside_the_selection_carries_only_it_and_selects_it() {
+    use egui::Modifiers as M;
+    let view = long();
+    let mut rig = Rig::new();
+    click_with(&mut rig, &view, 1, M::NONE);
+    click_with(&mut rig, &view, 2, M::COMMAND);
+    let start = title_of(&view, 4);
+    let button = |pressed, pos| egui::Event::PointerButton {
+      pos,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: M::NONE,
+    };
+    rig.frame(&view, None, vec![egui::Event::PointerMoved(start)]);
+    rig.frame(&view, None, vec![button(true, start)]);
+    let away = start - vec2(0.0, 30.0);
+    rig.frame(&view, None, vec![egui::Event::PointerMoved(away)]);
+    rig.frame(
+      &view,
+      None,
+      vec![egui::Event::PointerMoved(away - vec2(0.0, 5.0))],
+    );
+    let carried = dnd::payload(&rig.ctx).expect("a drag is going on");
+    assert_eq!(carried.uris, [view.tracks[4].uri.clone().unwrap()]);
+    assert_eq!(picked(&rig, &view), [4]);
+  }
+
+  #[test]
+  fn a_selection_holds_rows_that_are_scrolled_out_of_view() {
+    // Only the rows near the clip are built, yet a Ctrl+A held every index.
+    let tracks: Vec<_> = (0..300)
+      .map(|n| demo::track(&format!("T{n}"), "Oku", n))
+      .collect();
+    let view = CollectionView {
+      kind: Kind::Playlist,
+      key: "spotify:playlist:big".into(),
+      tracks,
+      ..CollectionView::default()
+    };
+    let mut rig = Rig::new();
+    rig.frame(&view, None, vec![]);
+    let all: Vec<usize> = (0..view.len()).collect();
+    select::with(&rig.ctx, |selection| {
+      selection.select_all(Id::unique("test-table"), &all, |index| key_of(&view, index))
+    });
+    for _ in 0..3 {
+      rig.frame(&view, None, vec![]);
+    }
+    assert_eq!(picked(&rig, &view).len(), 300);
   }
 }
