@@ -77,7 +77,7 @@ pub struct State {
   /// Which region the running wheel scroll belongs to ([`scroll`]).
   scroll: scroll::Gate,
   /// The page the last frame had open, to tell that something navigated ([`State::follow_page`]).
-  seen_page: Option<nav::Page>,
+  seen_page: Option<Page>,
 }
 
 impl State {
