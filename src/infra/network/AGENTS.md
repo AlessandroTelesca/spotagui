@@ -42,6 +42,28 @@ worth knowing before adding an event:
   the hold: while the Soloist engine is the target, the transports it serves over
   its loopback WebSocket (`soloist_ws_transport`) go through at once.
 
+### On-demand track information and library order
+
+- `GetTrackDetails(uri)` and `GetTrackFeatures(uris, generation)` start on the pump behind the
+  auth gate and hand the work to a detached task (`track_info.rs`), like `GetAudioAnalysis`. They
+  write `App` only through generation-checked setters (`set_track_features` ignores a run that
+  `cancel_track_features` or a newer `request_track_features` replaced). A features run is one
+  request in flight with a 150 ms pause (`FEATURES_PACE`) and one retry after a rate-limit window;
+  nothing else paces it, the shared rate window is the limit.
+- `GET tracks/{id}/details` (our own path, `infra/spotify/details.rs`) is one extended-metadata read
+  for the track and one for its album, as raw protobuf (the parsed `Track`/`Album` lose the date
+  precision). `GET audio-features/{id}` is an UNVERIFIED probe of Spotify's internal
+  `audio-attributes/v1/audio-features`; the first "not there" answer switches it off for the session
+  (`audio_features_available`).
+- Added-at / added-by of playlist rows are recorded in `fetch_playlist_tracks_page` (the one funnel
+  every page read goes through) into `App.track_info`, by raw playlist position.
+- `MoveLibraryItem(item, before, into_folder)` and `CreateLibraryFolder(name)` edit the rootlist
+  (`PUT me/playlists/order`, `POST me/playlists/folders`); both fetch `GetPlaylists` afterwards, a
+  failed move too. Addressing is by identity (`spotify:playlist:..`, `spotify:folder:<group id>`);
+  `resolve_library_move` in `infra/spotify/playlists.rs` turns it into raw indices. The MOV
+  `to_index` is the gap in the list BEFORE the move, as for playlist items (verified for playlists,
+  UNVERIFIED for the rootlist).
+
 ### Listening Party / sync
 
 `src/infra/network/sync.rs` is pure WebSocket transport (`SyncMessage`,

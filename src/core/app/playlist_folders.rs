@@ -520,9 +520,184 @@ impl App {
   }
 }
 
+/// Folder uris (`spotify:folder:<group id>`) in the order the sidebar gives folder ids: the ids
+/// 1, 2, 3 ... go to the folders of the tree depth-first, parent before children (the order
+/// `structurize_playlist_folders` assigns them). Entry `i` is the uri of folder id `i + 1`.
+pub(crate) fn folder_uris_by_target_id(nodes: &[PlaylistFolderNode]) -> Vec<String> {
+  fn walk(nodes: &[PlaylistFolderNode], out: &mut Vec<String>) {
+    for node in nodes {
+      if node.node_type == PlaylistFolderNodeType::Folder {
+        out.push(node.uri.clone());
+        walk(&node.children, out);
+      }
+    }
+  }
+  let mut out = Vec::new();
+  walk(nodes, &mut out);
+  out
+}
+
+/// Editing the order of the user's library (Spotify's rootlist): playlists and folders.
+impl App {
+  /// The Spotify uri of a sidebar entry, in the form `move_library_item` takes: a playlist is
+  /// `spotify:playlist:<id>`, a folder `spotify:folder:<group id>`. `None` for the "back" entry of
+  /// a folder, the community pin, an entry whose playlist has no id, or when the folder structure
+  /// is not loaded. (A folder's forward entry has `target_id > current_id`, its back entry less.)
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn library_entry_uri(&self, entry: &PlaylistFolderItem) -> Option<String> {
+    match entry {
+      PlaylistFolderItem::Playlist { index, .. } => {
+        let uri = &self.all_playlists().get(*index)?.uri;
+        uri.starts_with("spotify:playlist:").then(|| uri.clone())
+      }
+      PlaylistFolderItem::Folder(folder) if folder.target_id > folder.current_id => {
+        let nodes = self.playlist_folder_nodes().as_ref()?;
+        folder_uris_by_target_id(nodes)
+          .get(folder.target_id.checked_sub(1)?)
+          .cloned()
+      }
+      _ => None,
+    }
+  }
+
+  /// Move one library entry. `item_uri` is a playlist uri or a folder uri (a folder moves with its
+  /// contents). It lands before `before_uri` (a playlist or folder uri; the folder that holds that
+  /// entry is where it ends up) or, with `before_uri` `None`, at the end of `into_folder` (a folder
+  /// uri) or of the top level when that is ``None`. When both are given, `before_uri` must be
+  /// inside `into_folder`. A gap next to the item itself does nothing; a folder into itself and an
+  /// entry that is no longer in the list are refused (the second with the "changed since it
+  /// loaded" error). The list is fetched again afterwards, also after a failure. Spotify only;
+  /// UNVERIFIED on the wire (`infra/spotify/playlists.rs:move_library_item`).
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn move_library_item(
+    &mut self,
+    item_uri: String,
+    before_uri: Option<String>,
+    into_folder: Option<String>,
+  ) {
+    let is_entry =
+      |uri: &str| uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:folder:");
+    if !is_entry(&item_uri) || before_uri.as_deref().is_some_and(|uri| !is_entry(uri)) {
+      return;
+    }
+    if into_folder
+      .as_deref()
+      .is_some_and(|uri| !uri.starts_with("spotify:folder:"))
+    {
+      return;
+    }
+    self.dispatch(IoEvent::MoveLibraryItem(item_uri, before_uri, into_folder));
+  }
+
+  /// Create an empty folder at the top of the library list (Spotify only; blank names refused).
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn create_library_folder(&mut self, name: String) {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+      return;
+    }
+    self.dispatch(IoEvent::CreateLibraryFolder(name));
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn node(
+    uri: &str,
+    kind: PlaylistFolderNodeType,
+    children: Vec<PlaylistFolderNode>,
+  ) -> PlaylistFolderNode {
+    PlaylistFolderNode {
+      name: None,
+      node_type: kind,
+      uri: uri.to_string(),
+      children,
+    }
+  }
+
+  #[test]
+  fn folder_ids_follow_the_tree_depth_first_parent_before_children() {
+    use PlaylistFolderNodeType::{Folder, Playlist};
+    let nodes = vec![
+      node(
+        "spotify:folder:A",
+        Folder,
+        vec![
+          node("spotify:playlist:x", Playlist, vec![]),
+          node("spotify:folder:B", Folder, vec![]),
+        ],
+      ),
+      node("spotify:folder:C", Folder, vec![]),
+    ];
+    assert_eq!(
+      folder_uris_by_target_id(&nodes),
+      ["spotify:folder:A", "spotify:folder:B", "spotify:folder:C"]
+    );
+  }
+
+  #[test]
+  fn a_library_entry_names_its_playlist_or_forward_folder_and_not_the_back_entry() {
+    use PlaylistFolderNodeType::Folder;
+    let mut app = sidebar_app();
+    *app.playlist_folder_nodes_mut() = Some(vec![node("spotify:folder:A", Folder, vec![])]);
+    let forward = PlaylistFolderItem::Folder(PlaylistFolder {
+      generated_name: false,
+      name: "Folder".into(),
+      current_id: 0,
+      target_id: 1,
+    });
+    let back = PlaylistFolderItem::Folder(PlaylistFolder {
+      generated_name: false,
+      name: "<- Folder".into(),
+      current_id: 1,
+      target_id: 0,
+    });
+    assert_eq!(
+      app.library_entry_uri(&forward).as_deref(),
+      Some("spotify:folder:A")
+    );
+    assert_eq!(app.library_entry_uri(&back), None);
+    let uri = app.all_playlists[0].uri.clone();
+    let entry = PlaylistFolderItem::Playlist {
+      index: 0,
+      current_id: 0,
+    };
+    assert_eq!(
+      app.library_entry_uri(&entry).is_some(),
+      uri.starts_with("spotify:playlist:")
+    );
+  }
+
+  #[test]
+  fn a_library_move_dispatches_only_for_playlist_and_folder_uris() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    app.move_library_item("spotify:track:x".into(), None, None);
+    app.move_library_item(
+      "spotify:playlist:a".into(),
+      Some("spotify:track:x".into()),
+      None,
+    );
+    app.move_library_item(
+      "spotify:playlist:a".into(),
+      None,
+      Some("spotify:playlist:f".into()),
+    );
+    app.create_library_folder("  ".into());
+    assert!(rx.try_recv().is_err());
+    app.move_library_item(
+      "spotify:playlist:a".into(),
+      Some("spotify:folder:F".into()),
+      None,
+    );
+    assert!(
+      matches!(rx.try_recv(), Ok(IoEvent::MoveLibraryItem(item, Some(before), None)) if item == "spotify:playlist:a" && before == "spotify:folder:F")
+    );
+    app.create_library_folder(" Trips ".into());
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::CreateLibraryFolder(name)) if name == "Trips"));
+  }
 
   #[test]
   fn pinned_playlists_sit_under_the_community_pin_in_pin_order() {

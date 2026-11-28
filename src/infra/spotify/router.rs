@@ -2,7 +2,7 @@
 //! so the handlers above the request funnel do not change.
 
 use super::session::{self, SpotifySession};
-use super::{browse, catalog, library, listening, lyrics, player, playlists, search};
+use super::{browse, catalog, details, library, listening, lyrics, player, playlists, search};
 use crate::infra::network::requests::SpotifyApiError;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
@@ -13,6 +13,8 @@ enum Route {
   Track(String),
   Tracks,
   TrackLyrics(String),
+  TrackDetails(String),
+  AudioFeatures(String),
   Album(String),
   AlbumTracks(String),
   Artist(String),
@@ -35,6 +37,8 @@ enum Route {
   LibraryRemove,
   UserPlaylists,
   CreatePlaylist,
+  MoveLibraryItem,
+  CreateLibraryFolder,
   Playlist(String),
   PlaylistItems(String),
   AddPlaylistItems(String),
@@ -84,6 +88,8 @@ impl Route {
       ("GET", ["tracks", track]) => Self::Track(id(track)),
       ("GET", ["tracks"]) => Self::Tracks,
       ("GET", ["tracks", track, "lyrics"]) => Self::TrackLyrics(id(track)),
+      ("GET", ["tracks", track, "details"]) => Self::TrackDetails(id(track)),
+      ("GET", ["audio-features", track]) => Self::AudioFeatures(id(track)),
       ("GET", ["albums", album]) => Self::Album(id(album)),
       ("GET", ["albums", album, "tracks"]) => Self::AlbumTracks(id(album)),
       ("GET", ["artists", artist]) => Self::Artist(id(artist)),
@@ -106,6 +112,8 @@ impl Route {
       ("DELETE", ["me", "library"]) => Self::LibraryRemove,
       ("GET", ["me", "playlists"]) => Self::UserPlaylists,
       ("POST", ["me", "playlists"]) => Self::CreatePlaylist,
+      ("PUT", ["me", "playlists", "order"]) => Self::MoveLibraryItem,
+      ("POST", ["me", "playlists", "folders"]) => Self::CreateLibraryFolder,
       ("GET", ["playlists", playlist]) => Self::Playlist(id(playlist)),
       ("GET", ["playlists", playlist, "items" | "tracks"]) => Self::PlaylistItems(id(playlist)),
       ("POST", ["playlists", playlist, "items" | "tracks"]) => Self::AddPlaylistItems(id(playlist)),
@@ -191,6 +199,8 @@ async fn run(
     Route::Track(id) => catalog::track(session, &id).await,
     Route::Tracks => catalog::tracks_by_ids(session, value("ids").unwrap_or_default()).await,
     Route::TrackLyrics(id) => lyrics::track_lyrics(session, &id).await,
+    Route::TrackDetails(id) => details::track_details(session, &id).await,
+    Route::AudioFeatures(id) => details::audio_features(session, &id).await,
     Route::Album(id) => catalog::album(session, &id).await,
     Route::AlbumTracks(id) => catalog::album_tracks(session, &id, paging(20)).await,
     Route::Artist(id) => catalog::artist(session, &id).await,
@@ -213,6 +223,8 @@ async fn run(
     Route::LibraryRemove => library::write(session, query, body, true).await,
     Route::UserPlaylists => playlists::user_playlists(session, query).await,
     Route::CreatePlaylist => playlists::create(session, body).await,
+    Route::MoveLibraryItem => playlists::move_library_item(session, body).await,
+    Route::CreateLibraryFolder => playlists::create_library_folder(session, body).await,
     Route::Playlist(id) => playlists::playlist(session, &id).await,
     Route::PlaylistItems(id) => playlists::playlist_items(session, &id, query).await,
     Route::AddPlaylistItems(id) => playlists::add_items(session, &id, body).await,

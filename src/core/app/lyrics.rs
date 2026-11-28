@@ -9,6 +9,34 @@ pub enum LyricsStatus {
   NotFound,
 }
 
+/// One word (or syllable) of a lyric line with its timing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LyricWord {
+  pub start_ms: u64,
+  /// `None` when the source does not say (the last word of a line without an end time).
+  pub end_ms: Option<u64>,
+  /// The word's text including a trailing space when the line has one there.
+  pub text: String,
+}
+
+/// The colours Spotify picked for the cover, as `0xAARRGGBB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LyricsColors {
+  pub background: u32,
+  pub text: u32,
+  pub highlight_text: u32,
+}
+
+/// What the lyrics answer carries beyond line timing; empty for LRCLIB and plain lyrics.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LyricsExtra {
+  /// The answer's `syncType` (`UNSYNCED`, `LINE_SYNCED`, `SYLLABLE_SYNCED`), `None` for LRCLIB.
+  pub sync_type: Option<String>,
+  /// Parallel to `App::lyrics()`: the timed words of each line, empty when only the line is timed.
+  pub words: Vec<Vec<LyricWord>>,
+  pub colors: Option<LyricsColors>,
+}
+
 /// UI state for the lyrics view: the eased scroll position plus the manual
 /// browsing mode. The lyric data itself lives in `App::lyrics`.
 #[derive(Default)]
@@ -111,6 +139,40 @@ impl App {
     self.lyrics_synced
   }
 
+  /// Word timing of line `index` of `lyrics()`; empty when only the line is timed.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn lyric_words(&self, index: usize) -> &[LyricWord] {
+    self
+      .lyrics_extra
+      .words
+      .get(index)
+      .map_or(&[], Vec::as_slice)
+  }
+
+  /// True when at least one line of the current lyrics has word timing.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn lyrics_have_word_timing(&self) -> bool {
+    self.lyrics_extra.words.iter().any(|line| !line.is_empty())
+  }
+
+  /// The cover colours that came with the current lyrics.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn lyrics_colors(&self) -> Option<LyricsColors> {
+    self.lyrics_extra.colors
+  }
+
+  /// The answer's `syncType` for the current lyrics.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn lyrics_sync_type(&self) -> Option<&str> {
+    self.lyrics_extra.sync_type.as_deref()
+  }
+
+  /// Attach word timing and colours to the lyrics `set_lyrics` just stored.
+  pub(crate) fn set_lyrics_extra(&mut self, extra: LyricsExtra) {
+    self.lyrics_extra = extra;
+    self.display_revisions.bump(DisplayDomain::Lyrics);
+  }
+
   pub(crate) fn set_lyrics(
     &mut self,
     status: LyricsStatus,
@@ -120,6 +182,7 @@ impl App {
     self.lyrics_status = status;
     self.lyrics = lyrics;
     self.lyrics_synced = synced;
+    self.lyrics_extra = LyricsExtra::default();
     self.display_revisions.bump(DisplayDomain::Lyrics);
   }
 

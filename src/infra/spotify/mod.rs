@@ -4,6 +4,7 @@ mod browse;
 mod cast;
 mod catalog;
 pub mod credentials;
+mod details;
 mod json;
 mod lan;
 mod library;
@@ -19,4 +20,5 @@ mod search;
 pub mod session;
 mod zeroconf;
 
+pub use details::audio_features_available;
 pub use router::route;

@@ -47,7 +47,12 @@ pub mod plugin_api;
 pub mod queue;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod requirement;
+// The window that calls `share_link` and `smart_order` arrives in a later change.
+#[allow(dead_code)]
+pub mod share_link;
 pub mod skip_trace;
+#[allow(dead_code)]
+pub mod smart_order;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod sort;
 pub mod source;
@@ -57,6 +62,8 @@ pub mod state;
 pub mod test_helpers;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod theme;
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+pub mod track_details;
 #[cfg(feature = "gui")]
 pub mod update;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
