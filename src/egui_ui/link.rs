@@ -7,6 +7,7 @@ use super::model::Snapshot;
 use super::onboarding::Questions;
 use super::viz::VizSlot;
 use crate::core::action::Action;
+use crate::core::plugin_api::TrackInfo;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,6 +45,42 @@ pub enum Command {
   PartyName(String),
   /// Dismiss the engine's live error (a failed party start or join), through its own call.
   DismissError,
+  /// Something only an `App` method does (there is no `Action` for it).
+  Call(Call),
+  /// A notice of the window's own, shown as the toast (the engine's messages come from it).
+  Notice(Box<super::toast::Notice>),
+}
+
+/// The `App` methods the window calls directly: the playlist edits and the front of the queue.
+/// They are not `Action`s because a new `Action` variant forces an arm in the terminal's keymap.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+  /// `App::queue_next` for each track, so the first one plays first.
+  QueueNext(Vec<TrackInfo>),
+  /// `App::move_playlist_items`: one contiguous block (`count` items from `from`, whose first is
+  /// `first_uri`) to the gap `insert_before`, as the playlist is now.
+  MovePlaylistItems {
+    playlist: String,
+    first_uri: String,
+    from: usize,
+    count: usize,
+    insert_before: usize,
+  },
+  /// `App::add_tracks_to_playlist_at`: the tracks go in before row `position`.
+  AddTracksAt {
+    playlist: String,
+    uris: Vec<String>,
+    position: usize,
+  },
+  /// `App::rename_playlist`, the description left as it is.
+  RenamePlaylist { playlist: String, name: String },
+  /// Takes these tracks out of a playlist, every occurrence of each (the removal by uri, which
+  /// needs no position). Run by the runtime's own request, not by an `App` method.
+  RemoveFromPlaylist {
+    playlist: String,
+    name: String,
+    uris: Vec<String>,
+  },
 }
 
 /// The pages whose data the engine refreshes when the window opens them.
@@ -53,6 +90,8 @@ pub enum Load {
   Home,
   /// Playlists, saved albums, followed artists, saved podcasts and the liked songs' count.
   Library,
+  /// Spotify's queue, for the Queue tab (it asks when it comes into view).
+  Queue,
 }
 
 impl Command {
@@ -68,8 +107,65 @@ pub enum Inbound {
   Load(Load),
   /// `App::clear_api_error`, the one way to dismiss the engine's error.
   DismissError,
+  Call(Call),
   Quit,
 }
+
+/// The playlist id as the log shows it: the last eight characters.
+fn short(playlist: &str) -> &str {
+  let id = playlist.rsplit(':').next().unwrap_or(playlist);
+  &id[id.len().saturating_sub(8)..]
+}
+
+/// Runs a [`Call`] on the engine thread. Each playlist call logs one debug line, so a wrong
+/// landing position can be diagnosed from the log (the wire format is not verified).
+pub fn run_call(app: &mut crate::core::app::App, call: Call) {
+  match call {
+    Call::QueueNext(tracks) => {
+      // Front inserts: the last track goes first, so the selection keeps its order.
+      for track in tracks.into_iter().rev() {
+        app.queue_next(track);
+      }
+    }
+    Call::MovePlaylistItems {
+      playlist,
+      first_uri,
+      from,
+      count,
+      insert_before,
+    } => {
+      log::debug!(
+        "[playlist] move {}: from={from} count={count} insert_before={insert_before}",
+        short(&playlist)
+      );
+      app.move_playlist_items(playlist, first_uri, from, count, insert_before);
+    }
+    Call::AddTracksAt {
+      playlist,
+      uris,
+      position,
+    } => {
+      for (n, chunk) in uris.chunks(ADD_BATCH).enumerate() {
+        let at = position + n * ADD_BATCH;
+        log::debug!(
+          "[playlist] add {}: count={} insert_before={at}",
+          short(&playlist),
+          chunk.len()
+        );
+        app.add_tracks_to_playlist_at(playlist.clone(), chunk.to_vec(), at);
+      }
+    }
+    Call::RenamePlaylist { playlist, name } => {
+      log::debug!("[playlist] rename {}", short(&playlist));
+      app.rename_playlist(playlist, name, None);
+    }
+    // The runtime runs this one itself (it is an async request): see `runtime::egui`.
+    Call::RemoveFromPlaylist { .. } => {}
+  }
+}
+
+/// How many uris one add request carries.
+const ADD_BATCH: usize = 100;
 
 /// The latest published state, plus the handle that wakes the window when it changes.
 pub struct Shared {
@@ -78,6 +174,8 @@ pub struct Shared {
   closed: AtomicBool,
   /// The visualizer's levels and watch flag: frame-rate data, outside the snapshot.
   pub viz: VizSlot,
+  /// Which tracks the user's playlists hold: read by the window's marks, filled by both sides.
+  pub membership: Arc<super::cache::Membership>,
 }
 
 impl Shared {
@@ -87,6 +185,7 @@ impl Shared {
       ctx,
       closed: AtomicBool::new(false),
       viz: VizSlot::default(),
+      membership: Arc::default(),
     })
   }
 
@@ -154,7 +253,9 @@ pub fn pair(
   pages: Arc<Pages>,
   settings: Arc<super::settings::SettingsHandle>,
 ) -> (UiLink, EngineLink) {
-  let shared = Shared::new(ctx);
+  let shared = Shared::new(ctx.clone());
+  shared.membership.load(&pages);
+  super::cache::share_membership(&ctx, &shared.membership);
   let questions = Arc::new(Questions::new(Arc::clone(&shared), language));
   let (tx, rx) = unbounded_channel();
   (

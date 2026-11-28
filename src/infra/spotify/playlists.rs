@@ -238,6 +238,21 @@ fn local_track(uri: &str) -> Value {
   })
 }
 
+/// `GET playlists/{id}/items?uris_only=1`: `{"uris": [...]}`, every item of the playlist in
+/// order, from the list itself (two list requests, no track lookups).
+async fn playlist_uris(session: &SpotifySession, id: &str) -> anyhow::Result<Value> {
+  let first = fetch_playlist(session, id, 0, 1).await?;
+  let total = first.length().max(0) as usize;
+  let all = fetch_playlist(session, id, 0, total.max(1)).await?;
+  let uris: Vec<String> = all
+    .contents
+    .items
+    .iter()
+    .map(|item| item.uri().to_string())
+    .collect();
+  Ok(json!({ "uris": uris }))
+}
+
 /// `GET playlists/{id}/items`. With a `fields` filter the items carry only
 /// `item`, as the filtered Web API answer does.
 pub async fn playlist_items(
@@ -245,6 +260,11 @@ pub async fn playlist_items(
   id: &str,
   query: &[(&str, String)],
 ) -> anyhow::Result<Value> {
+  // A frontend that only needs to know which tracks a playlist holds asks for the bare uris of
+  // the whole list in one fetch, with no lookup of the tracks themselves.
+  if query_value(query, "uris_only").is_some() {
+    return playlist_uris(session, id).await;
+  }
   let paging = Paging::from_query(query, 100);
   let filtered = query_value(query, "fields").is_some();
   let content = fetch_playlist(session, id, paging.offset, paging.limit).await?;

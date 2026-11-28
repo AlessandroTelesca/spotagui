@@ -125,6 +125,8 @@ impl Default for App {
       spotify_connected: false,
       pending_keybinding_persist: None,
       up_next_pending: false,
+      up_next_always: false,
+      queue_manual_count: 0,
       keybinding_runtime: KeybindingRuntimeState::default(),
 
       active_announcement: None,

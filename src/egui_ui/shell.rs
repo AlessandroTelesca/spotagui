@@ -50,6 +50,8 @@ pub enum Screen {
 pub struct State {
   pub bar: bar::State,
   pub now: now::State,
+  /// Which expected next track's covers were fetched ahead (`now::next`).
+  preloaded: now::next::Preloaded,
   pub content: content::State,
   /// The fullscreen ambient view: a mode of the window over all three regions, not a page.
   pub fullscreen: Fullscreen,
@@ -83,10 +85,16 @@ impl State {
     view: &Snapshot,
     left: f32,
     lift: f32,
+    commands: &mut Vec<Command>,
   ) {
     let screen = ctx.content_rect();
     let at = eframe::egui::pos2((left + screen.right()) / 2.0, screen.bottom() - lift);
-    self.toast.show(ctx, palette, &view.status, at);
+    commands.extend(self.toast.show(ctx, palette, &view.status, at));
+  }
+
+  /// A notice of the window's own goes up as the toast.
+  pub fn raise_notice(&mut self, ctx: &Context, notice: toast::Notice) {
+    self.toast.raise(ctx, notice);
   }
 
   /// The pages (and their search box) are what the content area shows, not the boot screen.
@@ -353,6 +361,7 @@ pub fn show(
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
+  now::next::preload(view, covers, at, &mut state.preloaded);
   state.fullscreen.settle(ui.ctx());
   state.follow_size(ui.ctx());
   // The keys go first, so a widget that still holds the focus never also acts on them.
@@ -406,7 +415,7 @@ pub fn show(
       fullscreen_bar(ui, view, state, covers, palette, at, &mut commands);
       // Above the progress line, and above the bar while it is shown.
       let lift = 30.0 + (BAR_HEIGHT + toast::BAR_GAP - 30.0) * state.fullscreen.controls_amount();
-      state.show_toast(ui.ctx(), palette, view, 0.0, lift);
+      state.show_toast(ui.ctx(), palette, view, 0.0, lift, &mut commands);
       if state.cheat && cheat::show(ui.ctx(), palette) {
         state.cheat = false;
       }
@@ -442,7 +451,7 @@ pub fn show(
         ));
       });
     state.finish_small(view, at, ui.ctx(), &mut commands);
-    state.show_toast(ui.ctx(), palette, view, 0.0, toast::BAR_GAP);
+    state.show_toast(ui.ctx(), palette, view, 0.0, toast::BAR_GAP, &mut commands);
     state.typing = false;
     return commands;
   }
@@ -548,7 +557,14 @@ pub fn show(
   } else {
     (0.0, 0.0)
   };
-  state.show_toast(ui.ctx(), palette, view, left, under + toast::BAR_GAP);
+  state.show_toast(
+    ui.ctx(),
+    palette,
+    view,
+    left,
+    under + toast::BAR_GAP,
+    &mut commands,
+  );
   for cmd in state
     .content
     .pages

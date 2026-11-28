@@ -9,6 +9,31 @@ pub struct QueueState {
 }
 
 impl App {
+  /// Keeps the "Up next" fetch going on every playback change although no terminal panel is open
+  /// (spotagui lists the upcoming tracks in its left column), and asks for one now.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn keep_up_next_fresh(&mut self) {
+    self.up_next_always = true;
+    self.request_up_next();
+  }
+
+  /// Asks for Spotify's queue once more (after a queue edit, when a list shows).
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn refresh_up_next(&mut self) {
+    self.request_up_next();
+  }
+
+  /// How many of the first entries of [`Self::queue`] were queued by hand (Spotify marks them
+  /// with the provider `queue`); the rest is the context's own upcoming tracks.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn queue_manual_count(&self) -> usize {
+    self.queue_manual_count
+  }
+
+  pub(crate) fn set_queue_manual_count(&mut self, count: usize) {
+    self.queue_manual_count = count;
+  }
+
   /// Add an item to the Spotify Web API queue of the active device.
   pub(crate) fn add_to_spotify_queue(&mut self, uri: String) {
     if self.apple_music_owns_playback() || uri.starts_with("applemusic:") {

@@ -3019,10 +3019,19 @@ impl PlaybackNetwork for Network {
   }
 
   async fn get_queue(&mut self) {
-    match self
-      .spotify_get_typed::<CurrentUserQueue>("me/player/queue", &[])
-      .await
-    {
+    let raw = self
+      .spotify_api_request_json(Method::GET, "me/player/queue", &[], None)
+      .await;
+    let manual = raw
+      .as_ref()
+      .ok()
+      .and_then(|value| value.get("manual_count"))
+      .and_then(|count| count.as_u64())
+      .unwrap_or(0) as usize;
+    match raw.and_then(|mut value| {
+      super::requests::normalize_spotify_payload(&mut value);
+      Ok(serde_json::from_value::<CurrentUserQueue>(value)?)
+    }) {
       Ok(q) => {
         use crate::core::app::QueueState;
         use crate::infra::network::mapping;
@@ -3035,6 +3044,7 @@ impl PlaybackNetwork for Network {
         };
         let mut app = self.app.lock().await;
         app.queue = Some(domain_queue);
+        app.set_queue_manual_count(manual);
         app
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::Queue);
