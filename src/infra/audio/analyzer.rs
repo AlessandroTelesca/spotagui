@@ -16,6 +16,79 @@ const SAMPLE_SCALE: f64 = 32768.0;
 /// genuinely quiet audio rendering short bars instead of climbing to 100%.
 const MAX_AUTOSENS_GAIN: f64 = 6.0;
 
+/// Whether new analyzers level their input before cava (a frontend asks for it once at start:
+/// spotagui's visualizer must not follow the volume; the terminal's keeps cava's own behaviour).
+static NORMALISE_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes analyzers created from now on level their input (see [`Normaliser`]).
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+pub fn normalise_input(on: bool) {
+  NORMALISE_INPUT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The loudest sample and the gain of the last block pushed, as `f32` bits: a window's
+/// diagnostics read them (`SPOTAGUI_TRACE_VIZ`); nothing else does.
+static LAST_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The loudest sample of the last block the analyzer took in and the gain levelling applied to it
+/// (1.0 when levelling is off).
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+pub fn input_probe() -> (f32, f32) {
+  use std::sync::atomic::Ordering::Relaxed;
+  (
+    f32::from_bits(LAST_PEAK.load(Relaxed)),
+    f32::from_bits(LAST_GAIN.load(Relaxed)),
+  )
+}
+
+/// The level the input is brought to: a loud track's peaks are about this (half of full scale).
+const NORM_TARGET: f32 = 0.5;
+/// A recent peak under this counts as the device's own noise (about -70 dB): the boost stops
+/// growing there, and digital silence (exactly 0) stays 0 whatever the gain.
+const NORM_FLOOR: f32 = 3e-4;
+/// The peak is the loudest sample of this many seconds.
+const NORM_WINDOW: f32 = 1.5;
+/// The gain climbs back (after a volume drop or a quiet passage) with this time constant.
+const NORM_RELEASE: f32 = 0.15;
+
+/// Takes the volume out of the input before cava sees it. The capture hears the sound after the
+/// player's volume (and the system's), so at a low volume every sample is small and cava's
+/// autosens, capped at [`MAX_AUTOSENS_GAIN`], cannot make up for it: the bars sit nearly still.
+/// This scales each block so the loudest sample of the last [`NORM_WINDOW`] seconds is
+/// [`NORM_TARGET`]: the same music gives the same bars at 1 % and at 100 %. It never boosts above
+/// what [`NORM_FLOOR`] allows, and it ducks at once when the sound gets louder (never
+/// overdriving cava), but climbs slowly, so a volume change settles in about two seconds.
+#[derive(Debug, Default)]
+struct Normaliser {
+  /// (seconds, loudest sample) of each recent block, oldest first.
+  window: VecDeque<(f32, f32)>,
+  span: f32,
+  gain: Option<f32>,
+}
+
+impl Normaliser {
+  /// The gain for a block of `seconds` whose loudest sample is `peak`.
+  fn gain_for(&mut self, peak: f32, seconds: f32) -> f32 {
+    self.window.push_back((seconds, peak));
+    self.span += seconds;
+    while self.window.len() > 1 && self.span - self.window[0].0 >= NORM_WINDOW {
+      self.span -= self.window[0].0;
+      self.window.pop_front();
+    }
+    let loudest = self.window.iter().map(|block| block.1).fold(0.0, f32::max);
+    let want = NORM_TARGET / loudest.max(NORM_FLOOR);
+    let gain = match self.gain {
+      None => want,
+      // Louder: down at once. Quieter: back up slowly.
+      Some(gain) if want <= gain => want,
+      Some(gain) => gain + (want - gain) * (1.0 - (-seconds / NORM_RELEASE).exp()),
+    };
+    self.gain = Some(gain);
+    gain
+  }
+}
+
 /// Spectrum data for visualization
 #[derive(Clone, Debug, Default)]
 pub struct SpectrumData {
@@ -63,6 +136,8 @@ pub struct AudioAnalyzer {
   /// The newest tenth of a second as a mono mix, read by `recent_audio`.
   recent: VecDeque<f32>,
   written: u64,
+  /// Levels the input before cava when a frontend asked for it (see [`normalise_input`]).
+  normaliser: Option<Normaliser>,
 }
 
 impl AudioAnalyzer {
@@ -92,6 +167,9 @@ impl AudioAnalyzer {
       bars_per_channel,
       recent: VecDeque::with_capacity(recent_len(sample_rate)),
       written: 0,
+      normaliser: NORMALISE_INPUT
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then(Normaliser::default),
     }
   }
 
@@ -126,11 +204,26 @@ impl AudioAnalyzer {
   /// thread need no temporary buffer.
   pub fn push_frames(&mut self, data: &[f32], channels: usize) {
     let channels = channels.max(1);
+    let gain = match &mut self.normaliser {
+      Some(normaliser) if data.len() >= channels => {
+        let peak = data
+          .chunks_exact(channels)
+          .map(|frame| {
+            frame[0]
+              .abs()
+              .max(if channels > 1 { frame[1].abs() } else { 0.0 })
+          })
+          .fold(0.0, f32::max);
+        let seconds = (data.len() / channels) as f32 / self.sample_rate as f32;
+        f64::from(normaliser.gain_for(peak, seconds))
+      }
+      _ => 1.0,
+    };
     for frame in data.chunks_exact(channels) {
       let left = frame[0];
       let right = if channels > 1 { frame[1] } else { left };
-      self.pending.push(f64::from(left) * SAMPLE_SCALE);
-      self.pending.push(f64::from(right) * SAMPLE_SCALE);
+      self.pending.push(f64::from(left) * SAMPLE_SCALE * gain);
+      self.pending.push(f64::from(right) * SAMPLE_SCALE * gain);
       self.recent.push_back((left + right) / 2.0);
       self.written += 1;
     }
@@ -258,6 +351,108 @@ pub fn recent_audio(analyzer: &SharedAnalyzer) -> Option<RecentAudio> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// Music-like input: a few partials with a beat, `amplitude` times full scale.
+  fn music(second: usize, frames: usize, rate: u32, amplitude: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames * 2);
+    for n in 0..frames {
+      let t = (second * frames + n) as f32 / rate as f32;
+      let beat = 0.6 + 0.4 * (t * 8.0).sin().abs();
+      let s = beat
+        * (0.5 * (t * 110.0 * std::f32::consts::TAU).sin()
+          + 0.3 * (t * 440.0 * std::f32::consts::TAU).sin()
+          + 0.2 * (t * 2500.0 * std::f32::consts::TAU).sin());
+      out.push(s * amplitude);
+      out.push(s * amplitude);
+    }
+    out
+  }
+
+  /// The loudest bar after `seconds` of the same music at `amplitude`, read every 33 ms.
+  fn loudest_after(analyzer: &mut AudioAnalyzer, seconds: f32, amplitude: f32, from: f32) -> f32 {
+    let rate = 48_000u32;
+    let step = rate as usize / 30;
+    let mut last = 0.0;
+    let frames = (seconds * 30.0) as usize;
+    for n in 0..frames {
+      let t0 = (from * 30.0) as usize + n;
+      analyzer.push_frames(&music(t0, step, rate, amplitude), 2);
+      let bands = analyzer.process().bands;
+      last = bands.iter().copied().fold(0.0, f32::max);
+    }
+    last
+  }
+
+  #[test]
+  fn levelled_input_gives_the_same_bars_at_1_5_30_and_100_percent() {
+    let mut results = Vec::new();
+    for amplitude in [1.0, 0.3, 0.05, 0.01] {
+      let mut analyzer = AudioAnalyzer::new(48_000, 24);
+      analyzer.normaliser = Some(Normaliser::default());
+      results.push(loudest_after(&mut analyzer, 8.0, amplitude, 0.0));
+    }
+    let top = results.iter().copied().fold(0.0, f32::max);
+    let bottom = results.iter().copied().fold(f32::MAX, f32::min);
+    assert!(
+      bottom > 0.2,
+      "the quietest still draws tall bars: {results:?}"
+    );
+    assert!(bottom / top > 0.8, "{results:?}");
+  }
+
+  #[test]
+  fn without_levelling_a_quiet_signal_stays_low() {
+    let mut loud = AudioAnalyzer::new(48_000, 24);
+    let mut quiet = AudioAnalyzer::new(48_000, 24);
+    let loud = loudest_after(&mut loud, 8.0, 1.0, 0.0);
+    let quiet = loudest_after(&mut quiet, 8.0, 0.01, 0.0);
+    assert!(
+      quiet < loud * 0.5,
+      "cava's own autosens cannot make up 40 dB: {quiet} {loud}"
+    );
+  }
+
+  #[test]
+  fn a_volume_drop_settles_within_about_two_seconds_with_levelling() {
+    let mut analyzer = AudioAnalyzer::new(48_000, 24);
+    analyzer.normaliser = Some(Normaliser::default());
+    let before = loudest_after(&mut analyzer, 6.0, 0.5, 0.0);
+    let after = loudest_after(&mut analyzer, 3.0, 0.02, 6.0);
+    assert!(after / before > 0.7, "{before} -> {after}");
+  }
+
+  #[test]
+  fn digital_silence_stays_flat_with_levelling() {
+    let mut analyzer = AudioAnalyzer::new(48_000, 24);
+    analyzer.normaliser = Some(Normaliser::default());
+    for _ in 0..60 {
+      analyzer.push_frames(&vec![0.0; 1600 * 2], 2);
+      let bands = analyzer.process().bands;
+      assert!(bands.iter().all(|band| *band == 0.0), "{bands:?}");
+    }
+  }
+
+  #[test]
+  fn the_normaliser_ducks_at_once_when_the_sound_gets_louder_and_climbs_back_slowly() {
+    let mut normaliser = Normaliser::default();
+    let quiet = normaliser.gain_for(0.005, 0.02);
+    assert!((quiet - 100.0).abs() < 1.0);
+    let loud = normaliser.gain_for(0.5, 0.02);
+    assert!((loud - 1.0).abs() < 0.01, "ducks within the block: {loud}");
+    // Quiet again: the loud block is in the window for 1.5 s, then the gain climbs.
+    let mut gain = loud;
+    for _ in 0..60 {
+      gain = normaliser.gain_for(0.005, 0.02);
+    }
+    assert!(gain < 2.0, "still held by the loud block: {gain}");
+    for _ in 0..100 {
+      gain = normaliser.gain_for(0.005, 0.02);
+    }
+    assert!(
+      gain > 80.0,
+      "back near 100 after the window and the climb: {gain}"
+    );
+  }
 
   #[test]
   fn push_scales_samples_to_16_bit_range() {

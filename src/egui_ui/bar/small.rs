@@ -89,6 +89,7 @@ pub fn plan(width: f32, height: f32, notice: bool) -> Plan {
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,

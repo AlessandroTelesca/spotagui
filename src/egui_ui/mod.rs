@@ -34,6 +34,7 @@ mod theme;
 mod toast;
 mod trace;
 pub mod viz;
+mod viztrace;
 pub mod volume;
 mod widgets;
 

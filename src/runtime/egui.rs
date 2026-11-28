@@ -393,6 +393,10 @@ async fn serve_until_quit(
   // The visualizer: the capture runs only while its page is on screen and sound plays (see
   // `viz::Feed`), and its frames are read on their own clock, not at the tick rate.
   let available = crate::gui::visualizer::AVAILABLE;
+  // The capture hears the sound after the volume: level the input before cava, so the bars do
+  // not shrink with it (the terminal keeps cava's own behaviour; this is set only here).
+  #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+  crate::infra::audio::normalise_input(true);
   let mut feed = Feed::default();
   let mut volume_watch = egui_ui::volume::Watch::default();
   let mut frames = tokio::time::interval(VIZ_FRAME);
