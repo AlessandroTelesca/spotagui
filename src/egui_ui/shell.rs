@@ -74,6 +74,8 @@ pub struct State {
   surround: Option<Surround>,
   /// What the engine says happened, as a pill above the bar.
   toast: toast::Toast,
+  /// The page the last frame had open, to tell that something navigated ([`State::follow_page`]).
+  seen_page: Option<nav::Page>,
 }
 
 impl State {
@@ -124,6 +126,22 @@ impl State {
     if self.form.is_small() && !before.is_small() {
       self.screen = Screen::Player;
       self.close_overlays(ctx);
+    }
+  }
+
+  /// A page opened (or left) while the small layout shows the player screen would be navigated to
+  /// behind the player's back: the window follows it to the content screen. Whatever asks for a
+  /// page, the player screen never keeps showing while the page under it changed.
+  fn follow_page(&mut self) {
+    let page = self.content.pages.nav.current();
+    if self.form.is_small()
+      && self.screen == Screen::Player
+      && self.seen_page.as_ref().is_some_and(|seen| seen != page)
+    {
+      self.screen = Screen::Content;
+    }
+    if self.seen_page.as_ref() != Some(page) {
+      self.seen_page = Some(page.clone());
     }
   }
 
@@ -433,6 +451,7 @@ pub fn show(
     palette.window_bottom,
   );
   let small_order = state.content.pages.library.order();
+  state.follow_page();
   if state.player_showing(view) {
     // The pages, the strip and the sheets are not on screen; the visualizer is not watched.
     viz.slot.unwatch();
@@ -1301,6 +1320,21 @@ mod tests {
       sent.contains(&Command::act(Action::TogglePlayback)),
       "{sent:?}"
     );
+  }
+
+  #[test]
+  fn a_page_opened_while_the_player_shows_takes_the_window_to_the_content_screen() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    frames_at(&mut state, &ctx, PHONE, 3);
+    assert_eq!(state.screen, Screen::Player);
+    state.content.pages.nav.push(Page::Library);
+    frames_at(&mut state, &ctx, PHONE, 1);
+    assert_eq!(state.screen, Screen::Content);
+    // Going back to the player and drawing on keeps it there: nothing navigated.
+    state.screen = Screen::Player;
+    frames_at(&mut state, &ctx, PHONE, 2);
+    assert_eq!(state.screen, Screen::Player);
   }
 
   #[test]

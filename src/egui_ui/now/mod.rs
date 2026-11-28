@@ -177,6 +177,8 @@ pub fn queue_and_history(
         sort: Sort::Library,
         folders_first: true,
       }),
+      // `always_remove` is the small layout's list: there a click on a playlist plays it.
+      always_remove,
       &mut state.folders,
       &mut state.opens,
       commands,
