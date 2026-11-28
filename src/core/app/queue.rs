@@ -31,6 +31,19 @@ impl App {
   /// else is pushed onto [`Self::native_queue`]. Returns whether the track was
   /// queued locally or the external queue request was dispatched.
   pub fn add_track_to_native_queue(&mut self, track: TrackInfo) -> bool {
+    self.queue_track(track, false)
+  }
+
+  /// [`Self::add_track_to_native_queue`] at the front: the track plays before
+  /// everything already queued. Refused the same ways. A Spotify track on an
+  /// external Connect device still goes to the end of Spotify's own queue,
+  /// which has no front insert.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn queue_next(&mut self, track: TrackInfo) -> bool {
+    self.queue_track(track, true)
+  }
+
+  fn queue_track(&mut self, track: TrackInfo, front: bool) -> bool {
     // Music keeps its own queue, which spotatui can't reach.
     if self.apple_music_owns_playback() {
       self.set_status_message(self.strings().status.app.music_cannot_queue, 4);
@@ -63,13 +76,11 @@ impl App {
       return false;
     }
     let name = track.display_name(self.strings()).to_owned();
-    self.native_queue.push(track);
+    let position = if front { 0 } else { self.native_queue.len() };
+    self.native_queue.insert(position, track);
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
-    info!(
-      "queued {uri} at position {} of the native queue",
-      self.native_queue.len()
-    );
+    info!("queued {uri} at position {position} of the native queue");
     self.set_status_message(self.strings().status.app.queued(&name), 3);
     // Keep the Spotify mirror queue ([`Self::queue`]) current while a native
     // Spotify context is playing: it is the snapshot source for the resume
@@ -518,6 +529,35 @@ mod tests {
       !app.librespot_playing_is_stray(),
       "the transferred track would be re-paused on every Playing event"
     );
+  }
+
+  #[test]
+  fn queue_next_goes_before_what_is_queued_and_the_add_goes_after() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    let uri = |t: &TrackInfo| t.uri.clone().unwrap_or_default();
+    assert!(app.add_track_to_native_queue(queue_track(Some("file:///a.mp3"), "A")));
+    assert!(app.queue_next(queue_track(Some("file:///b.mp3"), "B")));
+    assert!(app.add_track_to_native_queue(queue_track(Some("file:///c.mp3"), "C")));
+    assert!(app.queue_next(queue_track(Some("file:///d.mp3"), "D")));
+    let order: Vec<String> = app.native_queue.iter().map(uri).collect();
+    assert_eq!(
+      order,
+      [
+        "file:///d.mp3",
+        "file:///b.mp3",
+        "file:///a.mp3",
+        "file:///c.mp3"
+      ]
+    );
+  }
+
+  #[test]
+  fn queue_next_refuses_a_track_without_a_uri() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    assert!(!app.queue_next(queue_track(None, "Nameless")));
+    assert!(app.native_queue.is_empty());
   }
 
   #[cfg(feature = "streaming")]
