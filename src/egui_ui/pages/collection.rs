@@ -1246,12 +1246,13 @@ fn popups(
               close = true;
             }
             // A playlist opened from a link or a search can be followed from its page.
-            if view.kind == Kind::Playlist && !in_library(snapshot, &view.key) {
-              if more_row(ui, Icon::Heart, "Follow") {
-                let id = view.key.rsplit(':').next().unwrap_or(&view.key).to_owned();
-                commands.push(Command::act(Action::FollowPlaylist(id)));
-                close = true;
-              }
+            if view.kind == Kind::Playlist
+              && !in_library(snapshot, &view.key)
+              && more_row(ui, Icon::Heart, "Follow")
+            {
+              let id = view.key.rsplit(':').next().unwrap_or(&view.key).to_owned();
+              commands.push(Command::act(Action::FollowPlaylist(id)));
+              close = true;
             }
             // Rename, Edit description and Delete (Remove from library for a playlist that is
             // not the user's own), for a playlist of the library; the dialogs are the shell's.
