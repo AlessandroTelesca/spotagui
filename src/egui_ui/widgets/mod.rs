@@ -7,6 +7,7 @@ pub mod dnd;
 pub mod icons;
 mod kbd;
 pub mod prefs;
+pub mod reorder;
 mod row;
 pub mod select;
 mod slider;

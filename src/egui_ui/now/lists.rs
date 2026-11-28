@@ -7,6 +7,7 @@ use crate::egui_ui::link::Command;
 use crate::egui_ui::menu::{self, Member, Place, Subject};
 use crate::egui_ui::model::{Card, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
+use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
 use crate::egui_ui::widgets::{dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT};
 use eframe::egui::style::ScrollStyle;
@@ -19,6 +20,12 @@ const END_PADDING: i8 = 10;
 /// The thumb's width and its distance from the column's edge.
 const THUMB: f32 = 6.0;
 const THUMB_EDGE: f32 = 1.0;
+
+/// The name the queue's rows carry as the list they came from.
+const QUEUE: &str = "queue";
+/// A drag this close to the top or bottom of the queue scrolls it.
+const EDGE: f32 = 36.0;
+const EDGE_SPEED: f32 = 14.0;
 
 const HISTORY_TIP: &str = "Play it · middle click adds it to the queue";
 
@@ -86,6 +93,8 @@ struct Rows<'a> {
   len: usize,
   /// Clicks select (and a double click plays); off, a click plays at once (the small layout).
   multi: bool,
+  /// The list the rows can be dragged around in, and how many of its first rows can move.
+  reorder: Option<(&'static str, usize)>,
   row: &'a dyn Fn(usize) -> Option<TrackRow>,
 }
 
@@ -168,18 +177,28 @@ impl Rows<'_> {
       self.click(ctx, Mode::Replace, index);
     }
     dnd::drag_source(&result.response, || {
-      let rows: Vec<TrackRow> = self
-        .selected(ctx)
-        .into_iter()
-        .filter_map(|at| (self.row)(at))
-        .collect();
-      dnd::Tracks::of_rows(rows.iter().filter_map(|row| {
+      let selected = self.selected(ctx);
+      let rows: Vec<TrackRow> = selected.iter().filter_map(|&at| (self.row)(at)).collect();
+      let mut tracks = dnd::Tracks::of_rows(rows.iter().filter_map(|row| {
         Some((
           row.uri.as_deref()?,
           row.title.as_str(),
           row.image_url.as_deref(),
         ))
-      }))
+      }));
+      // A list that reorders can be dragged by rows no playlist takes (a local file).
+      if let (Some((list, movable)), Some(first)) = (self.reorder, rows.first()) {
+        let held = tracks
+          .get_or_insert_with(|| dnd::Tracks::one("", &first.title, first.image_url.as_deref()));
+        if selected.iter().all(|&at| at < movable) {
+          held.from = Some(dnd::Origin {
+            list,
+            rows: selected.clone(),
+          });
+        }
+        held.uris.retain(|uri| !uri.is_empty());
+      }
+      tracks
     });
   }
 
@@ -260,11 +279,13 @@ pub fn queue(
     owner: Id::unique("select-queue"),
     len: queue.len(),
     multi: !always_remove,
+    reorder: Some((QUEUE, queue.native.len())),
     row: &|at| queue.row(at),
   };
   select::sync(ui.ctx(), rows.owner, |at, uri| rows.key(at) == uri);
   let area = ui.available_rect_before_wrap();
   let mut over_row = false;
+  let mut drop = Reorder::new(ui, area, queue.native.len());
   list(
     ui,
     "now-queue",
@@ -290,6 +311,7 @@ pub fn queue(
       );
       over_row |= result.response.contains_pointer();
       rows.pointer(ui, i, &row, &result);
+      drop.row(ui, palette, i, result.response.rect);
       if matches!(rows.clicked(ui, i, &result), Click::Play) {
         out.extend(play_queue_item(&row, i));
       }
@@ -322,6 +344,120 @@ pub fn queue(
     },
   );
   rows.frame(ui, area, over_row);
+  out.extend(drop.finish(ui, &queue.native));
+}
+
+/// A drag of queue rows over the queue: the insertion line, the edge scroll and, on release,
+/// the moves. Only the app's own queue (the first `movable` rows) reorders: Spotify's has no
+/// move call.
+struct Reorder {
+  rows: Option<Vec<usize>>,
+  movable: usize,
+  area: egui::Rect,
+  pointer: Option<egui::Pos2>,
+  /// The line as of the last frame (what is drawn), and as the pointer puts it now.
+  shown: Option<usize>,
+  now: Option<usize>,
+  scrolled: bool,
+}
+
+impl Reorder {
+  fn new(ui: &Ui, area: egui::Rect, movable: usize) -> Reorder {
+    let rows = dnd::payload(ui.ctx())
+      .and_then(|tracks| tracks.from.clone())
+      .filter(|from| from.list == QUEUE)
+      .map(|from| from.rows);
+    Reorder {
+      shown: rows
+        .as_ref()
+        .and_then(|_| ui.data(|data| data.get_temp(Id::unique("queue-gap")))),
+      rows,
+      movable,
+      area,
+      pointer: ui.input(|input| input.pointer.hover_pos()),
+      now: None,
+      scrolled: false,
+    }
+  }
+
+  /// Row `i` at `rect`: finds the line under the pointer, draws it where the last frame found
+  /// it, and scrolls when the pointer is at the list's edge.
+  fn row(&mut self, ui: &Ui, palette: &Palette, i: usize, rect: egui::Rect) {
+    let (Some(rows), Some(pointer)) = (&self.rows, self.pointer) else {
+      return;
+    };
+    if pointer.y >= rect.top() && pointer.y < rect.bottom() {
+      let gap = reorder::gap_over(i, pointer.y > rect.center().y);
+      self.now = Some(gap.min(self.movable));
+    }
+    let gap = self
+      .shown
+      .filter(|&gap| !reorder::is_noop(self.movable, rows, gap));
+    let y = match gap {
+      Some(gap) if gap == i && i < self.movable => Some(rect.top()),
+      Some(gap) if gap == self.movable && i + 1 == self.movable => Some(rect.bottom()),
+      _ => None,
+    };
+    if let Some(y) = y {
+      let line = egui::Stroke::new(2.0, palette.accent);
+      ui.painter().hline(rect.x_range(), y, line);
+      ui.painter()
+        .circle_filled(egui::pos2(rect.left() + 3.0, y), 3.5, palette.accent);
+    }
+    if !self.scrolled {
+      self.scrolled = true;
+      let dy = reorder::edge_scroll(
+        pointer.y - self.area.top(),
+        self.area.height(),
+        EDGE,
+        EDGE_SPEED,
+      );
+      if dy != 0.0 && self.area.x_range().contains(pointer.x) {
+        ui.scroll_with_delta(vec2(0.0, dy));
+        ui.ctx().request_repaint();
+      }
+    }
+  }
+
+  /// The end of the frame: remembers the line for the next one, and on release sends the moves.
+  fn finish(self, ui: &Ui, native: &[crate::core::plugin_api::TrackInfo]) -> Vec<Command> {
+    let id = Id::unique("queue-gap");
+    let Some(rows) = self.rows else {
+      ui.data_mut(|data| data.remove::<usize>(id));
+      return Vec::new();
+    };
+    ui.data_mut(|data| match self.now {
+      Some(gap) => {
+        data.insert_temp(id, gap);
+      }
+      None => data.remove::<usize>(id),
+    });
+    let released = ui.input(|input| input.pointer.any_released());
+    let (true, Some(gap)) = (released, self.now) else {
+      return Vec::new();
+    };
+    ui.data_mut(|data| data.remove::<usize>(id));
+    move_commands(native, &rows, gap)
+  }
+}
+
+/// The moves a drop of `rows` (ascending) at `gap` sends for the app's own queue.
+pub fn move_commands(
+  native: &[crate::core::plugin_api::TrackInfo],
+  rows: &[usize],
+  gap: usize,
+) -> Vec<Command> {
+  reorder::plan(native.len(), rows, gap)
+    .into_iter()
+    .filter_map(|step| {
+      let uri = native.get(step.item)?.uri.clone()?;
+      Some(Command::act(Action::MoveQueueItem {
+        uri,
+        from: step.from,
+        to: step.to,
+      }))
+    })
+    .collect()
 }
 
 pub fn history(
@@ -338,6 +474,7 @@ pub fn history(
     owner: Id::unique("select-history"),
     len: history.len(),
     multi,
+    reorder: None,
     row: &|at| history.row(at),
   };
   select::sync(ui.ctx(), rows.owner, |at, uri| rows.key(at) == uri);
@@ -565,5 +702,178 @@ mod tests {
   fn a_secondary_click_opens_the_menu_on_every_queue_row() {
     let opened: Vec<bool> = (0..7).map(right_click_opens_a_menu).collect();
     assert_eq!(opened, [true; 7]);
+  }
+
+  #[test]
+  fn dropping_queue_rows_sends_one_move_per_row_that_has_to_move() {
+    let native: Vec<_> = (0..5).map(|n| demo::track("Song", "Artist", n)).collect();
+    let uri = |n: usize| native[n].uri.clone().unwrap();
+    assert_eq!(
+      move_commands(&native, &[0], 3),
+      vec![Command::act(Action::MoveQueueItem {
+        uri: uri(0),
+        from: 0,
+        to: 2
+      })]
+    );
+    assert!(
+      move_commands(&native, &[1, 2], 2).is_empty(),
+      "inside itself"
+    );
+    let two = move_commands(&native, &[0, 1], 5);
+    assert_eq!(two.len(), 2);
+  }
+
+  /// A headless queue column driven by pointer events and held keys.
+  struct QueueRig {
+    ctx: egui::Context,
+    view: Snapshot,
+    time: f64,
+    modifiers: egui::Modifiers,
+    reported: egui::Modifiers,
+    out: Vec<Command>,
+  }
+
+  impl QueueRig {
+    fn new() -> QueueRig {
+      let ctx = egui::Context::default();
+      crate::egui_ui::style::install(&ctx);
+      QueueRig {
+        ctx,
+        view: Snapshot {
+          queue: std::sync::Arc::new(demo::queue()),
+          ..Snapshot::default()
+        },
+        time: 1.0,
+        modifiers: egui::Modifiers::NONE,
+        reported: egui::Modifiers::NONE,
+        out: Vec::new(),
+      }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+      use eframe::egui::{pos2, RawInput, Rect};
+      self.time += 0.1;
+      let changed = std::mem::replace(&mut self.reported, self.modifiers) != self.modifiers;
+      let events: Vec<_> = changed
+        .then_some(egui::Event::ModifiersChanged(self.modifiers))
+        .into_iter()
+        .chain(events)
+        .collect();
+      let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 600.0))),
+        time: Some(self.time),
+        events,
+        ..Default::default()
+      };
+      let view = &self.view;
+      let out = &mut self.out;
+      self
+        .ctx
+        .run_ui(input, |ui| {
+          let mut opens = Vec::new();
+          queue(
+            ui,
+            view,
+            &Covers::off(),
+            &Palette::NEUTRAL,
+            false,
+            out,
+            &mut opens,
+          );
+        })
+        .textures_delta
+        .clear();
+    }
+
+    fn at(row: usize) -> egui::Pos2 {
+      egui::pos2(
+        120.0,
+        6.0 + row as f32 * crate::egui_ui::widgets::ROW_HEIGHT + 20.0,
+      )
+    }
+
+    fn click(&mut self, row: usize, modifiers: egui::Modifiers) {
+      let pos = Self::at(row);
+      self.modifiers = modifiers;
+      let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+      };
+      self.frame(vec![]);
+      self.frame(vec![egui::Event::PointerMoved(pos)]);
+      self.frame(vec![]);
+      self.frame(vec![button(true)]);
+      self.frame(vec![button(false)]);
+      self.frame(vec![]);
+      self.modifiers = egui::Modifiers::NONE;
+    }
+
+    fn picked(&self) -> Vec<usize> {
+      let order: Vec<usize> = (0..self.view.queue.len()).collect();
+      select::with(&self.ctx, |selection| {
+        selection.ordered(Id::unique("select-queue"), &order)
+      })
+    }
+  }
+
+  #[test]
+  fn a_click_in_the_queue_selects_and_ctrl_and_shift_extend_without_playing() {
+    use egui::Modifiers as M;
+    let mut rig = QueueRig::new();
+    rig.click(1, M::NONE);
+    rig.click(3, M::COMMAND);
+    assert_eq!(rig.picked(), [1, 3]);
+    rig.click(4, M::SHIFT);
+    assert_eq!(rig.picked(), [3, 4]);
+    assert!(rig.out.is_empty(), "a click only selects: {:?}", rig.out);
+  }
+
+  #[test]
+  fn dragging_a_selected_queue_row_carries_every_selected_row_and_where_they_came_from() {
+    use egui::Modifiers as M;
+    let mut rig = QueueRig::new();
+    rig.click(0, M::NONE);
+    rig.click(2, M::COMMAND);
+    let start = QueueRig::at(2);
+    let button = |pressed, pos| egui::Event::PointerButton {
+      pos,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: M::NONE,
+    };
+    rig.frame(vec![egui::Event::PointerMoved(start)]);
+    rig.frame(vec![button(true, start)]);
+    let away = QueueRig::at(3);
+    rig.frame(vec![egui::Event::PointerMoved(away)]);
+    rig.frame(vec![egui::Event::PointerMoved(away + vec2(0.0, 4.0))]);
+    let carried = dnd::payload(&rig.ctx).expect("dragging");
+    assert_eq!(carried.ghost_text(), "2 tracks");
+    assert_eq!(
+      carried.from,
+      Some(dnd::Origin {
+        list: QUEUE,
+        rows: vec![0, 2]
+      })
+    );
+    // Released over the lower half of row 4: the rows gather there, in order.
+    let drop = QueueRig::at(4) + vec2(0.0, 12.0);
+    rig.frame(vec![egui::Event::PointerMoved(drop)]);
+    rig.frame(vec![egui::Event::PointerMoved(drop + vec2(0.0, 1.0))]);
+    rig.frame(vec![button(false, drop)]);
+    let moves: Vec<_> = rig
+      .out
+      .iter()
+      .filter_map(|command| match command {
+        Command::Act(action) => match &**action {
+          Action::MoveQueueItem { from, to, .. } => Some((*from, *to)),
+          _ => None,
+        },
+        _ => None,
+      })
+      .collect();
+    assert!(!moves.is_empty(), "the drop sent moves: {:?}", rig.out);
   }
 }

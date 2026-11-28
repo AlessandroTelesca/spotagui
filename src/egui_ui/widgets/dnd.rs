@@ -34,6 +34,16 @@ pub struct Tracks {
   pub label: String,
   /// The cover of the first track, for the ghost.
   pub image_url: Option<String>,
+  /// Where the rows were dragged from, when their own list can reorder them.
+  pub from: Option<Origin>,
+}
+
+/// The rows a drag took out of a list that can reorder them (the native queue).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+  pub list: &'static str,
+  /// The rows' indices, ascending.
+  pub rows: Vec<usize>,
 }
 
 impl Tracks {
@@ -42,6 +52,7 @@ impl Tracks {
       uris: vec![uri.to_owned()],
       label: title.to_owned(),
       image_url: image_url.map(str::to_owned),
+      from: None,
     }
   }
 
@@ -63,9 +74,17 @@ impl Tracks {
     tracks
   }
 
+  /// How many rows are dragged (the tracks a playlist could take can be fewer).
+  pub fn count(&self) -> usize {
+    self
+      .from
+      .as_ref()
+      .map_or(self.uris.len(), |from| from.rows.len())
+  }
+
   /// The ghost's text.
   pub fn ghost_text(&self) -> String {
-    match self.uris.len() {
+    match self.count() {
       1 => self.label.clone(),
       n => format!("{n} tracks"),
     }

@@ -111,6 +111,8 @@ pub fn track_row(
             .font(style::medium(13.3))
             .color(palette.text),
         )
+        // A label that can be selected takes the click and the drag from the row.
+        .selectable(false)
         .truncate(),
       );
       ui.add(
@@ -119,6 +121,7 @@ pub fn track_row(
             .font(style::regular(11.9))
             .color(palette.text_2),
         )
+        .selectable(false)
         .truncate(),
       );
     },

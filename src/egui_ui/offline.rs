@@ -516,6 +516,13 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
         queue.spotify.items.remove(*position - queue.native.len());
       }
     }
+    Action::MoveQueueItem { from, to, .. } => {
+      let queue = Arc::make_mut(&mut snapshot.queue);
+      if *from < queue.native.len() && *to < queue.native.len() {
+        let moved = queue.native.remove(*from);
+        queue.native.insert(*to, moved);
+      }
+    }
     Action::PlayQueueItem { position, .. } => {
       let row = snapshot.queue.row(*position).and_then(|row| row.track);
       if let Some(track) = row {
