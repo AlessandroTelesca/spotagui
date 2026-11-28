@@ -464,6 +464,10 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
         liked.insert(id);
       }
     }
+    // The engine answers with its own toast; offline there is only this stand-in.
+    Action::AddTrackToPlaylist { .. } => {
+      Arc::make_mut(&mut snapshot.status).message = Some("Added to playlist".to_owned());
+    }
     Action::RemoveTrackFromPlaylist {
       playlist, position, ..
     } => {

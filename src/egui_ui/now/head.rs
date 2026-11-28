@@ -176,10 +176,12 @@ pub fn playing_from(ui: &mut Ui, view: &Snapshot, palette: &Palette, opens: &mut
   job.append("Playing from ", 0.0, faint(palette.text_3));
   job.append(&from.name, 0.0, faint(palette.text_2));
   let response = ui
-    .add_sized(
+    .allocate_ui_with_layout(
       vec2(ui.available_width(), FROM_LINE),
-      egui::Label::new(job).truncate().sense(Sense::click()),
+      Layout::left_to_right(egui::Align::Center),
+      |ui| ui.add(egui::Label::new(job).truncate().sense(Sense::click())),
     )
+    .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
     .on_hover_text(format!("Playing from {}", from.name));
   if response.clicked() {

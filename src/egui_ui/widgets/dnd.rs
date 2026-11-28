@@ -64,11 +64,6 @@ pub fn drag_source(response: &Response, make: impl FnOnce() -> Option<Tracks>) {
   }
 }
 
-/// A drag of tracks is in progress.
-pub fn is_dragging(ctx: &Context) -> bool {
-  egui::DragAndDrop::has_payload_of_type::<Tracks>(ctx)
-}
-
 /// The tracks being dragged.
 pub fn payload(ctx: &Context) -> Option<Arc<Tracks>> {
   egui::DragAndDrop::payload::<Tracks>(ctx)

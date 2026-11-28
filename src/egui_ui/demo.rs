@@ -209,9 +209,11 @@ pub fn queue() -> QueueView {
 }
 
 pub fn history() -> HistoryView {
-  HistoryView {
-    tracks: (30..80).map(nth).collect(),
-  }
+  // The playing track was played last, so the window can look its album up (the engine's
+  // playback view carries no album id).
+  let mut tracks = vec![playlist_page().tracks.swap_remove(0)];
+  tracks.extend((30..80).map(nth));
+  HistoryView { tracks }
 }
 
 /// How many differently coloured demo covers there are (`cover_url(0..COVERS)`).
@@ -709,7 +711,7 @@ mod tests {
     assert_eq!(pages.load::<QueueView>(&PageKey::Queue).unwrap().len(), 30);
     assert_eq!(
       pages.load::<HistoryView>(&PageKey::History).unwrap().len(),
-      50
+      51
     );
     assert_eq!(devices().len(), 4);
     assert_eq!(pages.load::<HomeView>(&PageKey::Home), Some(home()));
