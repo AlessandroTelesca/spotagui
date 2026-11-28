@@ -21,7 +21,7 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 | `lyrics_offset_ms` | 0 | lyrics timing nudge (positive shows lyrics later); the engine keeps a nudge of its own that this window never touches |
 | `viz_style` | `bars` | visualizer page style (`bars` or `glow`) |
 | `viz_smoothing` | `medium` | how calmly the visualizer follows the music: `off`, `low`, `medium` (the mock's constants), `high`; lenient (a damaged value reads as `medium`) |
-| `max_volume` | 100 | the top of the volume slider as a percent of the engine volume (10..100, clamped on use, a damaged value reads 100); mirrored into `volume::cap()` by the handle, see [player-bar](player-bar.md) |
+| `max_volume` | 100 | the maximum volume in percent (10..100, clamped on use, a damaged value reads 100); mirrored into `volume::user_cap()` by the handle, which also pushes the output gain to the players; see [player-bar](player-bar.md) |
 | `scroll_percent` | 100 | wheel scroll speed in percent of 108 points a notch (50..300, clamped, a damaged value reads 100); `style::sync_scroll` applies it to egui's `line_scroll_speed` each frame the bar draws |
 | `party_name` | empty | the name a guest joined a party with. *Why:* the engine has no display name of its own (its terminal and web frontends ask each time) |
 | `window_size` | none | inner size in points the last time the window was normal; no position, because Wayland has none |

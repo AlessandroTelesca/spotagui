@@ -6,7 +6,10 @@ use eframe::egui::epaint::Shape;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use std::sync::Arc;
 
-const SCREEN: egui::Vec2 = egui::vec2(900.0, 3000.0);
+/// The window the stacked harness draws on: tall, so every row is on screen.
+const TALL: egui::Vec2 = egui::vec2(900.0, 3000.0);
+/// The window the modal tests use.
+const WINDOW: egui::Vec2 = egui::vec2(1200.0, 750.0);
 
 fn flags(words: &[&str]) -> Vec<String> {
   words.iter().map(|word| (*word).to_owned()).collect()
@@ -34,8 +37,11 @@ struct Harness {
   closes: u32,
   /// Clicks that reached the 100 x 50 button drawn under the sheet at the window's top left.
   under_clicks: u32,
-  /// The clock the frames run on, so a slide can finish.
+  /// The clock the frames run on.
   time: f64,
+  /// The window size, and whether the modal itself is drawn (else every tab stacked, no chrome).
+  screen: egui::Vec2,
+  modal: bool,
 }
 
 impl Harness {
@@ -61,13 +67,23 @@ impl Harness {
       closes: 0,
       under_clicks: 0,
       time: 0.0,
+      screen: TALL,
+      modal: false,
     }
+  }
+
+  /// The modal on a window of `screen`.
+  fn modal(view: Snapshot, screen: egui::Vec2) -> Harness {
+    let mut h = Harness::new(view);
+    h.screen = screen;
+    h.modal = true;
+    h
   }
 
   fn frame(&mut self, events: Vec<Event>) -> Out {
     self.time += 0.1;
     let input = RawInput {
-      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
       time: Some(self.time),
       events,
       ..Default::default()
@@ -87,7 +103,8 @@ impl Harness {
         folders_first: true,
         resolved: self.resolved,
       };
-      out = show(
+      let draw = if self.modal { show } else { show_stacked };
+      out = draw(
         ui.ctx(),
         &self.view,
         &mut self.state,
@@ -161,49 +178,124 @@ fn choice_value(view: &Snapshot, id: &str) -> String {
   }
 }
 
+/// Every row the old single sheet had (its visible names) and the tab it now lives on.
+fn placement(view: &Snapshot) -> Vec<(String, Tab)> {
+  let name = |row: &Option<SettingRow>| row.as_ref().unwrap().name.clone();
+  let row = |id: &str| view.settings.row(id).unwrap().name.clone();
+  vec![
+    (row(soloist::ENGINE), Tab::Playback),
+    (row(soloist::BITRATE), Tab::Playback),
+    ("Maximum volume".into(), Tab::Audio),
+    (name(&view.prefs.normalize_volume), Tab::Audio),
+    (name(&view.prefs.audio_cache), Tab::Audio),
+    ("Dynamic colouring".into(), Tab::Appearance),
+    ("Default visualizer".into(), Tab::Appearance),
+    ("Visualizer smoothing".into(), Tab::Appearance),
+    ("Lyrics timing".into(), Tab::Appearance),
+    ("Scroll speed".into(), Tab::Appearance),
+    ("Folders first".into(), Tab::Library),
+    ("Keyboard shortcuts".into(), Tab::Keyboard),
+    ("Covers".into(), Tab::Advanced),
+    ("Library data".into(), Tab::Advanced),
+    (name(&view.prefs.song_count), Tab::Advanced),
+    (name(&view.prefs.discord), Tab::Advanced),
+    ("spotagui".into(), Tab::Advanced),
+  ]
+}
+
 #[test]
-fn the_sheet_has_the_mocks_sections_and_the_rows_the_views_carry() {
+fn every_row_of_the_old_sheet_is_on_exactly_the_tab_it_was_given() {
   let mut h = Harness::new(snapshot(&[]));
   h.settle();
+  // The tab names stand in the stacked column as "[Name]": a row belongs to the last one above it.
+  let tab_at = |y: f32| {
+    Tab::ALL
+      .into_iter()
+      .filter(|tab| h.text(&format!("[{}]", tab.name())).unwrap().top() <= y)
+      .last()
+      .unwrap()
+  };
+  for (name, tab) in placement(&h.view) {
+    let at = h
+      .text(&name)
+      .unwrap_or_else(|| panic!("{name:?} is on no tab: {:?}", h.texts));
+    assert_eq!(tab_at(at.top()), tab, "{name:?}");
+  }
   for wanted in [
-    "Preferences",
-    "Playback",
-    "Cache",
-    "Appearance",
-    "Dynamic colouring",
     "Playlist first",
-    "Default visualizer",
     "Bars",
     "Glow",
-    "Lyrics timing",
-    "Sharing",
-    "Keys",
-    "Keyboard shortcuts",
     "Show cheat sheet",
+    "Storage",
+    "Sharing",
+    "About",
   ] {
     assert!(h.has(wanted), "missing {wanted:?} in {:?}", h.texts);
   }
-  for row in [&h.view.prefs.song_count, &h.view.prefs.discord] {
-    let name = &row.as_ref().unwrap().name;
-    assert!(h.has(name), "missing {name:?}");
+}
+
+#[test]
+fn the_modal_shows_the_title_the_tab_list_and_only_the_selected_tabs_rows() {
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
+  h.settle();
+  assert!(h.has("Preferences"));
+  for tab in Tab::ALL {
+    assert!(h.has(tab.name()), "the tab list lacks {}", tab.name());
   }
-  // The sections come in the mock's order, top to bottom.
-  let y = |text: &str| h.text(text).unwrap().top();
-  assert!(y("Playback") < y("Cache"));
-  assert!(y("Cache") < y("Appearance"));
-  assert!(y("Appearance") < y("Sharing"));
-  assert!(y("Sharing") < y("Keys"));
+  assert!(h.has("Player"), "opens on Playback");
+  assert!(!h.has("Dynamic colouring"));
+  let at = h.text("Appearance").unwrap().center();
+  h.click(at);
+  assert_eq!(h.state.tab, Tab::Appearance);
+  assert!(h.has("Dynamic colouring") && h.has("Default visualizer"));
+  assert!(!h.has("Player"));
+  let at = h.text("Advanced").unwrap().center();
+  h.click(at);
+  assert!(h.has("Covers") && h.has("Library data"));
+}
+
+#[test]
+fn the_modal_remembers_the_tab_and_each_tabs_scroll_while_closed_and_reopened() {
+  let mut h = Harness::modal(snapshot(&["soloist", "installed", "key", "paired"]), WINDOW);
+  h.settle();
+  let at = h.text("Advanced").unwrap().center();
+  h.click(at);
+  h.state.close(&h.ctx);
+  h.state.open(&h.ctx);
+  h.settle();
+  assert_eq!(h.state.tab, Tab::Advanced, "opens on the last tab");
+  assert!(h.has("Covers"));
+  // Playback is taller than the modal: scroll it, leave and come back.
+  let at = h.text("Playback").unwrap().center();
+  h.click(at);
+  let scrolled = |h: &mut Harness| {
+    h.frame(vec![Event::PointerMoved(Pos2::new(800.0, 400.0))]);
+    h.frame(vec![Event::MouseWheel {
+      source: eframe::egui::MouseWheelSource::Wheel,
+      unit: eframe::egui::MouseWheelUnit::Point,
+      delta: eframe::egui::vec2(0.0, -300.0),
+      modifiers: Modifiers::NONE,
+      phase: eframe::egui::TouchPhase::Move,
+    }]);
+    h.settle();
+  };
+  assert!(h.has("Player"));
+  scrolled(&mut h);
+  assert!(!h.has("Player"), "the tab scrolled");
+  let at = h.text("Library").unwrap().center();
+  h.click(at);
+  assert!(h.has("Folders first"));
+  let at = h.text("Playback").unwrap().center();
+  h.click(at);
+  h.settle();
+  assert!(!h.has("Player"), "Playback is still scrolled");
 }
 
 #[test]
 fn a_closed_sheet_draws_nothing_and_asks_for_nothing() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
   h.state.close(&h.ctx);
-  // The slide out takes 0.28 s; a real window keeps drawing frames until it is done.
-  for _ in 0..5 {
-    h.frame(vec![]);
-  }
   let out = h.frame(vec![]);
   assert!(h.texts.is_empty());
   assert!(out.commands.is_empty() && out.asked.is_empty() && !out.close);
@@ -330,7 +422,7 @@ fn a_click_on_glow_asks_for_the_glow_style_and_on_bars_for_bars() {
 }
 
 #[test]
-fn the_cheat_sheet_button_asks_the_window_for_its_sheet_and_the_x_asks_to_close() {
+fn the_cheat_sheet_button_asks_the_window_for_its_sheet() {
   let mut h = Harness::new(snapshot(&[]));
   h.settle();
   let button = h.text("Show cheat sheet").unwrap().center();
@@ -354,24 +446,6 @@ fn the_cheat_sheet_button_asks_the_window_for_its_sheet_and_the_x_asks_to_close(
     asked.extend(h.frame(events).asked);
   }
   assert_eq!(asked, vec![Cmd::Cheat]);
-  // The X sits at the top right of the sheet: 24 in, 20 down, a 34 point circle.
-  let x = Pos2::new(SCREEN.x - 24.0 - 17.0, 20.0 + 17.0);
-  let mut closed = false;
-  let button = |pressed| Event::PointerButton {
-    pos: x,
-    button: PointerButton::Primary,
-    pressed,
-    modifiers: Modifiers::NONE,
-  };
-  for events in [
-    vec![Event::PointerMoved(x)],
-    vec![button(true)],
-    vec![button(false)],
-    vec![],
-  ] {
-    closed |= h.frame(events).close;
-  }
-  assert!(closed);
 }
 
 #[test]
@@ -464,7 +538,7 @@ fn a_row_the_engine_marks_unmet_is_off_and_shows_its_hint() {
   let at = h.text("Needs a Spotify session").unwrap();
   // Clicking where its switch is changes nothing.
   assert!(h
-    .click(Pos2::new(SCREEN.x - 24.0 - 20.0, at.top() - 16.0))
+    .click(Pos2::new(STACKED_WIDTH - 20.0, at.top() - 16.0))
     .is_empty());
 }
 
@@ -640,60 +714,26 @@ fn the_cache_section_has_the_mocks_covers_and_library_rows_with_their_caps() {
   assert!(h.has("Cache size: 14.0 MB of at most 64 MB."));
   let y = |text: &str| h.text(text).unwrap().top();
   assert!(y("Covers") < y("Library data"));
-  assert!(y("Library data") < y("Streaming Audio Cache"));
+  // The engine's own cache switch is on the Playback tab, above the storage rows.
+  assert!(y("Streaming Audio Cache") < y("Covers"));
 }
 
 #[test]
-fn the_close_button_sits_in_the_sheets_top_right_corner() {
-  let mut h = Harness::new(snapshot(&[]));
+fn the_close_button_sits_in_the_title_bars_right_end() {
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
-  // `.closex`: right 14, top 14, 34 square, so its centre is 31 from the top and the right.
-  let corner = Pos2::new(SCREEN.x - 31.0, 31.0);
+  let rect = modal::geometry(Rect::from_min_size(Pos2::ZERO, WINDOW)).rect;
+  // 14 from the right edge, a 34 point button in the 56 high title bar.
+  let corner = Pos2::new(rect.right() - 14.0 - 17.0, rect.top() + modal::HEADER / 2.0);
   let mut closed = false;
   for events in [
     vec![Event::PointerMoved(corner)],
-    vec![Event::PointerButton {
-      pos: corner,
-      button: PointerButton::Primary,
-      pressed: true,
-      modifiers: Modifiers::NONE,
-    }],
-    vec![Event::PointerButton {
-      pos: corner,
-      button: PointerButton::Primary,
-      pressed: false,
-      modifiers: Modifiers::NONE,
-    }],
+    vec![press(corner, true)],
+    vec![press(corner, false)],
   ] {
     closed |= h.frame(events).close;
   }
   assert!(closed);
-}
-
-#[test]
-fn opening_again_scrolls_the_sheet_back_to_the_top() {
-  let mut h = Harness::new(snapshot(&[]));
-  h.settle();
-  let before = h.text("Preferences").unwrap().top();
-  h.frame(vec![Event::PointerMoved(Pos2::new(
-    SCREEN.x - 100.0,
-    300.0,
-  ))]);
-  h.frame(vec![Event::MouseWheel {
-    source: eframe::egui::MouseWheelSource::Wheel,
-    unit: eframe::egui::MouseWheelUnit::Point,
-    delta: eframe::egui::vec2(0.0, -400.0),
-    modifiers: Modifiers::NONE,
-    phase: eframe::egui::TouchPhase::Move,
-  }]);
-  h.settle();
-  h.state.close(&h.ctx);
-  for _ in 0..5 {
-    h.frame(vec![]);
-  }
-  h.state.open(&h.ctx);
-  h.settle();
-  assert_eq!(h.text("Preferences").unwrap().top(), before);
 }
 
 #[test]
@@ -704,7 +744,8 @@ fn the_top_bitrate_segment_reads_kbps_like_the_mock() {
   assert!(h.has("96") && h.has("160"));
 }
 
-const BESIDE: Pos2 = Pos2::new(300.0, 400.0);
+/// Left of the centred 760 wide modal on a 1200 wide window, and above it.
+const BESIDE: Pos2 = Pos2::new(100.0, 400.0);
 const GEAR: Pos2 = Pos2::new(60.0, 35.0);
 
 fn press(at: Pos2, pressed: bool) -> Event {
@@ -718,7 +759,7 @@ fn press(at: Pos2, pressed: bool) -> Event {
 
 #[test]
 fn a_click_beside_the_sheet_closes_it_and_the_page_under_it_never_sees_the_click() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
   assert_eq!(h.closes, 0);
   h.click(BESIDE);
@@ -731,17 +772,17 @@ fn a_click_beside_the_sheet_closes_it_and_the_page_under_it_never_sees_the_click
 
 #[test]
 fn a_click_on_the_sheet_itself_does_not_close_it() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
   let title = h.text("Preferences").unwrap().center();
   h.click(title);
-  h.click(pos2(880.0, 1500.0));
+  h.click(Pos2::new(600.0, 400.0));
   assert_eq!(h.closes, 0);
 }
 
 #[test]
 fn a_closed_sheet_has_no_scrim_so_the_page_gets_its_clicks() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
   h.state.close(&h.ctx);
   h.settle();
@@ -752,7 +793,8 @@ fn a_closed_sheet_has_no_scrim_so_the_page_gets_its_clicks() {
 
 #[test]
 fn a_click_that_closes_a_dropdown_list_does_not_also_close_the_sheet() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
+  h.state.tab = Tab::Appearance;
   h.settle();
   let at = h.text("Playlist first").unwrap().center();
   h.click(at);
@@ -766,7 +808,8 @@ fn a_click_that_closes_a_dropdown_list_does_not_also_close_the_sheet() {
 
 #[test]
 fn a_press_on_the_sheet_released_beside_it_closes_nothing_and_acts_on_nothing() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
+  h.state.tab = Tab::Appearance;
   h.settle();
   let glow = h.text("Glow").unwrap().center();
   let mut commands = Vec::new();
@@ -786,7 +829,7 @@ fn a_press_on_the_sheet_released_beside_it_closes_nothing_and_acts_on_nothing() 
 
 #[test]
 fn while_the_key_field_is_edited_a_click_beside_the_sheet_only_leaves_the_field() {
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
   h.frame(vec![Event::PointerMoved(BESIDE)]);
   // The field has the focus when the press comes; the press takes it away.
@@ -840,7 +883,7 @@ fn the_smoothing_control_sits_on_its_labels_line_like_the_other_rows() {
 #[test]
 fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its_scrim() {
   use crate::egui_ui::keys::{self, Cmd};
-  let mut h = Harness::new(snapshot(&[]));
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
   h.settle();
   // The click lands on the scrim (it takes the focus there) and asks to close the sheet.
   h.click(BESIDE);
@@ -855,7 +898,7 @@ fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its
   for events in [vec![space(false)], vec![space(true)]] {
     h.time += 0.1;
     let input = RawInput {
-      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+      screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.screen)),
       time: Some(h.time),
       events,
       ..Default::default()
@@ -877,4 +920,114 @@ fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its
     output.textures_delta.clear();
   }
   assert_eq!(asked, vec![Cmd::PlayPause]);
+}
+
+#[test]
+fn at_the_narrowest_normal_window_no_control_wraps_under_its_label_on_any_tab() {
+  // 704 x 464: the smallest window that is still the normal layout.
+  let mut h = Harness::modal(snapshot(&[]), egui::vec2(704.0, 464.0));
+  h.state.tab = Tab::Appearance;
+  h.settle();
+  for (label, control) in [
+    ("Default visualizer", "Glow"),
+    ("Visualizer smoothing", "Low"),
+    ("Visualizer smoothing", "High"),
+    ("Dynamic colouring", "Playlist first"),
+  ] {
+    let (label, control) = (h.text(label).unwrap(), h.text(control).unwrap());
+    assert!(
+      (label.center().y - control.center().y).abs() < 30.0,
+      "the control wrapped under its label: {label:?} / {control:?}"
+    );
+    assert!(
+      control.right() <= 704.0 - 24.0,
+      "{control:?} leaves the modal"
+    );
+  }
+  h.state.tab = Tab::Audio;
+  h.settle();
+  let label = h.text("Maximum volume").unwrap();
+  let value = h.text("100 %").unwrap();
+  assert!(
+    (label.center().y - value.center().y).abs() < 40.0,
+    "{label:?} {value:?}"
+  );
+}
+
+#[test]
+fn on_the_small_layout_the_modal_is_the_whole_window_with_a_tab_row_and_every_tab_reachable() {
+  let mut h = Harness::modal(snapshot(&[]), egui::vec2(360.0, 640.0));
+  h.settle();
+  let title = h.text("Preferences").unwrap();
+  assert!(title.left() < 40.0 && title.top() < 56.0, "{title:?}");
+  let (playback, appearance) = (h.text("Playback").unwrap(), h.text("Appearance").unwrap());
+  assert!(
+    (playback.center().y - appearance.center().y).abs() < 1.0,
+    "a row of tabs"
+  );
+  assert!(h.has("Player"));
+  h.click(appearance.center());
+  assert_eq!(h.state.tab, Tab::Appearance);
+  assert!(h.has("Dynamic colouring"));
+}
+
+#[test]
+fn every_row_is_at_least_44_points_high_and_a_modal_row_keeps_its_description_under_the_name() {
+  let mut h = Harness::modal(snapshot(&[]), WINDOW);
+  h.state.tab = Tab::Appearance;
+  h.settle();
+  let (name, description) = (
+    h.text("Scroll speed").unwrap(),
+    h.text("How far a mouse wheel notch scrolls. A touchpad always follows the fingers.")
+      .unwrap(),
+  );
+  assert!(
+    description.top() > name.bottom() - 1.0,
+    "{name:?} {description:?}"
+  );
+  assert!(crate::egui_ui::widgets::prefs::ROW_MIN >= 44.0);
+}
+
+#[test]
+fn the_maximum_volume_row_says_how_the_cap_is_applied_per_engine() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  assert!(h
+    .texts
+    .iter()
+    .any(|(t, _)| t.starts_with("Lowers the real output.")));
+  assert!(!h
+    .texts
+    .iter()
+    .any(|(t, _)| t.starts_with("Applied by scaling")));
+  let mut h = Harness::new(snapshot(&["soloist", "installed", "key", "paired"]));
+  h.settle();
+  assert!(h
+    .texts
+    .iter()
+    .any(|(t, _)| t.starts_with("Applied by scaling the reported volume")));
+}
+
+#[test]
+fn escape_and_the_shells_close_rule_are_unchanged_by_the_tabs() {
+  // The shell closes the modal on Escape unless a text field or a list is active; the state it
+  // asks is the same one as before the tabs.
+  let ctx = Context::default();
+  let mut state = State::default();
+  state.open(&ctx);
+  assert!(!state.editing());
+  state.soloist = soloist::State::editing_with("typing");
+  assert!(state.editing());
+  state.close(&ctx);
+  assert!(!state.editing() && !state.open);
+}
+
+#[test]
+fn opening_on_a_tab_goes_there_whichever_tab_was_used_last() {
+  let ctx = Context::default();
+  let mut state = State::default();
+  state.tab = Tab::Advanced;
+  state.open_on(&ctx, Tab::Playback);
+  assert!(state.open);
+  assert_eq!(state.tab, Tab::Playback);
 }

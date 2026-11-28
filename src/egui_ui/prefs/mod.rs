@@ -1,13 +1,14 @@
-//! Preferences: the mock's right-hand sheet (`.sheet#prefs`, opened by the gear button and the
-//! "Open preferences" command, closed by its X or Escape). It lays the settings out in the mock's
-//! sections: Playback (the Soloist setup with the engine and its quality), Cache, Appearance and
-//! Keys, plus the integrations the engine has switches for. Every control writes at once through
-//! the same commands the rest of the window uses; nothing here reads or holds engine state, it
-//! draws what the snapshot's views say.
+//! Preferences: a centred modal (opened by the gear button and the "Open preferences" command,
+//! closed by its X, Escape or a click beside it) with a tab list at the left and the selected
+//! tab's rows at the right. The tabs ([`modal::Tab`]): Playback (the Soloist setup, quality),
+//! Audio (maximum volume, normalizing, the engine's cache), Appearance, Library, Keyboard and Advanced (storage,
+//! sharing, about). Every control writes at once through the same commands the rest of the
+//! window uses; nothing here reads or holds engine state, it draws what the snapshot's views say.
 
 pub mod audio;
 pub mod colour;
 mod dropdown;
+mod modal;
 
 use super::keys::Cmd;
 use super::link::Command;
@@ -15,7 +16,6 @@ use super::model::{RowValue, SettingRow, Snapshot};
 use super::nav::Page;
 use super::pages::{lyrics_sync, lyrics_timing};
 use super::settings::{Colouring, VizSmoothing, VizStyle};
-use super::shell::BAR_HEIGHT;
 use super::soloist;
 use super::style::{self, Palette};
 use super::theme::Resolved;
@@ -24,18 +24,16 @@ use super::widgets::{Icon, IconButton, Slide, Slider, Tone as ButtonTone};
 use crate::core::action::{Action, SettingInput};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, pos2, vec2, Area, Color32, Context, Frame, Id, LayerId, Margin, Order, PointerButton,
-  Popup, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+  self, vec2, Align, Area, Color32, Context, Frame, Id, LayerId, Layout, Margin, Order,
+  PointerButton, Popup, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
 };
+pub use modal::Tab;
 
-/// `.sheet`: `width:min(440px,100%)`, padding 20 24 28, sliding in over 0.28 s.
-const WIDTH: f32 = 440.0;
+/// The padding of a tab's rows from the modal's edge, on the wide form and the narrow one.
 const PAD_X: f32 = 24.0;
-const PAD_TOP: f32 = 20.0;
-const PAD_BOTTOM: f32 = 28.0;
-const SLIDE_SECONDS: f32 = 0.28;
+const PAD_X_NARROW: f32 = 16.0;
 
-/// What the sheet remembers between frames.
+/// What the modal remembers between frames.
 #[derive(Default)]
 pub struct State {
   pub open: bool,
@@ -46,8 +44,9 @@ pub struct State {
   /// spotagui's own caches: where they are and their caps. Set once at start.
   pub own: audio::Own,
   probe: audio::Probe,
-  /// The sheet's scroll goes back to the top on the next frame (it was just opened).
-  to_top: bool,
+  /// The tab shown; kept while the modal is closed, so it opens on the one last used. Each tab's
+  /// scroll area is its own, so each keeps its place too.
+  pub tab: Tab,
   /// A click that began beside the sheet while a list was open or the key field was edited:
   /// it belongs to them, so its release does not close the sheet.
   press_blocked: bool,
@@ -61,7 +60,6 @@ impl State {
       return;
     }
     self.open = true;
-    self.to_top = true;
     if self.demo {
       self.probe.set(audio::Sizes {
         librespot: Some(1_288_490_189),
@@ -73,6 +71,13 @@ impl State {
       self.probe.start(ctx, audio::Folders::engine(&self.own));
     }
     ctx.request_repaint();
+  }
+
+  /// Opens on `tab`: for the callers that know where the user must look (the Soloist notices
+  /// and the boot screen's link want the player setup, whichever tab was used last).
+  pub fn open_on(&mut self, ctx: &Context, tab: Tab) {
+    self.tab = tab;
+    self.open(ctx);
   }
 
   /// Closes the sheet; a key typed into the Soloist field does not outlive it.
@@ -192,7 +197,7 @@ pub fn facts<'a>(view: &'a Snapshot, page: &'a Page, resolved: Resolved) -> colo
   }
 }
 
-/// Draws the sheet over the window while it is open or sliding out.
+/// Draws the modal over the window while it is open.
 pub fn show(
   ctx: &Context,
   view: &Snapshot,
@@ -201,85 +206,68 @@ pub fn show(
   env: &Env,
 ) -> Out {
   let mut out = Out::default();
-  let t = ctx.animate_bool_with_time_and_easing(
-    Id::unique("prefs-slide"),
-    state.open,
-    SLIDE_SECONDS,
-    egui::emath::easing::cubic_in_out,
-  );
-  if t <= 0.0 && !state.open {
+  if !state.open {
     return out;
   }
   let screen = ctx.content_rect();
-  if state.open && outside_click(ctx, screen, state) {
+  if outside_click(ctx, screen, state) {
     out.close = true;
   }
-  let width = WIDTH.min(screen.width());
-  // The sheet fills the area above the bottom bar (`.sheet` sits in the mock's stage).
-  let height = screen.height() - BAR_HEIGHT;
-  // `transform: translateX(105%)` to `none`.
-  let x = screen.right() - width + (1.0 - t) * width * 1.05;
-  let frame = Frame::new().fill(palette.popup).shadow(Shadow {
-    offset: [-30, 0],
-    blur: 60,
-    spread: 0,
-    color: Color32::from_black_alpha(0xaa),
-  });
-  let sheet_id = Id::unique("prefs-sheet");
-  Area::new(sheet_id)
+  let geometry = modal::geometry(screen);
+  let rect = geometry.rect;
+  let radius: u8 = if geometry.full { 0 } else { 18 };
+  let frame = Frame::new()
+    .fill(palette.popup)
+    .corner_radius(radius)
+    .shadow(Shadow {
+      offset: [0, 40],
+      blur: 80,
+      spread: 0,
+      color: Color32::BLACK,
+    });
+  let modal_id = Id::unique("prefs-sheet");
+  Area::new(modal_id)
     .order(Order::Middle)
-    .fixed_pos(pos2(x, screen.top()))
+    .fixed_pos(rect.min)
     .constrain(false)
     .show(ctx, |ui| {
-      let shown = frame.show(ui, |ui| {
-        ui.set_width(width);
-        ui.set_min_height(height);
-        // The padding is inside the scrolling part, so the scroll bar sits at the sheet's edge.
-        let mut scroll = ScrollArea::vertical()
-          .id_salt("prefs-scroll")
-          .max_height(height)
-          .auto_shrink([false, false]);
-        if std::mem::take(&mut state.to_top) {
-          scroll = scroll.vertical_scroll_offset(0.0);
-        }
-        scroll.show(ui, |ui| {
-          let padding = Margin {
-            left: PAD_X as i8,
-            right: PAD_X as i8,
-            top: PAD_TOP as i8,
-            bottom: PAD_BOTTOM as i8,
-          };
-          Frame::new().inner_margin(padding).show(ui, |ui| {
-            ui.set_width(width - 2.0 * PAD_X);
-            content(ui, view, state, palette, env, &mut out);
-          });
-        });
+      frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        ui.set_min_size(rect.size());
+        ui.set_max_size(rect.size());
+        header(ui, palette, rect.width(), &mut out);
+        body(ui, view, state, palette, env, &geometry, &mut out);
       });
-      let rect = shown.response.rect;
-      ui.painter().vline(
-        rect.left() + 0.5,
-        rect.y_range(),
+      ui.painter().rect_stroke(
+        rect,
+        radius,
         Stroke::new(1.0, palette.hairline),
+        egui::StrokeKind::Inside,
       );
     });
-  // Clicking the scrim must not lift it over the sheet.
-  ctx.move_to_top(LayerId::new(Order::Middle, sheet_id));
+  // Clicking the scrim must not lift it over the modal.
+  ctx.move_to_top(LayerId::new(Order::Middle, modal_id));
   out
 }
 
-/// A window-sized layer under the sheet and over the window: a click that lands on it is a click
-/// beside the sheet, and the pages under it never see it. True when that click should close the
-/// sheet. It does not while a dropdown list was open at the start of the frame (the click is the
-/// list's own to close) or while the Soloist key field is being edited (the first click only
-/// leaves the field, as Escape does, so a typed key is not thrown away by a stray click). A press
-/// that began on the sheet (a slider drag) never counts: a click needs its press on the scrim.
+/// A window-sized layer under the modal and over the window: a click that lands on it is a click
+/// beside the modal, and the pages under it never see it. It dims the window. True when that
+/// click should close the modal. It does not while a dropdown list was open at the start of the
+/// frame (the click is the list's own to close) or while the Soloist key field is being edited
+/// (the first click only leaves the field, as Escape does, so a typed key is not thrown away by a
+/// stray click). A press that began on the modal (a slider drag) never counts: a click needs its
+/// press on the scrim.
 fn outside_click(ctx: &Context, screen: Rect, state: &mut State) -> bool {
   let busy = Popup::is_any_open(ctx) || state.editing();
   let scrim = Area::new(Id::unique("prefs-scrim"))
     .order(Order::Middle)
     .fixed_pos(screen.min)
     .constrain(false)
-    .show(ctx, |ui| ui.allocate_rect(screen, Sense::click()));
+    .show(ctx, |ui| {
+      ui.painter()
+        .rect_filled(screen, 0, Color32::from_black_alpha(0xa6));
+      ui.allocate_rect(screen, Sense::click())
+    });
   // The state of the list and the field at the press: the press itself closes the list and takes
   // the focus out of the field, before the release is seen.
   if scrim.inner.is_pointer_button_down_on() && !state.press_down {
@@ -289,82 +277,245 @@ fn outside_click(ctx: &Context, screen: Rect, state: &mut State) -> bool {
   scrim.inner.clicked_by(PointerButton::Primary) && !state.press_blocked
 }
 
-fn content(
+/// The title bar: "Preferences" and the close button, a hairline under it.
+fn header(ui: &mut Ui, palette: &Palette, width: f32, out: &mut Out) {
+  ui.allocate_ui_with_layout(
+    vec2(width, modal::HEADER),
+    Layout::left_to_right(Align::Center),
+    |ui| {
+      ui.add_space(24.0);
+      ui.label(
+        RichText::new("Preferences")
+          .font(style::serif(26.0))
+          .color(palette.text),
+      );
+      ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(14.0);
+        let close = IconButton::new(Icon::Close, 34.0, 20.0, ButtonTone::Plain)
+          .show(ui, palette, Id::unique("prefs-close"))
+          .on_hover_text("Close preferences (Esc)");
+        out.close |= close.clicked();
+      });
+    },
+  );
+  hairline(ui, palette, width);
+}
+
+fn hairline(ui: &mut Ui, palette: &Palette, width: f32) {
+  let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+  ui.painter().hline(
+    rect.x_range(),
+    rect.center().y,
+    Stroke::new(1.0, palette.hairline),
+  );
+}
+
+/// The tabs and the selected tab's rows in a scroll area of their own.
+fn body(
   ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+  env: &Env,
+  geometry: &modal::Geometry,
+  out: &mut Out,
+) {
+  let width = geometry.rect.width();
+  let height = geometry.body_height();
+  let padding = if geometry.side_tabs {
+    PAD_X
+  } else {
+    PAD_X_NARROW
+  };
+  if geometry.side_tabs {
+    ui.allocate_ui_with_layout(
+      vec2(width, height),
+      Layout::left_to_right(Align::Min),
+      |ui| {
+        ui.allocate_ui_with_layout(
+          vec2(modal::TAB_COLUMN, height),
+          Layout::top_down(Align::Min),
+          |ui| {
+            if let Some(tab) = modal::tab_list(ui, palette, state.tab) {
+              state.tab = tab;
+            }
+          },
+        );
+        let (line, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
+        ui.painter().vline(
+          line.center().x,
+          line.y_range(),
+          Stroke::new(1.0, palette.hairline),
+        );
+        let rest = width - modal::TAB_COLUMN - 1.0;
+        ui.allocate_ui_with_layout(vec2(rest, height), Layout::top_down(Align::Min), |ui| {
+          tab_scroll(ui, view, state, palette, env, (rest, height), padding, out);
+        });
+      },
+    );
+  } else {
+    if let Some(tab) = modal::tab_row(ui, palette, state.tab, width) {
+      state.tab = tab;
+    }
+    hairline(ui, palette, width);
+    tab_scroll(ui, view, state, palette, env, (width, height), padding, out);
+  }
+}
+
+/// The selected tab's rows, scrolling on their own (the scroll area is the tab's: it keeps its
+/// place while another tab is shown).
+#[allow(clippy::too_many_arguments)]
+fn tab_scroll(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+  env: &Env,
+  (width, height): (f32, f32),
+  padding: f32,
+  out: &mut Out,
+) {
+  let tab = state.tab;
+  ScrollArea::vertical()
+    .id_salt(modal::scroll_id(tab))
+    .max_height(height)
+    .auto_shrink([false, false])
+    .show(ui, |ui| {
+      Frame::new()
+        .inner_margin(Margin {
+          left: padding as i8,
+          right: padding as i8,
+          top: 6,
+          bottom: 28,
+        })
+        .show(ui, |ui| {
+          ui.set_width(width - 2.0 * padding);
+          tab_content(ui, tab, view, state, palette, env, out);
+        });
+    });
+}
+
+/// The rows of one tab: where each setting lives. `Tab::ALL` is the whole list, so a setting
+/// missing here is missing from Preferences (the placement test reads every tab).
+fn tab_content(
+  ui: &mut Ui,
+  tab: Tab,
   view: &Snapshot,
   state: &mut State,
   palette: &Palette,
   env: &Env,
   out: &mut Out,
 ) {
-  // `h2`, and the X at the sheet's corner (`.closex`: right 14, top 14, 34 square).
-  let sheet = ui.max_rect();
-  let corner = Rect::from_min_size(
-    pos2(
-      sheet.right() + PAD_X - 14.0 - 34.0,
-      sheet.top() - PAD_TOP + 14.0,
-    ),
-    vec2(34.0, 34.0),
-  );
-  ui.label(
-    RichText::new("Preferences")
-      .font(style::serif(30.8))
-      .color(palette.text),
-  );
-  // A child of its own: it must not widen the column it hangs over.
-  let mut corner_ui = ui.new_child(egui::UiBuilder::new().max_rect(corner));
-  let close = IconButton::new(Icon::Close, 34.0, 20.0, ButtonTone::Plain)
-    .show(&mut corner_ui, palette, Id::unique("prefs-close"))
-    .on_hover_text("Close preferences (Esc)");
-  out.close |= close.clicked();
-  ui.add_space(6.0);
-  prefs::heading(ui, palette, "Playback");
-  out
-    .commands
-    .extend(soloist::show(ui, view, palette, &mut state.soloist));
-  if !view.settings.has_soloist {
-    // No Soloist build for this system: the built-in player's bitrate is the only quality.
-    soloist::quality_section(ui, palette, &view.settings, &mut out.commands);
-  }
-  prefs::heading(ui, palette, "Audio");
-  max_volume_row(ui, palette, &mut out.commands);
-  if let Some(row) = &view.prefs.normalize_volume {
-    switch_row(ui, palette, row, &[], &mut out.commands);
-  }
-  prefs::heading(ui, palette, "Cache");
-  cache_rows(ui, view, state, palette, &mut out.commands);
-  prefs::heading(ui, palette, "Appearance");
-  colour_rows(ui, view, palette, env, &mut out.commands);
-  viz_row(ui, palette, env, &mut out.commands);
-  smoothing_row(ui, palette, env, &mut out.commands);
-  lyrics_row(ui, palette, env, &mut out.commands);
-  scroll_row(ui, palette, &mut out.commands);
-  folders_row(ui, palette, env, &mut out.commands);
-  if view.prefs.song_count.is_some() || view.prefs.discord.is_some() {
-    prefs::heading(ui, palette, "Sharing");
-    for row in [&view.prefs.song_count, &view.prefs.discord]
-      .into_iter()
-      .flatten()
-    {
-      switch_row(ui, palette, row, &[], &mut out.commands);
+  match tab {
+    Tab::Playback => {
+      out
+        .commands
+        .extend(soloist::show(ui, view, palette, &mut state.soloist));
+      if !view.settings.has_soloist {
+        // No Soloist build for this system: the built-in player's bitrate is the only quality.
+        soloist::quality_section(ui, palette, &view.settings, &mut out.commands);
+      }
+    }
+    Tab::Audio => {
+      max_volume_row(
+        ui,
+        palette,
+        soloist::engine_is_soloist(&view.settings),
+        &mut out.commands,
+      );
+      if let Some(row) = &view.prefs.normalize_volume {
+        switch_row(ui, palette, row, &[], &mut out.commands);
+      }
+      engine_cache_row(ui, view, state, palette, &mut out.commands);
+    }
+    Tab::Appearance => {
+      colour_rows(ui, view, palette, env, &mut out.commands);
+      viz_row(ui, palette, env, &mut out.commands);
+      smoothing_row(ui, palette, env, &mut out.commands);
+      lyrics_row(ui, palette, env, &mut out.commands);
+      scroll_row(ui, palette, &mut out.commands);
+    }
+    Tab::Library => folders_row(ui, palette, env, &mut out.commands),
+    Tab::Keyboard => {
+      let width = prefs::pill_width(ui, "Show cheat sheet");
+      prefs::row(
+        ui,
+        palette,
+        "Keyboard shortcuts",
+        "spotagui defaults",
+        &[],
+        width,
+        |ui| {
+          if prefs::pill_button(ui, palette, "Show cheat sheet", true, Pill::Quiet).clicked() {
+            out.asked.push(Cmd::Cheat);
+          }
+        },
+      );
+    }
+    Tab::Advanced => {
+      prefs::heading(ui, palette, "Storage");
+      own_cache_rows(ui, state, palette);
+      if view.prefs.song_count.is_some() || view.prefs.discord.is_some() {
+        prefs::heading(ui, palette, "Sharing");
+        for row in [&view.prefs.song_count, &view.prefs.discord]
+          .into_iter()
+          .flatten()
+        {
+          switch_row(ui, palette, row, &[], &mut out.commands);
+        }
+      }
+      prefs::heading(ui, palette, "About");
+      let version = format!("version {}", env!("CARGO_PKG_VERSION"));
+      prefs::row(
+        ui,
+        palette,
+        "spotagui",
+        "A native window for Spotify on the spotatui engine.",
+        &[],
+        ui.fonts_mut(|fonts| {
+          fonts
+            .layout_no_wrap(version.clone(), style::regular(13.0), Color32::WHITE)
+            .size()
+            .x
+        }),
+        |ui| {
+          ui.label(
+            RichText::new(version)
+              .font(style::regular(13.0))
+              .color(palette.text_2),
+          );
+        },
+      );
     }
   }
-  prefs::heading(ui, palette, "Keys");
-  let width = prefs::pill_width(ui, "Show cheat sheet");
-  prefs::row(
-    ui,
-    palette,
-    "Keyboard shortcuts",
-    "spotagui defaults",
-    &[],
-    width,
-    |ui| {
-      if prefs::pill_button(ui, palette, "Show cheat sheet", true, Pill::Quiet).clicked() {
-        out.asked.push(Cmd::Cheat);
-      }
-    },
-  );
 }
+
+/// Every tab one under the other, for tests that look at all rows at once (no scroll, no chrome).
+#[cfg(test)]
+fn show_stacked(
+  ctx: &Context,
+  view: &Snapshot,
+  state: &mut State,
+  palette: &Palette,
+  env: &Env,
+) -> Out {
+  let mut out = Out::default();
+  Area::new(Id::unique("prefs-stacked"))
+    .order(Order::Middle)
+    .fixed_pos(egui::pos2(0.0, 0.0))
+    .show(ctx, |ui| {
+      ui.set_width(STACKED_WIDTH);
+      for tab in Tab::ALL {
+        ui.label(format!("[{}]", tab.name()));
+        tab_content(ui, tab, view, state, palette, env, &mut out);
+      }
+    });
+  out
+}
+
+/// The width of a row in [`show_stacked`].
+#[cfg(test)]
+const STACKED_WIDTH: f32 = 520.0;
 
 /// A row with the engine's name and description, its hint when it is off, `extra` notes and the
 /// switch at the right.
@@ -403,18 +554,9 @@ fn switch_row(
   );
 }
 
-/// The audio cache of the engine in use. librespot has a switch (off by default, read at the next
-/// start) and no size limit; Soloist has a cache that is always on with a fixed 2 GB cap. Neither
-/// gets a Clear button: a player is using the folder.
-fn cache_rows(
-  ui: &mut Ui,
-  view: &Snapshot,
-  state: &State,
-  palette: &Palette,
-  commands: &mut Vec<Command>,
-) {
+/// The two rows for spotagui's own folders, both read-only (an LRU with a cap).
+fn own_cache_rows(ui: &mut Ui, state: &State, palette: &Palette) {
   let sizes = state.probe.sizes();
-  // The mock's two rows for spotagui's own folders; both are read-only (a LRU with a cap).
   for (name, detail, size, cap) in [
     (
       "Covers",
@@ -432,6 +574,19 @@ fn cache_rows(
     let note = Note::new(audio::own_note(size, cap), Tone::Quiet);
     prefs::row(ui, palette, name, detail, &[note], 0.0, |_| {});
   }
+}
+
+/// The audio cache of the engine in use. librespot has a switch (off by default, read at the next
+/// start) and no size limit; Soloist has a cache that is always on with a fixed 2 GB cap. Neither
+/// gets a Clear button: a player is using the folder.
+fn engine_cache_row(
+  ui: &mut Ui,
+  view: &Snapshot,
+  state: &State,
+  palette: &Palette,
+  commands: &mut Vec<Command>,
+) {
+  let sizes = state.probe.sizes();
   if soloist::engine_is_soloist(&view.settings) {
     let note = Note::new(audio::soloist_note(sizes.soloist), Tone::Quiet);
     prefs::row(
@@ -549,6 +704,7 @@ fn percent_row(
   palette: &Palette,
   name: &str,
   description: &str,
+  notes: &[Note],
   (low, high): (u32, u32),
   value: u32,
   id: &'static str,
@@ -562,7 +718,7 @@ fn percent_row(
     palette,
     name,
     description,
-    &[],
+    notes,
     SLIDER + VALUE + 8.0,
     |ui| {
       ui.spacing_mut().item_spacing.x = 8.0;
@@ -594,13 +750,30 @@ fn percent_row(
   );
 }
 
-/// The top of the volume slider: the slider's 100 % sends this share of the engine's volume.
-fn max_volume_row(ui: &mut Ui, palette: &Palette, commands: &mut Vec<Command>) {
+/// The top of the volume slider. With every engine but Soloist the cap lowers the real output and
+/// the volume everyone sees stays the slider's; Soloist has no gain setting, so there the slider's
+/// 100 % sends this share of the volume (see `volume.rs`).
+fn max_volume_row(ui: &mut Ui, palette: &Palette, soloist: bool, commands: &mut Vec<Command>) {
+  let (description, note) = if super::volume::uses_internal_gain(soloist) {
+    (
+      "Lowers the real output. Spotify, other apps and the media keys still see 100 % at the top of the slider.",
+      None,
+    )
+  } else {
+    (
+      "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
+      Some(Note::new(
+        "Applied by scaling the reported volume: Soloist has no gain control, so other apps see the lower number.",
+        Tone::Quiet,
+      )),
+    )
+  };
   percent_row(
     ui,
     palette,
     "Maximum volume",
-    "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
+    description,
+    note.as_slice(),
     (u32::from(super::volume::MIN_CAP), 100),
     u32::from(super::volume::user_cap()),
     "max-volume",
@@ -640,6 +813,7 @@ fn scroll_row(ui: &mut Ui, palette: &Palette, commands: &mut Vec<Command>) {
     palette,
     "Scroll speed",
     "How far a mouse wheel notch scrolls. A touchpad always follows the fingers.",
+    &[],
     (u32::from(*range.start()), u32::from(*range.end())),
     u32::from(super::settings::scroll_percent()),
     "scroll-speed",
