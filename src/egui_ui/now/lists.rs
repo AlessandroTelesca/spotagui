@@ -180,7 +180,7 @@ pub fn history(
   );
 }
 
-fn list(
+pub(super) fn list(
   ui: &mut Ui,
   salt: &str,
   len: usize,

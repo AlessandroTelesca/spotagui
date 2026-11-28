@@ -5,11 +5,13 @@
 mod head;
 mod lists;
 pub mod playing;
+mod rail;
 mod tabs;
 
 use super::cache::Covers;
 use super::link::Command;
 use super::model::{Card, Snapshot};
+use super::pages::{Order, Sort};
 use super::style::Palette;
 use eframe::egui::{Ui, Vec2};
 
@@ -26,6 +28,8 @@ const STALE_OPACITY: f32 = 0.7;
 /// Which list the column shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
+  /// The library tree (not in the small layout).
+  Playlists,
   #[default]
   Queue,
   History,
@@ -38,6 +42,8 @@ pub struct State {
   asked: Vec<crate::egui_ui::keys::Cmd>,
   /// Pages a row's menu asked to open (Go to artist, Go to album), for the shell to open.
   opens: Vec<Card>,
+  /// The folders unfolded in the Playlists tab (their URIs); kept while the window runs.
+  folders: std::collections::HashSet<String>,
 }
 
 impl State {
@@ -64,6 +70,7 @@ pub fn show(
   state: &mut State,
   covers: &Covers,
   palette: &Palette,
+  order: Order,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
   ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -103,34 +110,65 @@ pub fn show(
     head::playing_from(ui, view, palette, &mut state.opens);
   });
   ui.add_space(TABS_GAP);
-  queue_and_history(ui, view, state, covers, palette, false, &mut commands);
+  queue_and_history(
+    ui,
+    view,
+    state,
+    covers,
+    palette,
+    Some(order),
+    false,
+    &mut commands,
+  );
   commands
 }
 
 /// The cover alone, for the small layout.
 pub use head::cover;
 
-/// The Queue | History switch and the list under it, filling the room the `ui` has left.
+/// The Playlists | Queue | History switch and the list under it, filling the room the `ui` has
+/// left. `playlists` is the library page's order for the Playlists tab; `None` leaves the tab out
+/// (the small layout).
+#[allow(clippy::too_many_arguments)]
 pub fn queue_and_history(
   ui: &mut Ui,
   view: &Snapshot,
   state: &mut State,
   covers: &Covers,
   palette: &Palette,
+  playlists: Option<Order>,
   always_remove: bool,
   commands: &mut Vec<Command>,
 ) {
+  // Without the tab a remembered Playlists choice shows the queue.
+  if playlists.is_none() && state.tab == Tab::Playlists {
+    state.tab = Tab::Queue;
+  }
   let stale = match state.tab {
+    Tab::Playlists => view.stale.library,
     Tab::Queue => view.stale.queue,
     Tab::History => view.stale.history,
   };
   if stale {
     ui.multiply_opacity(STALE_OPACITY);
   }
-  if let Some(command) = tabs::show(ui, palette, &mut state.tab, view.queue.len()) {
+  let queued = view.queue.len();
+  if let Some(command) = tabs::show(ui, palette, &mut state.tab, queued, playlists.is_some()) {
     commands.push(command);
   }
   match state.tab {
+    Tab::Playlists => rail::show(
+      ui,
+      view,
+      covers,
+      palette,
+      playlists.unwrap_or(Order {
+        sort: Sort::Library,
+        folders_first: true,
+      }),
+      &mut state.folders,
+      &mut state.opens,
+    ),
     Tab::Queue => lists::queue(
       ui,
       view,

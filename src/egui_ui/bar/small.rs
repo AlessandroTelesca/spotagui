@@ -157,7 +157,7 @@ pub fn show(
       if plan.list > 0.0 {
         ui.add_space(GAP);
         ui.allocate_ui_with_layout(vec2(width, plan.list), Layout::top_down(Align::Min), |ui| {
-          now::queue_and_history(ui, view, column, covers, palette, true, &mut commands)
+          now::queue_and_history(ui, view, column, covers, palette, None, true, &mut commands)
         });
       }
     });

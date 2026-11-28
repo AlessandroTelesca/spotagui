@@ -136,7 +136,9 @@ impl Default for State {
 }
 
 impl State {
-  fn order(&self) -> Order {
+  /// The sort and "Folders first" the page shows its cards in (the left column's Playlists tab
+  /// follows them).
+  pub fn order(&self) -> Order {
     Order {
       sort: self.sort,
       folders_first: self.folders_first,

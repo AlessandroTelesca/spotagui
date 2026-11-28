@@ -435,13 +435,14 @@ pub fn show(
       });
     let top = bar.response.rect;
     ui.painter().hline(top.x_range(), top.top() + 0.5, hairline);
+    let order = state.content.pages.library.order();
     let column = Panel::left("now")
       .exact_size(left_width(ui.ctx().content_rect().width()))
       .resizable(false)
       .show_separator_line(false)
       .frame(style::side_frame(palette))
       .show(ui, |ui| {
-        commands.extend(now::show(ui, view, &mut state.now, covers, palette));
+        commands.extend(now::show(ui, view, &mut state.now, covers, palette, order));
       });
     let side = column.response.rect;
     ui.painter()
