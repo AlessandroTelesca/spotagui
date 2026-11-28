@@ -687,6 +687,7 @@ fn remembered(engine: &PlaybackView, last: &PlaybackView) -> PlaybackView {
   });
   view.context_image_url = last.context_image_url.clone();
   view.context_label = last.context_label.clone();
+  view.context_uri = last.context_uri.clone();
   view
 }
 
@@ -727,6 +728,9 @@ fn playback_view(app: &App, mosaics: &Mosaics) -> PlaybackView {
         mosaics,
       )
     }),
+    context_uri: snapshot
+      .as_ref()
+      .and_then(|snapshot| snapshot.context_uri.clone()),
     context_label: snapshot.as_ref().and_then(|snapshot| {
       context_label(
         snapshot.context_uri.as_deref(),

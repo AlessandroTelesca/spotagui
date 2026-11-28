@@ -7,7 +7,7 @@ use super::cache::Covers;
 use super::keys::{self, Cmd};
 use super::layout::{self, Form};
 use super::link::Command;
-use super::model::{Phase, Snapshot};
+use super::model::{Card, Phase, Snapshot};
 use super::nav::Page;
 use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
@@ -172,7 +172,13 @@ impl State {
   /// Opens the pages a left column row's menu asked for (Go to artist, Go to album); the small
   /// layout's queue is on the player screen, so it leaves for the content screen first.
   fn open_asked(&mut self, view: &Snapshot, at: Instant, ctx: &Context, out: &mut Vec<Command>) {
-    for card in self.now.take_opens() {
+    let cards: Vec<Card> = self
+      .now
+      .take_opens()
+      .into_iter()
+      .chain(self.bar.take_opens())
+      .collect();
+    for card in cards {
       if let Some(page) = crate::egui_ui::pages::Pick::page(&card) {
         self.prefs.close(ctx);
         if self.form.is_small() {

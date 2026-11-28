@@ -1,0 +1,376 @@
+//! What the playing track's cover and title do: a left click opens its album, a right click
+//! opens the track's own song menu (the one the table rows have), and "Playing from" names the
+//! context it plays in. Shared by the left column, the bar and the small layout, so the three
+//! agree. The lookups are plain functions of the snapshot, tested without a window.
+
+use crate::core::plugin_api::TrackInfo;
+use crate::egui_ui::link::Command;
+use crate::egui_ui::menu::{self, Act, Place, Subject};
+use crate::egui_ui::model::{Card, CardKind, NowPlaying, Snapshot};
+use crate::egui_ui::pages::LIKED_URI;
+use crate::egui_ui::style::Palette;
+use eframe::egui::{CursorIcon, Id, Rect, Response, Sense, Ui};
+
+/// The playing item as a track the menu can work with. The engine's playback view carries no
+/// album or artist ids, so the full track is looked up by URI among what the window already
+/// holds (the queue, the history, the open pages); failing that, a track with only what the
+/// playback view says (no album page, no artist pages, but still like, queue and share).
+pub fn track(view: &Snapshot) -> Option<TrackInfo> {
+  let item = view.playback.item.as_ref()?;
+  let found = item.uri.as_deref().and_then(|uri| known(view, uri));
+  let mut track = found.unwrap_or_else(|| of_item(item));
+  // The cover on screen is the one the big view shows.
+  if item.image_url.is_some() {
+    track.image_url = item.image_url.clone();
+  }
+  Some(track)
+}
+
+fn known(view: &Snapshot, uri: &str) -> Option<TrackInfo> {
+  let queue = &view.queue;
+  let pages = view
+    .collections
+    .playlist
+    .iter()
+    .chain(&view.collections.album)
+    .chain(&view.collections.artist)
+    .chain(&view.collections.liked)
+    .map(|page| page.as_ref())
+    .chain(view.cached.iter().map(|cached| cached.view.as_ref()));
+  let mut matches = queue
+    .spotify
+    .currently_playing
+    .iter()
+    .filter_map(|item| item.track.as_ref())
+    .chain(&queue.native)
+    .chain(
+      queue
+        .spotify
+        .items
+        .iter()
+        .filter_map(|item| item.track.as_ref()),
+    )
+    .chain(&view.history.tracks)
+    .chain(pages.flat_map(|page| page.tracks.iter()))
+    .filter(|track| track.uri.as_deref() == Some(uri));
+  // A copy that knows its album is worth more than one that does not.
+  let first = matches.next()?;
+  if first.album_id.is_some() {
+    return Some(first.clone());
+  }
+  Some(
+    matches
+      .find(|track| track.album_id.is_some())
+      .unwrap_or(first)
+      .clone(),
+  )
+}
+
+fn of_item(item: &NowPlaying) -> TrackInfo {
+  TrackInfo {
+    generated_name: None,
+    uri: item.uri.clone(),
+    name: item.title.clone(),
+    artists: item.artists.clone(),
+    album: item.album.clone(),
+    duration_ms: u64::from(item.duration_ms),
+    id: item
+      .uri
+      .as_deref()
+      .and_then(|uri| uri.strip_prefix("spotify:track:"))
+      .map(str::to_owned),
+    album_id: None,
+    artist_refs: Vec::new(),
+    is_playable: true,
+    is_local: false,
+    track_number: 0,
+    explicit: false,
+    image_url: item.image_url.clone(),
+    release_date: None,
+  }
+}
+
+/// What the song menu is for: the playing track.
+pub fn subject(view: &Snapshot) -> Option<Subject> {
+  let track = track(view)?;
+  Some(Subject::of_track(&track, view.playback.liked))
+}
+
+/// The card of the playing track's album (an EP or a single is an album page too), when the
+/// track's album is known.
+pub fn album_card(view: &Snapshot) -> Option<Card> {
+  let subject = subject(view)?;
+  menu::run(&Act::Album, &subject, &Place::Playing).open
+}
+
+/// "Playing from NAME": the name, and the page it opens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayingFrom {
+  pub name: String,
+  pub card: Card,
+}
+
+/// The context the playing track plays in (a playlist, an album, an artist, a show, Liked Songs),
+/// named from the library, else from the name the engine published. `None` when there is no
+/// context or no name for it.
+pub fn playing_from(view: &Snapshot) -> Option<PlayingFrom> {
+  let uri = view.playback.context_uri.as_deref()?;
+  let library = &view.library;
+  let label = view
+    .playback
+    .context_label
+    .as_ref()
+    .map(|(_, name)| name.as_str());
+  let by_uri = |cards: &[Card]| cards.iter().find(|card| card.uri == uri).cloned();
+  let liked = || named(CardKind::Playlist, LIKED_URI, Some("Liked Songs"));
+  let card = match uri.split(':').nth(1)? {
+    "playlist" => library
+      .playlist_cards()
+      .into_iter()
+      .find(|card| card.uri == uri)
+      .cloned()
+      .or_else(|| named(CardKind::Playlist, uri, label)),
+    "album" => by_uri(&library.albums).or_else(|| named(CardKind::Album, uri, label)),
+    "artist" => by_uri(&library.artists).or_else(|| {
+      let id = uri.rsplit(':').next()?;
+      let name = track(view)?
+        .artist_refs
+        .into_iter()
+        .find(|artist| artist.id.as_deref() == Some(id))?
+        .name;
+      named(CardKind::Artist, uri, Some(&name))
+    }),
+    "show" => by_uri(&library.podcasts).or_else(|| named(CardKind::Podcast, uri, label)),
+    "collection" => liked(),
+    "user" if uri.ends_with(":collection") => liked(),
+    _ => None,
+  }?;
+  Some(PlayingFrom {
+    name: card.name.clone(),
+    card,
+  })
+}
+
+fn named(kind: CardKind, uri: &str, name: Option<&str>) -> Option<Card> {
+  let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+  Some(Card {
+    kind,
+    uri: uri.to_owned(),
+    name: name.to_owned(),
+    sub: String::new(),
+    image_url: None,
+    pinned: false,
+  })
+}
+
+/// Where a spot's results go.
+pub struct Out<'a> {
+  pub commands: &'a mut Vec<Command>,
+  /// Pages to open, for the shell.
+  pub opens: &'a mut Vec<Card>,
+}
+
+/// A rectangle that stands for the playing track: a left click opens its album (when
+/// `click_opens` and the album is known), a right click opens the song menu. Nothing happens
+/// while nothing plays. Returns the response and whether a click goes somewhere (the caller
+/// underlines the title then).
+pub fn spot(
+  ui: &Ui,
+  id: Id,
+  rect: Rect,
+  view: &Snapshot,
+  palette: &Palette,
+  click_opens: bool,
+  out: Out,
+) -> Option<(Response, bool)> {
+  view.playback.item.as_ref()?;
+  let response = ui.interact(rect, id, Sense::click_and_drag());
+  let mut linked = false;
+  if click_opens && (response.hovered() || response.clicked()) {
+    let album = album_card(view);
+    linked = album.is_some();
+    if linked {
+      ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+      out.opens.extend(album);
+    }
+  }
+  song_menu(&response, view, palette, out);
+  Some((response, linked))
+}
+
+/// The song menu of the playing track on `response`'s secondary click.
+pub fn song_menu(response: &Response, view: &Snapshot, palette: &Palette, out: Out) {
+  let env = menu::Env {
+    palette,
+    library: &view.library,
+  };
+  let chosen = menu::show(response, false, &env, || {
+    (subject(view).unwrap_or_default(), Place::Playing)
+  });
+  if let Some(chosen) = chosen {
+    out.commands.extend(chosen.commands);
+    out.opens.extend(chosen.open);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::core::plugin_api::ArtistRef;
+  use crate::egui_ui::model::{HistoryView, LibraryView, Node, PlaybackView};
+  use std::sync::Arc;
+
+  fn info(uri: &str, album_id: Option<&str>) -> TrackInfo {
+    let mut track = of_item(&NowPlaying {
+      title: "Song".into(),
+      uri: Some(uri.into()),
+      album: "Record".into(),
+      ..NowPlaying::default()
+    });
+    track.album_id = album_id.map(str::to_owned);
+    track.artist_refs = vec![ArtistRef {
+      id: Some("art1".into()),
+      name: "Band".into(),
+    }];
+    track
+  }
+
+  fn playing(context: Option<&str>, label: Option<(&str, &str)>) -> Snapshot {
+    Snapshot {
+      playback: Arc::new(PlaybackView {
+        item: Some(NowPlaying {
+          title: "Song".into(),
+          artists: vec!["Band".into()],
+          album: "Record".into(),
+          uri: Some("spotify:track:t1".into()),
+          ..NowPlaying::default()
+        }),
+        context_uri: context.map(str::to_owned),
+        context_label: label.map(|(a, b)| (a.to_owned(), b.to_owned())),
+        ..PlaybackView::default()
+      }),
+      ..Snapshot::default()
+    }
+  }
+
+  fn card(kind: CardKind, uri: &str, name: &str) -> Card {
+    Card {
+      kind,
+      uri: uri.into(),
+      name: name.into(),
+      sub: String::new(),
+      image_url: None,
+      pinned: false,
+    }
+  }
+
+  fn history(tracks: Vec<TrackInfo>) -> Arc<HistoryView> {
+    Arc::new(HistoryView { tracks })
+  }
+
+  #[test]
+  fn the_album_page_comes_from_the_track_the_history_knows() {
+    let mut view = playing(None, None);
+    assert_eq!(album_card(&view), None, "no ids, no album page");
+    view.history = history(vec![info("spotify:track:t1", Some("alb9"))]);
+    let album = album_card(&view).unwrap();
+    assert_eq!(
+      (album.kind, album.uri.as_str(), album.name.as_str()),
+      (CardKind::Album, "spotify:album:alb9", "Record")
+    );
+  }
+
+  #[test]
+  fn a_copy_of_the_track_that_knows_its_album_beats_one_that_does_not() {
+    let mut view = playing(None, None);
+    view.history = history(vec![
+      info("spotify:track:t1", None),
+      info("spotify:track:t1", Some("alb9")),
+    ]);
+    assert_eq!(track(&view).unwrap().album_id.as_deref(), Some("alb9"));
+  }
+
+  #[test]
+  fn nothing_playing_has_no_track_and_no_menu_subject() {
+    let view = Snapshot::default();
+    assert!(track(&view).is_none() && subject(&view).is_none());
+  }
+
+  #[test]
+  fn the_playing_menu_lists_the_row_entries_without_the_list_ones() {
+    let view = playing(None, None);
+    let list = menu::entries(&subject(&view).unwrap(), &Place::Playing);
+    let labels: Vec<_> = list.iter().map(|entry| entry.label()).collect();
+    assert_eq!(
+      labels,
+      [
+        "Add to playlist",
+        "Add to Liked Songs",
+        "Add to queue",
+        "Share"
+      ]
+    );
+  }
+
+  #[test]
+  fn the_menu_offers_show_cover_when_the_track_has_one() {
+    let mut view = playing(None, None);
+    Arc::make_mut(&mut view.playback)
+      .item
+      .as_mut()
+      .unwrap()
+      .image_url = Some("https://example.org/c.jpg".into());
+    let list = menu::entries(&subject(&view).unwrap(), &Place::Playing);
+    assert!(list.iter().any(|entry| entry.label() == "Show cover"));
+  }
+
+  #[test]
+  fn playing_from_names_a_playlist_by_the_library_then_by_the_engines_label() {
+    let uri = "spotify:playlist:p1";
+    let mut view = playing(Some(uri), Some(("playlist", "From label")));
+    assert_eq!(playing_from(&view).unwrap().name, "From label");
+    view.library = Arc::new(LibraryView {
+      playlists: vec![Node {
+        card: card(CardKind::Playlist, uri, "From library"),
+        children: Vec::new(),
+      }],
+      ..LibraryView::default()
+    });
+    assert_eq!(playing_from(&view).unwrap().name, "From library");
+  }
+
+  #[test]
+  fn playing_from_covers_album_show_liked_and_artist() {
+    let view = playing(Some("spotify:album:a1"), Some(("album", "Record")));
+    assert_eq!(playing_from(&view).unwrap().card.kind, CardKind::Album);
+    let view = playing(Some("spotify:user:someone:collection"), None);
+    let liked = playing_from(&view).unwrap();
+    assert_eq!(
+      (liked.name.as_str(), liked.card.uri.as_str()),
+      ("Liked Songs", LIKED_URI)
+    );
+    let mut view = playing(Some("spotify:show:s1"), None);
+    assert_eq!(playing_from(&view), None, "a show nobody named");
+    view.library = Arc::new(LibraryView {
+      podcasts: vec![card(CardKind::Podcast, "spotify:show:s1", "Talk")],
+      ..LibraryView::default()
+    });
+    assert_eq!(playing_from(&view).unwrap().name, "Talk");
+    // An artist is named after the track's own credit with that id.
+    let mut view = playing(Some("spotify:artist:art1"), None);
+    assert_eq!(playing_from(&view), None);
+    view.history = history(vec![info("spotify:track:t1", Some("a"))]);
+    assert_eq!(playing_from(&view).unwrap().name, "Band");
+  }
+
+  #[test]
+  fn no_context_or_an_unknown_kind_says_nothing() {
+    assert_eq!(playing_from(&playing(None, None)), None);
+    assert_eq!(
+      playing_from(&playing(Some("spotify:station:x"), None)),
+      None
+    );
+  }
+}

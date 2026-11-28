@@ -64,6 +64,9 @@ pub struct PlaybackView {
   /// says where the colours come from. Absent for a context with no name the engine knows.
   #[serde(default)]
   pub context_label: Option<(String, String)>,
+  /// The URI of the context that plays (a playlist, an album, an artist, a show, the liked songs).
+  #[serde(default)]
+  pub context_uri: Option<String>,
 }
 
 /// The codec and quality shown after the artist: the engine's text, or nothing when it has none

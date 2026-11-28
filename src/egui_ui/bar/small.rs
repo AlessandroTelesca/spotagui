@@ -251,7 +251,17 @@ fn player(
 ) {
   if plan.cover > 0.0 {
     ui.vertical_centered(|ui| {
-      now::cover(ui, view, covers, palette, plan.cover);
+      now::cover(
+        ui,
+        view,
+        covers,
+        palette,
+        plan.cover,
+        now::playing::Out {
+          commands,
+          opens: &mut bar.opens,
+        },
+      );
     });
     ui.add_space(GAP);
   }
@@ -264,7 +274,17 @@ fn player(
     |ui| {
       let room = (width - HEART_WIDTH - HEART_GAP).max(0.0);
       let own = natural_width(ui, view, TITLE_SIZE) + 2.0;
-      text(ui, view, palette, own.min(room), TITLE_SIZE);
+      text(
+        ui,
+        view,
+        palette,
+        own.min(room),
+        TITLE_SIZE,
+        now::playing::Out {
+          commands,
+          opens: &mut bar.opens,
+        },
+      );
       ui.add_space(HEART_GAP);
       heart(ui, view, bar, palette, at, commands);
     },
@@ -357,12 +377,24 @@ pub fn strip(
     rect.min,
     pos2((rect.right() - buttons).max(rect.left()), rect.bottom()),
   );
-  if ui
+  // A tap goes back to the player (so the cover does not open the album here); a right click
+  // opens the playing track's song menu.
+  let response = ui
     .interact(main, Id::unique("small-strip"), Sense::click())
-    .on_hover_text("Back to the player")
-    .clicked()
-  {
+    .on_hover_text("Back to the player");
+  if response.clicked() {
     bar.pick = Some(Pick::Player);
+  }
+  if view.playback.item.is_some() {
+    now::playing::song_menu(
+      &response,
+      view,
+      palette,
+      now::playing::Out {
+        commands: &mut commands,
+        opens: &mut bar.opens,
+      },
+    );
   }
   let mut row = ui.new_child(
     UiBuilder::new()

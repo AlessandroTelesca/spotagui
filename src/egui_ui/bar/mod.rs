@@ -44,6 +44,8 @@ pub struct State {
   asked: Vec<crate::egui_ui::keys::Cmd>,
   /// Where a click in the small layout wants to go.
   pick: Option<Pick>,
+  /// Pages the playing track's cover or title asked for (its album), for the shell to open.
+  opens: Vec<super::model::Card>,
 }
 
 /// The small layout's two screens as the buttons name them: Browse goes to the content area,
@@ -57,6 +59,10 @@ pub enum Pick {
 impl State {
   pub fn take_pick(&mut self) -> Option<Pick> {
     self.pick.take()
+  }
+
+  pub fn take_opens(&mut self) -> Vec<super::model::Card> {
+    std::mem::take(&mut self.opens)
   }
 
   pub fn take_asked(&mut self) -> Vec<crate::egui_ui::keys::Cmd> {

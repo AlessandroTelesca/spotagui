@@ -1,23 +1,37 @@
 //! The top of the left column: the big cover and the 44 point title block under it.
 
+use super::playing::{self, Out};
 use crate::egui_ui::cache::{Covers, Size};
-use crate::egui_ui::model::Snapshot;
+use crate::egui_ui::model::{Card, Snapshot};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::cover as paint_cover;
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Ui};
+use eframe::epaint::text::{LayoutJob, TextFormat};
 
 const TITLE_HEIGHT: f32 = 44.0;
 const TITLE_LINE: f32 = 22.0;
 const ARTIST_LINE: f32 = 20.0;
+const FROM_LINE: f32 = 20.0;
 
 /// The cover, square, `edge` points wide, with the mock's 18 point corners and drop shadow.
-pub fn cover(ui: &mut Ui, view: &Snapshot, covers: &Covers, palette: &Palette, edge: f32) -> Rect {
+pub fn cover(
+  ui: &mut Ui,
+  view: &Snapshot,
+  covers: &Covers,
+  palette: &Palette,
+  edge: f32,
+  out: Out,
+) -> Rect {
   let url = view
     .playback
     .item
     .as_ref()
     .and_then(|item| item.image_url.as_deref());
-  paint_cover(ui, palette, covers, url, Size::Large, edge, 18.0, true)
+  let rect = paint_cover(ui, palette, covers, url, Size::Large, edge, 18.0, true);
+  // A click opens the album, a right click the song menu, a drag carries the track.
+  let id = ui.scope_id().with("playing-cover");
+  playing::spot(ui, id, rect, view, palette, true, out);
+  rect
 }
 
 /// `.partybadge`: "Party · N" on the cover's top left corner while in a party, with a dot that
@@ -74,9 +88,13 @@ pub fn party_badge(
 
 /// The title (17 points, semibold) over the artists (13.5 points, secondary colour), both cut
 /// off with an ellipsis; the whole text is the tooltip.
-pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette) {
+pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette, out: Out) {
   let width = ui.available_width();
   let (block, _) = ui.allocate_exact_size(vec2(width, TITLE_HEIGHT), Sense::hover());
+  // The title block is the cover's twin: the same click, menu and drag.
+  let id = ui.scope_id().with("playing-title");
+  let linked = playing::spot(ui, id, block, view, palette, true, out)
+    .is_some_and(|(response, linked)| linked && response.hovered());
   let mut inner = ui.new_child(
     egui::UiBuilder::new()
       .max_rect(block)
@@ -91,6 +109,7 @@ pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette) {
       palette.text_3,
       TITLE_LINE,
       None,
+      false,
     );
     return;
   };
@@ -103,6 +122,7 @@ pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette) {
     palette.text,
     TITLE_LINE,
     Some(&tip),
+    linked,
   );
   line(
     &mut inner,
@@ -111,6 +131,7 @@ pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette) {
     palette.text_2,
     ARTIST_LINE,
     Some(&tip),
+    false,
   );
 }
 
@@ -121,18 +142,47 @@ fn line(
   color: egui::Color32,
   height: f32,
   tip: Option<&str>,
+  underline: bool,
 ) {
   ui.allocate_ui_with_layout(
     vec2(ui.available_width(), height),
     Layout::left_to_right(egui::Align::Center),
     |ui| {
-      let label = egui::Label::new(RichText::new(text).font(font).color(color))
-        .truncate()
-        .sense(Sense::hover());
+      let mut text = RichText::new(text).font(font).color(color);
+      if underline {
+        text = text.underline();
+      }
+      let label = egui::Label::new(text).truncate().sense(Sense::hover());
       let response = ui.add(label);
       if let Some(tip) = tip {
         response.on_hover_text(tip);
       }
     },
   );
+}
+
+/// "Playing from NAME" under the title block: one muted line, ellipsised, a link to that
+/// context's page. Nothing when nothing plays from a named context.
+pub fn playing_from(ui: &mut Ui, view: &Snapshot, palette: &Palette, opens: &mut Vec<Card>) {
+  let Some(from) = playing::playing_from(view) else {
+    return;
+  };
+  let mut job = LayoutJob::default();
+  let faint = |colour| TextFormat {
+    font_id: style::regular(12.5),
+    color: colour,
+    ..Default::default()
+  };
+  job.append("Playing from ", 0.0, faint(palette.text_3));
+  job.append(&from.name, 0.0, faint(palette.text_2));
+  let response = ui
+    .add_sized(
+      vec2(ui.available_width(), FROM_LINE),
+      egui::Label::new(job).truncate().sense(Sense::click()),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(format!("Playing from {}", from.name));
+  if response.clicked() {
+    opens.push(from.card);
+  }
 }

@@ -4,6 +4,7 @@
 
 mod head;
 mod lists;
+pub mod playing;
 mod tabs;
 
 use super::cache::Covers;
@@ -73,14 +74,33 @@ pub fn show(
     if view.stale.playback {
       ui.multiply_opacity(STALE_OPACITY);
     }
-    let cover = head::cover(ui, view, covers, palette, edge);
+    let cover = head::cover(
+      ui,
+      view,
+      covers,
+      palette,
+      edge,
+      playing::Out {
+        commands: &mut commands,
+        opens: &mut state.opens,
+      },
+    );
     if view.party.in_party()
       && head::party_badge(ui, palette, cover, view.party.members(), view.is_playing())
     {
       state.asked.push(crate::egui_ui::keys::Cmd::Party);
     }
     ui.add_space(TITLE_GAP);
-    head::title(ui, view, palette);
+    head::title(
+      ui,
+      view,
+      palette,
+      playing::Out {
+        commands: &mut commands,
+        opens: &mut state.opens,
+      },
+    );
+    head::playing_from(ui, view, palette, &mut state.opens);
   });
   ui.add_space(TABS_GAP);
   queue_and_history(ui, view, state, covers, palette, false, &mut commands);

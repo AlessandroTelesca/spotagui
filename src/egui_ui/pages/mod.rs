@@ -19,6 +19,7 @@ mod visualizer;
 #[cfg(test)]
 pub use collection::content_of;
 pub use collection::Content;
+pub use library::LIKED_URI;
 pub use lyrics::Env as LyricsEnv;
 pub use lyrics::{sync as lyrics_sync, timing as lyrics_timing};
 pub use visualizer::Env as VizEnv;

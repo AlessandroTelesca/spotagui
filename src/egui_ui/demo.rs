@@ -137,6 +137,7 @@ pub fn playback() -> SavedPlayback<PlaybackView> {
       quality: None,
       context_image_url: None,
       context_label: None,
+      context_uri: Some("spotify:playlist:pl0".into()),
       shuffle: false,
       repeat: Repeat::Off,
     },

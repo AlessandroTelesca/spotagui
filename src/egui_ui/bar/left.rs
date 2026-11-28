@@ -6,6 +6,7 @@ use crate::core::action::Action;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{quality_label, Snapshot};
+use crate::egui_ui::now::playing::{self, Out};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{cover, Icon, IconButton, Tone};
 use eframe::egui::{self, vec2, Id, Layout, RichText, Sense, Ui};
@@ -41,7 +42,7 @@ pub fn show(
 ) {
   let item = view.playback.item.as_ref();
   ui.add_space(PAD_LEFT);
-  cover(
+  let thumb = cover(
     ui,
     palette,
     covers,
@@ -51,10 +52,32 @@ pub fn show(
     8.0,
     false,
   );
+  playing::spot(
+    ui,
+    ui.scope_id().with("bar-cover"),
+    thumb,
+    view,
+    palette,
+    true,
+    Out {
+      commands,
+      opens: &mut state.opens,
+    },
+  );
   ui.add_space(THUMB_GAP);
   let heart_room = if fit.heart { HEART + HEART_GAP } else { 0.0 };
   let text_width = (ui.available_width() - PAD_RIGHT - heart_room).max(0.0);
-  text(ui, view, palette, text_width, BAR_TITLE);
+  text(
+    ui,
+    view,
+    palette,
+    text_width,
+    BAR_TITLE,
+    Out {
+      commands,
+      opens: &mut state.opens,
+    },
+  );
   if fit.heart {
     ui.add_space(HEART_GAP);
     heart(ui, view, state, palette, now, commands);
@@ -62,8 +85,26 @@ pub fn show(
 }
 
 /// The title and the artists with the codec text, in a block `width` wide (the mock's `.tt`).
-pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32, title_size: f32) {
+pub(super) fn text(
+  ui: &mut Ui,
+  view: &Snapshot,
+  palette: &Palette,
+  width: f32,
+  title_size: f32,
+  out: Out,
+) {
   let (block, _) = ui.allocate_exact_size(vec2(width, TEXT_BLOCK), Sense::hover());
+  // The block is the cover's twin: a click opens the album, a right click the song menu.
+  let linked = playing::spot(
+    ui,
+    ui.scope_id().with("bar-title"),
+    block,
+    view,
+    palette,
+    true,
+    out,
+  )
+  .is_some_and(|(response, linked)| linked && response.hovered());
   let mut inner = ui.new_child(
     egui::UiBuilder::new()
       .max_rect(block)
@@ -77,9 +118,12 @@ pub(super) fn text(ui: &mut Ui, view: &Snapshot, palette: &Palette, width: f32, 
     Some(item) => {
       let artists = item.artists.join(", ");
       let tip = format!("{}\n{artists}", item.title);
-      let title = RichText::new(&item.title)
+      let mut title = RichText::new(&item.title)
         .font(style::semibold(title_size))
         .color(palette.text);
+      if linked {
+        title = title.underline();
+      }
       line(ui, TITLE_LINE, |ui| {
         ui.add(egui::Label::new(title).truncate().sense(Sense::hover()))
           .on_hover_text(&tip);

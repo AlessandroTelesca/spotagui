@@ -119,6 +119,8 @@ pub enum Place {
   History,
   /// A search result.
   Search,
+  /// The playing track's own cover or title (no list around it).
+  Playing,
 }
 
 /// One line of the menu.
