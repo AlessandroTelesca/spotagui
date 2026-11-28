@@ -305,15 +305,24 @@ pub fn paint(
 ) {
   match url.and_then(|url| covers.get(url, bucket)) {
     Some(texture) => {
-      egui::Image::from_texture(&texture)
-        .fit_to_exact_size(rect.size())
-        .corner_radius(radius)
-        .paint_at(ui, rect);
+      textured(ui, texture.id(), rect, radius);
     }
     None => {
       ui.painter().rect_filled(rect, radius, palette.raised);
     }
   }
+}
+
+/// The picture in a rounded rectangle, drawn the way the reveal's mesh is: not snapped to the
+/// pixel grid. `egui::Image` snaps its rectangle, which at a fractional position moves the
+/// texture's sampling and leaves the resting cover harder than the one that grows (round 4, N13).
+fn textured(ui: &Ui, texture: egui::TextureId, rect: Rect, radius: f32) {
+  let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+  ui.painter().add(
+    egui::epaint::RectShape::filled(rect, radius, Color32::WHITE)
+      .with_texture(texture, uv)
+      .with_round_to_pixels(false),
+  );
 }
 
 /// The room kept round the big image.

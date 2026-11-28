@@ -656,9 +656,13 @@ fn colour_rows(
     &[],
     width,
     |ui| {
-      if let Some(index) =
-        dropdown::show(ui, palette, Id::unique("prefs-colour-amount"), shown, &choices)
-      {
+      if let Some(index) = dropdown::show(
+        ui,
+        palette,
+        Id::unique("prefs-colour-amount"),
+        shown,
+        &choices,
+      ) {
         commands.push(Command::ColourAmount(ColourAmount::ALL[index]));
       }
     },

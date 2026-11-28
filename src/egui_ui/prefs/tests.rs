@@ -687,7 +687,10 @@ fn the_colour_amount_row_sits_beside_the_colouring_and_picking_subtle_sends_it()
     h.text("Dynamic colouring").unwrap(),
     h.text("Colour amount").unwrap(),
   );
-  assert!(amount.top() > colouring.top(), "the amount row follows the colouring");
+  assert!(
+    amount.top() > colouring.top(),
+    "the amount row follows the colouring"
+  );
   let shown = h.text("Colorful").unwrap().center();
   h.click(shown);
   let subtle = h.text("Subtle").expect("the list offers Subtle").center();

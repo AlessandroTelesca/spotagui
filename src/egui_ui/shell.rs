@@ -412,17 +412,20 @@ pub fn show(
   // Subtle toned-down colour everywhere (`theme::subtle`); on the Lyrics page it is the page's own
   // backdrop tone above. Colorful has no tone there: the page recolours like the others.
   let subtle = ui.ctx().animate_bool_with_time(
-    Id::new("colour-amount"),
+    Id::unique("colour-amount"),
     theme.amount == ColourAmount::Subtle,
     AMOUNT_FADE,
   );
-  let tone = state.surround.get_or_insert_with(|| Surround::new(at)).frame(
-    ui.ctx(),
-    lyrics_visible && theme.amount == ColourAmount::Subtle,
-    theme.track.as_ref(),
-    mean,
-    at,
-  );
+  let tone = state
+    .surround
+    .get_or_insert_with(|| Surround::new(at))
+    .frame(
+      ui.ctx(),
+      lyrics_visible && theme.amount == ColourAmount::Subtle,
+      theme.track.as_ref(),
+      mean,
+      at,
+    );
   let themed = Theme {
     app: tone.apply(&theme::subtle(&theme.app, subtle)),
     page: tone.apply(&theme::subtle(&theme.page, subtle)),
@@ -1296,7 +1299,7 @@ mod tests {
         page: crate::egui_ui::style::Palette::NEUTRAL,
         track: None,
         resolved: Default::default(),
-      amount: Default::default(),
+        amount: Default::default(),
       };
       let viz = VizEnv {
         slot: &slot,

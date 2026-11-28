@@ -31,13 +31,7 @@ pub fn tab_pad(row_width: f32, content: f32, tabs: usize) -> f32 {
 /// Draws the switch. `queued` is how many rows the app's own queue holds (the "Next in queue"
 /// group, not the context's upcoming tracks). `playlists` adds the Playlists tab in front (the
 /// small layout has no room for it).
-pub fn show(
-  ui: &mut Ui,
-  palette: &Palette,
-  tab: &mut Tab,
-  queued: usize,
-  playlists: bool,
-) {
+pub fn show(ui: &mut Ui, palette: &Palette, tab: &mut Tab, queued: usize, playlists: bool) {
   let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
   let mut labels = vec![(Tab::Queue, "Queue", queued), (Tab::History, "History", 0)];
   if playlists {
@@ -98,7 +92,12 @@ pub fn show(
       mix(Color32::TRANSPARENT, palette.raised_hover, on),
     );
     let colour = mix(palette.text_2, palette.text, on.max(hover));
-    let used = widths.0 + if *count > 0 { COUNT_GAP + widths.1 } else { 0.0 };
+    let used = widths.0
+      + if *count > 0 {
+        COUNT_GAP + widths.1
+      } else {
+        0.0
+      };
     let baseline = pos2(rect.center().x - used / 2.0, rect.center().y - LABEL_LIFT);
     ui.painter()
       .text(baseline, Align2::LEFT_CENTER, label, font.clone(), colour);

@@ -137,15 +137,13 @@ pub fn note_membership(record: &Membership, playlist: Option<&CollectionView>, c
         track,
         ..
       } => {
-        let copies = playlist
-          .filter(|view| &view.key == key)
-          .map_or(1, |view| {
-            view
-              .tracks
-              .iter()
-              .filter(|held| held.uri.as_deref() == Some(track.as_str()))
-              .count()
-          });
+        let copies = playlist.filter(|view| &view.key == key).map_or(1, |view| {
+          view
+            .tracks
+            .iter()
+            .filter(|held| held.uri.as_deref() == Some(track.as_str()))
+            .count()
+        });
         if copies <= 1 {
           record.removed(key, std::iter::once(track.as_str()));
         }

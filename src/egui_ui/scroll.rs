@@ -74,9 +74,9 @@ pub fn gate(ctx: &Context, state: &mut Gate, left_edge: f32) {
     (fresh, input.is_scrolling(), input.pointer.hover_pos())
   });
   let region = pointer.map(|at| {
-    let over_panels = ctx.layer_id_at(at).is_some_and(|layer| {
-      layer.order != eframe::egui::Order::Background
-    });
+    let over_panels = ctx
+      .layer_id_at(at)
+      .is_some_and(|layer| layer.order != eframe::egui::Order::Background);
     region_of(at.x, left_edge, over_panels)
   });
   if !state.allow(fresh, scrolling, region) {
@@ -126,7 +126,11 @@ mod tests {
   fn regions_split_at_the_columns_edge_and_a_layer_above_is_its_own() {
     assert_eq!(region_of(100.0, 280.0, false), COLUMN);
     assert_eq!(region_of(300.0, 280.0, false), CONTENT);
-    assert_eq!(region_of(10.0, 0.0, false), CONTENT, "no column in the small layout");
+    assert_eq!(
+      region_of(10.0, 0.0, false),
+      CONTENT,
+      "no column in the small layout"
+    );
     assert_eq!(region_of(100.0, 280.0, true), OVER);
   }
 }

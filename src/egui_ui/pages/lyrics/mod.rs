@@ -494,7 +494,10 @@ fn lines(
   let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
   if !synced {
     painter.text(
-      pos2(left + column / 2.0, area.top() + layout.float / 2.0 - state.scroll),
+      pos2(
+        left + column / 2.0,
+        area.top() + layout.float / 2.0 - state.scroll,
+      ),
       Align2::CENTER_CENTER,
       "Plain lyrics: they are not timed",
       style::regular(12.0),

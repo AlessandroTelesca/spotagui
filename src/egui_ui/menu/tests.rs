@@ -374,11 +374,7 @@ fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
   // Another person's playlist, an album: nothing to remove from.
   assert_eq!(
     labels(&entries(&subject, &playlist(false, Some(1)))),
-    [
-      "Add to playlist",
-      "Add to Liked Songs",
-      "Add to queue",
-    ]
+    ["Add to playlist", "Add to Liked Songs", "Add to queue",]
   );
   assert_eq!(group(&[false], &[0]).heading(), None);
 }

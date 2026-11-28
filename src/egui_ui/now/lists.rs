@@ -9,9 +9,7 @@ use crate::egui_ui::model::{Card, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
-use crate::egui_ui::widgets::{
-  dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT,
-};
+use crate::egui_ui::widgets::{dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT};
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{self, vec2, Id, Margin, RichText, ScrollArea, Sense, Ui, UiBuilder};
 
@@ -340,10 +338,9 @@ fn queue_header(ui: &mut Ui, palette: &Palette) -> Option<Command> {
         )
         .selectable(false),
       );
-      ui.with_layout(
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| clear = clear_button(ui, palette),
-      );
+      ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        clear = clear_button(ui, palette)
+      });
     },
   );
   clear
@@ -357,10 +354,8 @@ fn clear_button(ui: &mut Ui, palette: &Palette) -> Option<Command> {
     f32::INFINITY,
     font.clone(),
   );
-  let (rect, response) = ui.allocate_exact_size(
-    vec2(galley.size().x + 16.0, CLEAR_HEIGHT),
-    Sense::click(),
-  );
+  let (rect, response) =
+    ui.allocate_exact_size(vec2(galley.size().x + 16.0, CLEAR_HEIGHT), Sense::click());
   let t = ui
     .ctx()
     .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.15);
@@ -647,7 +642,11 @@ pub fn history(
         // The whole selection when the row is part of one, else the row alone.
         let targets = select::middle_targets(&rows.selected(ui.ctx()), i);
         for at in targets {
-          let target = if at == i { Some(row.clone()) } else { history.row(at) };
+          let target = if at == i {
+            Some(row.clone())
+          } else {
+            history.row(at)
+          };
           out.extend(target.and_then(|row| middle_click_command(&row)));
         }
       } else if result.middle_clicked || result.trailing_clicked {

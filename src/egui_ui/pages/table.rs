@@ -1522,10 +1522,7 @@ mod tests {
     let command = queue_rows(&view, &[0, 2]);
     assert_eq!(
       command,
-      vec![
-        queue(&view, 0).unwrap(),
-        queue(&view, 2).unwrap()
-      ]
+      vec![queue(&view, 0).unwrap(), queue(&view, 2).unwrap()]
     );
     assert!(queue_rows(&view, &[]).is_empty());
   }

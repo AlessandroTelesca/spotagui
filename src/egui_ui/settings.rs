@@ -49,7 +49,9 @@ impl ColourAmount {
   pub fn detail(self) -> &'static str {
     match self {
       ColourAmount::Colorful => "The cover\u{2019}s colours at full strength.",
-      ColourAmount::Subtle => "The same colours, toned down to a dark tint (as on the Lyrics page).",
+      ColourAmount::Subtle => {
+        "The same colours, toned down to a dark tint (as on the Lyrics page)."
+      }
     }
   }
 }
@@ -369,7 +371,11 @@ mod tests {
     handle.update(|s| s.colour_amount = ColourAmount::Subtle);
     handle.wait_saved();
     assert_eq!(load(dir.path()).colour_amount, ColourAmount::Subtle);
-    std::fs::write(dir.path().join(FILE), "colour_amount: loud\nmax_volume: 40\n").unwrap();
+    std::fs::write(
+      dir.path().join(FILE),
+      "colour_amount: loud\nmax_volume: 40\n",
+    )
+    .unwrap();
     let loaded = load(dir.path());
     assert_eq!(loaded.colour_amount, ColourAmount::Colorful);
     assert_eq!(loaded.max_volume, 40, "one bad value keeps the others");

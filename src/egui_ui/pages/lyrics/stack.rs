@@ -39,7 +39,12 @@ pub const FAR_SCALE: f32 = 0.85;
 /// parked size, but still faintly visible because a list shows them). Levels in between are in
 /// transit. Returns `(scale, opacity)`.
 pub fn emphasis(level: f32) -> (f32, f32) {
-  const SCALE: [f32; 4] = [NEAR_SCALE * FAR_SCALE, NEAR_SCALE * FAR_SCALE, NEAR_SCALE, 1.0];
+  const SCALE: [f32; 4] = [
+    NEAR_SCALE * FAR_SCALE,
+    NEAR_SCALE * FAR_SCALE,
+    NEAR_SCALE,
+    1.0,
+  ];
   const OPACITY: [f32; 4] = [0.2, 0.32, NEAR_OPACITY, 1.0];
   let level = level.clamp(0.0, 3.0);
   let low = (level.floor() as usize).min(2);

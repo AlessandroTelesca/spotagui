@@ -346,7 +346,11 @@ mod tests {
     assert_eq!(click_of(false, false, true), Act::Play);
     assert_eq!(click_of(false, true, true), Act::Nothing, "no second start");
     assert_eq!(click_of(true, false, false), Act::Toggle);
-    assert_eq!(click_of(true, false, true), Act::Toggle, "folders still fold");
+    assert_eq!(
+      click_of(true, false, true),
+      Act::Toggle,
+      "folders still fold"
+    );
     assert_eq!(click_of(true, true, true), Act::Nothing);
   }
 
