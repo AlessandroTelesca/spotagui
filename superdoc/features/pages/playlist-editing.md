@@ -24,6 +24,14 @@ How the window edits playlists and the queue (`src/egui_ui/link.rs:Call`, `edit.
 
 There is no way to put a track at the front of the queue from the window (round 4, C10: the owner asked for it to go again). Ctrl+middle click behaves like a plain middle click, and the song menu has no "Play next"; `App::queue_next` stays in the engine, unused by the window. *Why removed:* it did not work under Soloist (which refuses queue edits) and the owner did not want a feature that is a no-op on the engine he runs.
 
+## Moving rows: the gap is in the OLD list
+
+`Call::MovePlaylistTracks` carries `insert_before`, the **gap in the list as it is now** (0 = before the first row, `len` = after the last). The engine passes it to Spotify's MOV op unchanged: `to_index` of that op also refers to the old list (`infra/spotify/playlists.rs:move_target`; before round 4 the engine subtracted the block length for a move downward, which landed one block too early). `table.rs:move_calls` and `edit::move_block` use the same gap, so the optimistic echo and the engine agree. Move one block then the next only after the first succeeded (the guard uri refuses a stale move).
+
+## Rename, description, delete, and keys
+
+See [playlist-management.md](playlist-management.md) (rename, description, delete, remove from library) and [track-clipboard.md](track-clipboard.md) (Delete, copy, cut, paste).
+
 ## Own playlist table
 
 For an editable playlist in its own order with no filter (`pages/collection.rs`, `reorder` prop): dragging its rows shows an accent insertion line (`table.rs:drag_line`, edge scroll) and the drop moves them (`move_calls`: a contiguous block is one call with a guard uri; scattered rows are single moves, stopping at the first error). Rows from elsewhere insert at the line (`AddTracksAt`, split at 100). Tracks the playlist already holds are skipped with an "Already in <playlist>" toast and an "Add anyway" action; with a sort or filter a hint toast explains. Rename: click the title of an own playlist or "Rename" in its "..." menu opens `name_dialog.rs`.

@@ -57,7 +57,7 @@ Not listed, because nothing in the engine backs them: Hide in this album, Exclud
 
 ## Known limits
 
-- Cards on Home and Library tiles have no context menu.
+- Cards on Home and Library tiles have a menu only when they are a library playlist (Rename, Edit description, Delete or Remove from library, Open image; [playlist-management.md](playlist-management.md)); Home's made-for-you cards, albums, artists and shows have none.
 
 ## Related links
 

@@ -115,7 +115,7 @@ The feature indices are [features/pages/README.md](../features/pages/README.md) 
 | `soloist/`, `engine_choice.rs`, `onboarding.rs`, `content.rs` | Soloist setup panel; the Soloist-or-built-in startup question; first-launch questions in the window; `content.rs` is the UI content area (the boot and connection screen before the engine runs, the pages with their top strip after) | [onboarding-and-engine](../features/shell/onboarding-and-engine.md) |
 | `theme.rs`, `style.rs` | Colours from covers and their fade; fonts, base palette and frames | [theme-and-colour](../features/shell/theme-and-colour.md) |
 | `glyphs.rs` | Lazy system-font fallback for characters the embedded fonts lack ("♪", block elements, CJK, symbols) | [widgets](../features/shell/widgets.md) |
-| `widgets/` (the rest) | Icon button, slider, cover, track row, kbd chip, svg icon painter, `icons.rs` | [widgets](../features/shell/widgets.md) |
+| `widgets/` (the rest) | Icon button, slider, cover, track row, kbd chip, svg icon painter, `icons.rs`, `clip.rs` (list keys and clipboard: [track-clipboard](../features/pages/track-clipboard.md)) | [widgets](../features/shell/widgets.md) |
 | `cache/covers.rs`, `disk.rs`, `textures.rs`, `mod.rs` | Cover bytes, disk LRU, textures, palettes | [cover-cache](../features/shell/cover-cache.md) |
 | `cache/mosaic.rs`, `backfill.rs` | Playlist mosaics and their paced background fill | [playlist-mosaics](../features/shell/playlist-mosaics.md) |
 | `cache/pages.rs` | Page snapshots shown stale at once | [page-cache](../features/shell/page-cache.md) |

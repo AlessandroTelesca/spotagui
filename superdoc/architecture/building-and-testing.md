@@ -97,7 +97,7 @@ Preferences) and `SPOTAGUI_TRACE_STARTUP` are read only by the offline window an
 trace. They are listed with their values in [offline-demo.md](../features/shell/offline-demo.md),
 which owns them.
 
-`SPOTAGUI_TRACE_REPAINT` (frames a second and their causes) and `SPOTAGUI_TRACE_VIZ=<file>` (one visualizer line a second, see [visualizer.md](../features/pages/visualizer.md)) work in the real window too.
+`SPOTAGUI_TRACE_REPAINT` (frames a second and their causes) and `SPOTAGUI_TRACE_VIZ=<file>` (one visualizer line a second, see [visualizer.md](../features/pages/visualizer.md)) work in the real window too. `SPOTAGUI_TRACE_SKIP=<file>` (an engine switch, `src/core/skip_trace.rs`; works in the real window and `--offline`, unset it costs nothing) appends one line per issued next, previous or advance with its origin and the time: use it to see what issued an unexpected extra skip. It sits beside `SPOTAGUI_TRACE_VIZ` and `SPOTAGUI_TRACE_MEM` ([performance.md](performance.md)).
 
 ## Known limits
 
