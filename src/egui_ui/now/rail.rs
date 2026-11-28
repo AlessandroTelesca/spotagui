@@ -283,7 +283,7 @@ fn paint_spot(ui: &Ui, palette: &Palette, rect: Rect, spot: Spot, index: usize) 
 /// page (drawn before or after this list) already cleared the payload, so the move is read from
 /// here, not from the payload.
 fn last_hot_id() -> Id {
-  Id::new("rail-reorder-hot")
+  Id::unique("rail-reorder-hot")
 }
 
 /// The label at the pointer while a row is dragged, and on release the move.
@@ -316,7 +316,7 @@ fn drag_feedback(
     };
   });
   if let Some(at) = ctx.input(|input| input.pointer.latest_pos()) {
-    egui::Area::new(Id::new("rail-drag-ghost"))
+    egui::Area::new(Id::unique("rail-drag-ghost"))
       .order(egui::Order::Tooltip)
       .fixed_pos(at + vec2(14.0, 14.0))
       .interactable(false)
