@@ -11,6 +11,9 @@
 #[cfg(feature = "audio-decode")]
 mod player;
 #[cfg(feature = "audio-decode")]
+#[cfg_attr(not(feature = "spotagui"), allow(unused_imports))]
+pub use player::set_output_gain;
+#[cfg(feature = "audio-decode")]
 pub use player::LocalPlayer;
 #[cfg(any(feature = "internet-radio", feature = "qobuz"))]
 pub use player::PreparedStream;

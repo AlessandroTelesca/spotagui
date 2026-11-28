@@ -602,7 +602,7 @@ fn max_volume_row(ui: &mut Ui, palette: &Palette, commands: &mut Vec<Command>) {
     "Maximum volume",
     "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
     (u32::from(super::volume::MIN_CAP), 100),
-    u32::from(super::volume::cap()),
+    u32::from(super::volume::user_cap()),
     "max-volume",
     |percent| Command::MaxVolume(percent as u8),
     commands,

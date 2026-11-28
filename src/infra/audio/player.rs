@@ -58,7 +58,7 @@
 
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,31 @@ use anyhow::{Context, Result};
 use rodio::{Decoder, Player};
 
 use super::volume_gain;
+
+/// A linear gain (0.0 to 1.0, as `f32` bits) on top of the volume percent: the window's
+/// "maximum volume" lowers the real output without changing the volume the app reports.
+static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// Sets the output gain, clamped to 0.0..=1.0 (a NaN counts as 1.0). Every player picks it up
+/// within a position poll or at the next track; no restart is needed.
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+pub fn set_output_gain(gain: f32) {
+  let gain = if gain.is_nan() {
+    1.0
+  } else {
+    gain.clamp(0.0, 1.0)
+  };
+  OUTPUT_GAIN.store(gain.to_bits(), Ordering::Relaxed);
+}
+
+fn output_gain() -> f32 {
+  f32::from_bits(OUTPUT_GAIN.load(Ordering::Relaxed))
+}
+
+/// What the rodio sink is set to for `percent` under the output gain `output`.
+fn sink_gain(percent: u8, output: f32) -> f32 {
+  volume_gain(percent) * output
+}
 
 /// An audio player for local files, driving the system default output device.
 ///
@@ -79,6 +104,8 @@ pub struct LocalPlayer {
   /// The last percent handed to [`set_volume`](LocalPlayer::set_volume),
   /// re-applied to a reopened sink so a device change is not also a volume jump.
   volume_percent: AtomicU8,
+  /// The output gain (f32 bits) the sink was last set with, so a changed gain is noticed.
+  applied_gain: AtomicU32,
   /// The cached answer of the default-output compare in
   /// [`device_lost`](LocalPlayer::device_lost).
   device_check: Mutex<Option<DeviceCheck>>,
@@ -191,6 +218,7 @@ impl LocalPlayer {
     Ok(Self {
       sink: Mutex::new(sink),
       volume_percent: AtomicU8::new(100),
+      applied_gain: AtomicU32::new(0x3f80_0000),
       device_check: Mutex::new(None),
       reopen: Mutex::new(ReopenState::default()),
       stage_generation: AtomicU64::new(0),
@@ -369,9 +397,12 @@ impl LocalPlayer {
     let fresh = open_sink()?;
     // Configure before publishing: once swapped in, other threads can see it.
     fresh.player.pause();
-    fresh
-      .player
-      .set_volume(volume_gain(self.volume_percent.load(Ordering::Relaxed)));
+    let output = output_gain();
+    fresh.player.set_volume(sink_gain(
+      self.volume_percent.load(Ordering::Relaxed),
+      output,
+    ));
+    self.applied_gain.store(output.to_bits(), Ordering::Relaxed);
     *self.sink.lock().unwrap() = fresh;
     *self.device_check.lock().unwrap() = None;
     Ok(())
@@ -427,6 +458,7 @@ impl LocalPlayer {
     allow(dead_code)
   )]
   pub fn play_file(&self, path: &Path) -> Result<()> {
+    self.refresh_output_gain();
     self.stage_file(path)?;
     self.resume();
     Ok(())
@@ -565,11 +597,25 @@ impl LocalPlayer {
   /// curve as native streaming, so one setting is equally loud on every source.
   pub fn set_volume(&self, percent: u8) {
     self.volume_percent.store(percent, Ordering::Relaxed);
-    self.player().set_volume(volume_gain(percent));
+    let output = output_gain();
+    self.applied_gain.store(output.to_bits(), Ordering::Relaxed);
+    self.player().set_volume(sink_gain(percent, output));
+  }
+
+  /// Applies a changed output gain to the live sink. Cheap when nothing changed.
+  fn refresh_output_gain(&self) {
+    let output = output_gain();
+    if self.applied_gain.swap(output.to_bits(), Ordering::Relaxed) != output.to_bits() {
+      self.player().set_volume(sink_gain(
+        self.volume_percent.load(Ordering::Relaxed),
+        output,
+      ));
+    }
   }
 
   /// The playback position of the current source.
   pub fn position(&self) -> Duration {
+    self.refresh_output_gain();
     self.player().get_pos()
   }
 
@@ -725,6 +771,24 @@ fn default_output_key() -> Option<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_sink_gain_is_the_volume_curve_times_the_output_gain() {
+    assert_eq!(sink_gain(100, 1.0), 1.0);
+    assert_eq!(sink_gain(100, 0.25), 0.25);
+    assert_eq!(sink_gain(0, 0.25), 0.0);
+    assert!((sink_gain(80, 0.5) - volume_gain(80) * 0.5).abs() < 1e-6);
+  }
+
+  #[test]
+  fn the_output_gain_is_clamped_and_a_nan_means_no_change() {
+    set_output_gain(3.0);
+    assert_eq!(output_gain(), 1.0);
+    set_output_gain(-1.0);
+    assert_eq!(output_gain(), 0.0);
+    set_output_gain(f32::NAN);
+    assert_eq!(output_gain(), 1.0);
+  }
 
   #[test]
   fn the_first_reopen_is_due_at_once() {

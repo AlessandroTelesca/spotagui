@@ -463,6 +463,7 @@ mod tests {
   fn app_playing_natively() -> (App, Receiver<IoEvent>) {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.user_config.behavior.enable_global_song_count = true;
     app.is_streaming_active = true;
     app.native_is_playing = Some(true);
     app.last_track_id = Some("4uLU6hMCjMI75M1A2tKUQC".to_string());

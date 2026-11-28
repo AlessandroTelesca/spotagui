@@ -786,7 +786,7 @@ impl StreamingPlayer {
     let player = Player::new(
       player_config,
       session.clone(),
-      mixer.get_soft_volume(),
+      Box::new(super::gain::GainVolume(mixer.get_soft_volume())),
       move || {
         Box::new(RecoveringSink::new(
           move || backend(requested_device.clone(), AudioFormat::default()),

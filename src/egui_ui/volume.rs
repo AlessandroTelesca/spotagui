@@ -1,28 +1,92 @@
-//! The user's volume and the engine's: the maximum-volume setting maps the slider's 0..100 onto
-//! 0..cap of the engine's volume. Pure functions, no `egui` and no engine in them, shared by the
+//! The user's volume and the engine's. The maximum-volume setting ("cap") is applied in one of
+//! two ways, per playback engine ([`uses_internal_gain`]):
+//!
+//! - **Internally** (librespot and the decoded sources): the engine volume IS the slider, so
+//!   Spotify Connect, MPRIS and `playerctl` see 100 % at the top, and the cap becomes an output
+//!   gain inside the player ([`cap_gain`], pushed to `infra::player::gain` and the decoded
+//!   sources' sink). [`cap`] is then 100 and the mapping below is the identity.
+//! - **By scaling the volume** (Soloist, which has no gain setting): the slider's 0..100 maps
+//!   onto 0..cap of the engine volume, as before.
+//!
+//! Pure functions, no `egui` and no engine in them apart from the two gain setters, shared by the
 //! bar (what it shows) and the runtime (what the engine is sent).
 //!
-//! Where the cap is applied: every control in the window sends the slider's own value
+//! In the scaled case every control in the window sends the slider's own value
 //! (`Action::SetVolume(user)`), and the runtime turns that into the engine's value on its way in
 //! ([`capped`]), so the bar, the wheel, the keys, the small layout and the device popup cannot
 //! disagree. The bar shows [`user_volume`] of what the engine reports.
 
 use crate::core::action::Action;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The lowest maximum volume Preferences offers, in percent.
 pub const MIN_CAP: u8 = 10;
 
-/// The cap as the window uses it right now; the settings handle keeps it current.
+/// The user's maximum volume (the setting); the settings handle keeps it current.
 static CAP: AtomicU8 = AtomicU8::new(100);
 
-/// The maximum volume in percent, 10 to 100.
+/// Whether the cap is applied inside the player (the output gain) rather than by scaling the
+/// volume the engine is sent. True unless the playback engine is Soloist.
+static INTERNAL: AtomicBool = AtomicBool::new(true);
+
+/// The cap the slider mapping uses right now: 100 while the player applies the cap internally
+/// (the slider and the engine volume are then the same number), the user's cap otherwise.
 pub fn cap() -> u8 {
+  if INTERNAL.load(Ordering::Relaxed) {
+    100
+  } else {
+    user_cap()
+  }
+}
+
+/// The maximum volume the user chose, 10 to 100, whichever way it is applied.
+pub fn user_cap() -> u8 {
   CAP.load(Ordering::Relaxed)
 }
 
 pub(super) fn set_cap(percent: u8) {
   CAP.store(percent.clamp(MIN_CAP, 100), Ordering::Relaxed);
+  push_gain();
+}
+
+/// Tells which playback engine is selected; called every tick, cheap. Why Soloist differs:
+/// its volume is a number inside its own process (`set_volume` over its socket) and it has no
+/// gain setting, so the cap can only be applied by scaling the volume it is sent.
+pub fn set_soloist(soloist: bool) {
+  if INTERNAL.swap(uses_internal_gain(soloist), Ordering::Relaxed) != uses_internal_gain(soloist) {
+    push_gain();
+  }
+}
+
+/// The per-engine decision: librespot and the decoded sources apply the cap as an output gain;
+/// Soloist keeps the scaled volume.
+pub fn uses_internal_gain(soloist: bool) -> bool {
+  !soloist
+}
+
+/// The linear output factor for a cap: librespot's own volume curve (`1000^(p/100 - 1)`, the
+/// 60 dB logarithmic mapping both the native player and the decoded sources use) at `cap`
+/// percent. *Why that curve:* the slider's top then sounds exactly like the old behaviour with
+/// the engine volume at `cap` percent, so a 40 % cap is as loud as the old slider at 40.
+pub fn cap_gain(cap: u8) -> f32 {
+  match cap.clamp(MIN_CAP, 100) {
+    100 => 1.0,
+    cap => ((f64::from(cap) / 100.0 - 1.0) * 1000f64.ln()).exp() as f32,
+  }
+}
+
+/// Hands the gain in force to the players (librespot's wrapper and the decoded sources' sink).
+fn push_gain() {
+  let gain = if INTERNAL.load(Ordering::Relaxed) {
+    cap_gain(user_cap())
+  } else {
+    1.0
+  };
+  #[cfg(feature = "streaming")]
+  crate::infra::player::gain::set_output_gain(gain);
+  #[cfg(feature = "audio-decode")]
+  crate::infra::audio::set_output_gain(gain);
+  let _ = gain;
 }
 
 /// The engine's volume for the user's slider position `user` (0 to 100) when the slider's top is
@@ -110,6 +174,26 @@ mod tests {
     for user in 0..=100u8 {
       assert_eq!(user_volume(engine_volume(user, 100), 100), user);
     }
+  }
+
+  #[test]
+  fn the_cap_gain_is_the_native_volume_curve_at_the_cap() {
+    assert_eq!(cap_gain(100), 1.0);
+    // 40 % on the 60 dB curve: 1000^(-0.6), the old slider at 40.
+    assert!((cap_gain(40) - 0.015_849).abs() < 1e-5, "{}", cap_gain(40));
+    // Out-of-range caps clamp to what Preferences offers.
+    assert_eq!(cap_gain(200), 1.0);
+    assert_eq!(cap_gain(0), cap_gain(MIN_CAP));
+    // A lower cap is never louder.
+    for cap in MIN_CAP..100 {
+      assert!(cap_gain(cap) < cap_gain(cap + 1), "{cap}");
+    }
+  }
+
+  #[test]
+  fn only_soloist_keeps_the_scaled_volume() {
+    assert!(uses_internal_gain(false));
+    assert!(!uses_internal_gain(true));
   }
 
   #[test]
