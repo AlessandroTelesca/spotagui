@@ -9,7 +9,7 @@
 use super::nav::Page;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const FILE: &str = "settings.yml";
@@ -92,6 +92,48 @@ where
   Ok(serde_yaml::from_value(value).unwrap_or_default())
 }
 
+fn lenient_max_volume<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+  let value = serde_yaml::Value::deserialize(deserializer)?;
+  Ok(serde_yaml::from_value(value).unwrap_or(100))
+}
+
+fn lenient_scroll_percent<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<u16, D::Error> {
+  let value = serde_yaml::Value::deserialize(deserializer)?;
+  Ok(serde_yaml::from_value(value).unwrap_or(100))
+}
+
+/// The scroll speed as the window uses it right now (the handle keeps it current).
+static SCROLL_PERCENT: AtomicU16 = AtomicU16::new(100);
+
+/// The lowest and highest scroll speed Preferences offers, in percent.
+pub const SCROLL_RANGE: std::ops::RangeInclusive<u16> = 50..=300;
+
+/// The scroll speed in percent, 50 to 300.
+pub fn scroll_percent() -> u16 {
+  SCROLL_PERCENT.load(Ordering::Relaxed)
+}
+
+impl Settings {
+  /// The maximum volume, clamped to what Preferences offers.
+  pub fn volume_cap(&self) -> u8 {
+    self.max_volume.clamp(super::volume::MIN_CAP, 100)
+  }
+
+  /// The scroll speed in percent, clamped to [`SCROLL_RANGE`].
+  pub fn scroll_percent(&self) -> u16 {
+    self
+      .scroll_percent
+      .clamp(*SCROLL_RANGE.start(), *SCROLL_RANGE.end())
+  }
+
+  fn publish(&self) {
+    super::volume::set_cap(self.volume_cap());
+    SCROLL_PERCENT.store(self.scroll_percent(), Ordering::Relaxed);
+  }
+}
+
 macro_rules! settings {
   ($($(#[$meta:meta])* $name:ident : $ty:ty = $default:expr),* $(,)?) => {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +169,13 @@ settings! {
   /// How calmly the visualizer follows the music.
   #[serde(deserialize_with = "lenient")]
   viz_smoothing: VizSmoothing = VizSmoothing::Medium,
+  /// The top of the volume slider as a percent of the engine's volume (10 to 100): at 40 the
+  /// slider's 100 % sends 40. Read it through [`volume_cap`], which clamps.
+  #[serde(deserialize_with = "lenient_max_volume")]
+  max_volume: u8 = 100,
+  /// How far the wheel scrolls the pages, as a percent of the standard speed (50 to 300).
+  #[serde(deserialize_with = "lenient_scroll_percent")]
+  scroll_percent: u16 = 100,
   /// The name a guest joins a listening party with, remembered from the last join. The engine
   /// has no display name of its own (its terminal and web frontends ask for one each time).
   party_name: String = String::new(),
@@ -195,6 +244,7 @@ pub struct SettingsHandle {
 
 impl SettingsHandle {
   pub fn new(dir: PathBuf, loaded: Settings) -> Arc<Self> {
+    loaded.publish();
     Arc::new(SettingsHandle {
       dir,
       current: Mutex::new(loaded),
@@ -220,6 +270,7 @@ impl SettingsHandle {
       if *current == before {
         return;
       }
+      current.publish();
     }
     self.pending.fetch_add(1, Ordering::SeqCst);
     let this = Arc::clone(self);

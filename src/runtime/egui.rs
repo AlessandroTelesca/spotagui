@@ -394,6 +394,7 @@ async fn serve_until_quit(
   // `viz::Feed`), and its frames are read on their own clock, not at the tick rate.
   let available = crate::gui::visualizer::AVAILABLE;
   let mut feed = Feed::default();
+  let mut volume_watch = egui_ui::volume::Watch::default();
   let mut frames = tokio::time::interval(VIZ_FRAME);
   frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   // Never completes when the handler cannot register: a completed future must not be polled again.
@@ -418,6 +419,7 @@ async fn serve_until_quit(
         );
         let need = feed.wants_capture(available, now).then_some(VizNeed::Samples);
         driver.tick(&mut app, now - last_tick, tick_env(now, need));
+        sync_volume(&mut app, &mut volume_watch);
         shared.viz.set_capture(feed.status(available, now));
         if !app.audio_capture_active {
           shared.viz.clear();
@@ -464,7 +466,15 @@ async fn serve_until_quit(
           // The window is no web page: there is no origin to distrust, so the plain `apply`
           // (the page's `apply_page_action` only adds a guard against a page writing program paths).
           let mut app = app.lock().await;
-          app.apply(*action);
+          // The maximum volume: the window sends the slider's own value, the engine gets the
+          // capped one (`egui_ui::volume`).
+          let action = egui_ui::volume::capped(
+            *action,
+            app.desired_volume().min(100) as u8,
+            app.user_config.behavior.volume_increment,
+            egui_ui::volume::cap(),
+          );
+          app.apply(action);
           publisher.publish(&app, Instant::now());
         }
         Some(Inbound::Load(what)) => {
@@ -564,6 +574,24 @@ fn tick_env(now: Instant, viz: Option<VizNeed>) -> TickEnv {
 
 /// How often the visualizer's frames are read while the capture runs: the mock's 30 Hz.
 const VIZ_FRAME: Duration = Duration::from_millis(33);
+
+/// The two things the window's volume does outside the engine's own paths, once per tick: a
+/// changed maximum volume sends the volume again (the slider keeps its place), and MPRIS is told
+/// the volume. The engine publishes the Volume property only when a librespot mixer or the
+/// native fast path changes it, never at start and never under Soloist, where the volume goes
+/// through the Web API path: `playerctl volume` therefore read the property's default, 1.0.
+fn sync_volume(app: &mut App, watch: &mut egui_ui::volume::Watch) {
+  let engine = app.desired_volume().min(100) as u8;
+  if let Some(resend) = watch.resend(engine, egui_ui::volume::cap()) {
+    app.set_volume_percent(resend);
+  }
+  #[cfg(all(feature = "mpris", target_os = "linux"))]
+  if let (Some(percent), Some(mpris)) = (watch.mpris(engine), app.mpris_manager.as_ref()) {
+    mpris.set_volume(percent);
+  }
+  #[cfg(not(all(feature = "mpris", target_os = "linux")))]
+  let _ = watch.mpris(engine);
+}
 
 /// Whether this process makes sound the capture would hear: a player here owns playback, it is
 /// playing, and the volume is above zero (the capture hears the whole computer).

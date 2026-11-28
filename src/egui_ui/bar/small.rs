@@ -112,6 +112,7 @@ pub fn show(
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
+  crate::egui_ui::style::sync_scroll(ui.ctx());
   let size = ui.available_size();
   let width = size.x.min(MAX_WIDTH);
   let notice = notice_of(&view.status);

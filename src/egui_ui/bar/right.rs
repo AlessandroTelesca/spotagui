@@ -9,7 +9,7 @@ use crate::egui_ui::link::Command;
 use crate::egui_ui::model::Snapshot;
 use crate::egui_ui::style::Palette;
 use crate::egui_ui::widgets::{Icon, IconButton, Tone};
-use eframe::egui::{Id, Ui};
+use eframe::egui::{Id, Response, Ui};
 use std::time::Instant;
 
 const PAD_RIGHT: f32 = 14.0;
@@ -56,7 +56,20 @@ pub fn show(
     );
     ui.add_space(INNER_GAP);
   }
-  mute(ui, state, level, palette, now, commands);
+  let speaker = mute(ui, state, level, palette, now, commands);
+  if !fit.volume_slider {
+    // No room for the slider: hovering the speaker opens a vertical one above it.
+    super::vpop::show(
+      ui,
+      &mut state.vpop,
+      &speaker,
+      &mut state.volume,
+      level,
+      palette,
+      now,
+      commands,
+    );
+  }
   ui.add_space(INNER_GAP);
   devices::button(
     ui,
@@ -78,18 +91,24 @@ pub(super) fn mute(
   palette: &Palette,
   now: Instant,
   commands: &mut Vec<Command>,
-) {
+) -> Response {
   let icon = if level == 0 {
     Icon::Mute
   } else {
     Icon::Speaker
   };
-  let mute = IconButton::new(icon, 28.0, 17.0, Tone::Plain)
-    .show(ui, palette, Id::unique("bar-mute"))
-    .on_hover_text(if level == 0 { "Unmute" } else { "Mute" });
+  let button =
+    IconButton::new(icon, 28.0, 17.0, Tone::Plain).show(ui, palette, Id::unique("bar-mute"));
+  // Its tooltip would sit on the volume card that opens above it.
+  let mute = if state.vpop.is_open() {
+    button
+  } else {
+    button.on_hover_text(if level == 0 { "Unmute" } else { "Mute" })
+  };
   if mute.clicked() {
     if let Some(level) = state.volume.toggle_mute(level, now) {
       commands.push(Command::act(Action::SetVolume(level)));
     }
   }
+  mute
 }

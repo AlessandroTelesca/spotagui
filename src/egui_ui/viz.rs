@@ -130,34 +130,46 @@ impl Levels {
 /// The automatic gain's peak follows a louder frame with this time constant (seconds).
 const GAIN_ATTACK: f32 = 0.3;
 /// ... and forgets it with this one: quiet passages inside a song stay quieter than loud ones.
-const GAIN_RELEASE: f32 = 6.0;
-/// The running peak never counts as lower than this, so silence and noise are not blown up:
-/// the gain is at most `1 / GAIN_FLOOR` (30 times, about 30 dB).
-const GAIN_FLOOR: f32 = 1.0 / 30.0;
+const GAIN_RELEASE: f32 = 3.0;
+/// ... and with this one for [`QUICK_FOR`] seconds after the player's volume changed, so a
+/// volume drop is not waited out at the slow release.
+const GAIN_RELEASE_QUICK: f32 = 0.4;
+const QUICK_FOR: f32 = 2.5;
+/// A running peak under this is the capture's own noise floor (digital silence reads exactly 0;
+/// a quiet device hiss is a few thousandths): the gain stops growing there, so the most it ever
+/// applies is `1 / (2 * GAIN_FLOOR)` (250 times, 48 dB) once the peak is past twice the floor. That
+/// covers a system volume near 1 %.
+const GAIN_FLOOR: f32 = 1.0 / 500.0;
 
-/// Makes the displayed levels independent of the playback volume. The capture hears the sound
-/// after the player's volume, so at a low volume every level is small. This follows the loudest
-/// recent bar (`peak`: quick up, slow down) and divides it out, so the loudest recent bar reaches
-/// the top. At full level the gain is 1.
+/// Makes the displayed levels independent of the volume. The capture hears the sound after the
+/// player's volume (and, on PipeWire, very likely after the sink's volume too), so at a low volume
+/// every level is small. This follows the loudest recent bar (`peak`: quick up, slow down) and
+/// divides it out, so the loudest recent bar reaches the top whatever the volume. At full level
+/// the gain is 1. It holds no volume curve: it only measures what arrives, so it is right for
+/// any curve of the app's slider and for the system volume, which this window cannot read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gain {
   peak: f32,
   volume: Option<u8>,
+  /// Seconds left of the quick release after the player's volume moved.
+  quick: f32,
 }
 
 impl Gain {
-  /// The gain now (at least 1).
+  /// The gain now (at least 1; 1 while the capture only hears its noise floor, easing up to the
+  /// full `1 / peak` as the peak rises from the floor to twice the floor).
   pub fn gain(&self) -> f32 {
-    1.0 / self.peak.max(GAIN_FLOOR)
+    let full = 1.0 / self.peak.max(GAIN_FLOOR);
+    let heard = (self.peak / GAIN_FLOOR - 1.0).clamp(0.0, 1.0);
+    1.0 + (full - 1.0) * heard
   }
 
-  /// The player's volume as the page knows it. A change moves the peak by the same ratio at
-  /// once (exact if the player's volume is linear, a head start if it is not), so a volume
-  /// change is not waited out at the slow release.
+  /// The player's volume as the page knows it. A change only opens the quick release (a drop is
+  /// followed within a second or so); nothing is guessed about how the player's volume maps to
+  /// loudness (librespot's is logarithmic, Soloist's is its own).
   pub fn note_volume(&mut self, percent: u8) {
-    if let Some(old) = self.volume.filter(|old| *old != percent && *old > 0) {
-      let ratio = (f32::from(percent) / f32::from(old)).clamp(0.05, 20.0);
-      self.peak = (self.peak * ratio).min(1.0);
+    if self.volume.is_some_and(|old| old != percent) {
+      self.quick = QUICK_FOR;
     }
     self.volume = Some(percent);
   }
@@ -174,12 +186,18 @@ impl Gain {
       }
     };
     let loudest = frame.iter().copied().map(clean).fold(0.0, f32::max);
+    self.quick = (self.quick - dt).max(0.0);
     if self.peak == 0.0 {
       self.peak = loudest;
     } else if loudest > self.peak {
       self.peak = approach(self.peak, loudest, dt, GAIN_ATTACK);
     } else {
-      self.peak = approach(self.peak, loudest, dt, GAIN_RELEASE);
+      let release = if self.quick > 0.0 {
+        GAIN_RELEASE_QUICK
+      } else {
+        GAIN_RELEASE
+      };
+      self.peak = approach(self.peak, loudest, dt, release);
     }
     let gain = self.gain();
     frame.map(|v| (clean(v) * gain).clamp(0.0, 1.0))
@@ -657,9 +675,9 @@ mod tests {
   }
 
   #[test]
-  fn the_same_music_at_5_30_and_100_percent_volume_shows_nearly_the_same_levels() {
+  fn the_same_music_scaled_by_001_005_03_and_1_shows_nearly_the_same_levels() {
     let full = shown_at(1.0, 20.0);
-    for volume in [0.05, 0.3] {
+    for volume in [0.01, 0.05, 0.3] {
       let quiet = shown_at(volume, 20.0);
       for (k, (a, b)) in full.iter().zip(&quiet).enumerate() {
         assert!((a - b).abs() < 0.2, "bar {k} at {volume}: {a} against {b}");
@@ -723,16 +741,31 @@ mod tests {
   }
 
   #[test]
-  fn a_volume_change_is_followed_at_once_when_the_volume_is_linear() {
+  fn a_volume_drop_is_followed_within_two_seconds_whatever_curve_the_player_has() {
     let mut gain = Gain::default();
     for _ in 0..300 {
       gain.apply(&[0.8; BARS], 1.0 / 30.0);
       gain.note_volume(100);
     }
-    gain.note_volume(10);
-    let shown = gain.apply(&[0.08; BARS], 1.0 / 30.0)[0];
+    // The player's volume halves but the capture hears a tenth (a logarithmic curve): no
+    // linear ratio is assumed, the quick release catches up.
+    gain.note_volume(50);
+    let mut shown = 0.0;
+    for _ in 0..60 {
+      shown = gain.apply(&[0.08; BARS], 1.0 / 30.0)[0];
+    }
     assert!(shown > 0.9, "{shown}");
-    assert!((Gain::default().gain() - 30.0).abs() < 1e-3);
+    assert_eq!(Gain::default().gain(), 1.0);
+  }
+
+  #[test]
+  fn a_level_far_under_any_music_is_the_noise_floor_and_is_not_amplified() {
+    let mut gain = Gain::default();
+    for _ in 0..300 {
+      gain.apply(&[0.0015; BARS], 1.0 / 30.0);
+    }
+    assert!(gain.apply(&[0.0015; BARS], 1.0 / 30.0)[0] < 0.01);
+    assert!(gain.gain() <= 1.001);
   }
 
   #[test]

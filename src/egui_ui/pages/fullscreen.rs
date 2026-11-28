@@ -580,6 +580,51 @@ mod tests {
     sent
   }
 
+  /// The first bar's level in the fullscreen view after `frames` frames of loud synthetic sound
+  /// at 30 fps with the given smoothing.
+  fn bar_after(smoothing: crate::egui_ui::settings::VizSmoothing, frames: u32) -> f32 {
+    let ctx = Context::default();
+    style::install(&ctx);
+    let slot = VizSlot::default();
+    let mut view = Fullscreen::default();
+    view.enter(&ctx);
+    let mut snapshot = playing(true);
+    Arc::make_mut(&mut snapshot.playback).volume_percent = 100;
+    let covers = Covers::off();
+    let lyrics = LyricsEnv {
+      track: None,
+      offset_ms: 0,
+    };
+    let viz = VizEnv {
+      slot: &slot,
+      style: VizStyle::Bars,
+      synthetic: Some(crate::egui_ui::viz::Synthetic::Loud),
+      smoothing,
+    };
+    for n in 0..frames {
+      let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
+        time: Some(1.0 + f64::from(n) / 30.0),
+        ..Default::default()
+      };
+      let mut output = ctx.run_ui(input, |ui| {
+        view.show(ui, &snapshot, &covers, &lyrics, &viz, Instant::now());
+      });
+      output.textures_delta.clear();
+    }
+    view.scene.bars()[0]
+  }
+
+  #[test]
+  fn the_fullscreen_view_follows_the_smoothing_setting() {
+    use crate::egui_ui::settings::VizSmoothing::{High, Off};
+    // Two frames into loud sound: with no smoothing the bar is at the sound, with high
+    // smoothing it has hardly moved.
+    let (off, high) = (bar_after(Off, 3), bar_after(High, 3));
+    assert!(off > 0.6, "{off}");
+    assert!(high < off - 0.3, "off {off}, high {high}");
+  }
+
   #[test]
   fn entering_takes_the_window_fullscreen_and_leaving_gives_it_back() {
     let ctx = Context::default();
