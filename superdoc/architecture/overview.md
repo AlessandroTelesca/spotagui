@@ -110,7 +110,7 @@ The feature indices are [features/pages/README.md](../features/pages/README.md) 
 | Path | Role | Page |
 | --- | --- | --- |
 | `bar/` | Bottom player bar (`left`, `centre`, `right`, `devices`, `logic`); `small.rs` is the small-layout player and now-playing strip | [player-bar](../features/shell/player-bar.md), [small-layout](../features/shell/small-layout.md) |
-| `now/` | Left column: big cover, title block, Queue / History tabs and lists | [now-column](../features/shell/now-column.md) |
+| `now/` | Left column: big cover, title block, "Playing from", Playlists / Queue / History tabs and lists | [now-column](../features/shell/now-column.md) |
 | `prefs/`, `widgets/prefs.rs` | Preferences sheet (audio caches, colouring, dropdown) | [preferences](../features/shell/preferences.md) |
 | `soloist/`, `engine_choice.rs`, `onboarding.rs`, `content.rs` | Soloist setup panel; the Soloist-or-built-in startup question; first-launch questions in the window; `content.rs` is the UI content area (the boot and connection screen before the engine runs, the pages with their top strip after) | [onboarding-and-engine](../features/shell/onboarding-and-engine.md) |
 | `theme.rs`, `style.rs` | Colours from covers and their fade; fonts, base palette and frames | [theme-and-colour](../features/shell/theme-and-colour.md) |

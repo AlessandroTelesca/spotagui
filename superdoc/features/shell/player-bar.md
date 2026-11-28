@@ -24,6 +24,10 @@ The bottom bar of the normal layout (`src/egui_ui/bar/`): three columns holding 
 
 Playback ownership and what these actions do in the engine: see the root [AGENTS.md](../../../AGENTS.md) ("Playback ownership").
 
+## The playing track's cover and title
+
+The bar's 56-point cover and the title block are the same spots as the left column's (`now::playing::spot`, see [now-column.md](now-column.md)): click opens the album page, right click the song menu, drag carries the track onto a playlist. `bar::State.opens` collects the pages they ask for; the shell opens them (`State::open_asked`). In fullscreen the same `bar::show` is drawn over the scene (see [fullscreen](../pages/fullscreen.md)).
+
 ## Details worth knowing
 
 - **Seek.** `Seek::step` returns `(shown_ms, Option<seek>)`. After a release the target is held until the engine's position is within 800 ms of it (`SEEK_NEAR_MS`) or 1500 ms pass. Elapsed time is right-aligned in a 40-point column; the right-hand time is the remaining time with a leading minus (`remaining_clock`, rounded to the nearest second) when seeking is possible, else the plain duration. The track is 5 points high, 14 points above the bar's bottom (`SCRUB_INSET`), side padding 14, gap to the times 10.

@@ -72,3 +72,7 @@ The playlist picker (`Popup::Add`) opens from a row's folder button: filter fiel
 - [Artist page](artist.md), [Track table](track-table.md), [Context menu](context-menu.md), [Library](library.md), [Home](home.md)
 - [Architecture overview](../../architecture/overview.md), [Page cache](../shell/page-cache.md)
 - Engine side of the actions: `src/core/action/AGENTS.md` (see the root `AGENTS.md`, "The shared Action vocabulary")
+
+## Drop target
+
+An own (editable) playlist page takes tracks dropped anywhere on its table: the table's rectangle lights up while a drag is over it and a release appends the tracks (`dnd::zone`, `dnd::add_commands`, same command as the song menu's "Add to playlist"). The table rows are drag sources of one Spotify track each. See [widgets](../shell/widgets.md).
