@@ -29,9 +29,17 @@ const RETRY: Duration = Duration::from_millis(500);
 const MISSES_BEFORE_FALLBACK: u8 = 10;
 
 /// How the cap is applied under Soloist right now.
+///
+/// *Why `Pending` exists:* the stream only exists once playback starts, and finding it takes up
+/// to ~0.5 s. Until a run has set its volume and the command succeeded, Soloist would play at the
+/// full slider volume (slider 100, cap 40: a loud burst). So the window keeps the scaled volume
+/// (already safe) until that confirmation, and goes back to it when the stream is lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-  /// Nothing tried yet, or the last try found the stream: the stream method is in force.
+  /// The stream method is wanted but not confirmed for this Soloist process (not found yet, or
+  /// lost again): the window still scales the engine volume.
+  Pending,
+  /// A run set the stream's volume and the command succeeded: the engine volume is the slider.
   Stream,
   /// No tool, or no stream found after playback started: the window scales the volume instead.
   Unavailable,
@@ -43,10 +51,33 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static RESULT: AtomicU8 = AtomicU8::new(0);
 
 pub fn status() -> Status {
-  if STATUS.load(Ordering::Relaxed) == 2 {
-    Status::Unavailable
-  } else {
-    Status::Stream
+  match STATUS.load(Ordering::Relaxed) {
+    1 => Status::Stream,
+    2 => Status::Unavailable,
+    _ => Status::Pending,
+  }
+}
+
+/// The status after a run ended with `run`, `misses` misses in a row counted (this one
+/// included), from `current`. Pure. Only a confirmed apply gives `Stream`; a miss drops a
+/// confirmed stream back at once (the window lowers the engine volume first, `egui_ui/volume.rs`),
+/// and enough misses in a row give the scaled fallback.
+fn next_status(current: Status, run: Run, misses: u8) -> Status {
+  match run {
+    Run::Applied => Status::Stream,
+    Run::NoTool => Status::Unavailable,
+    Run::NoStream if current == Status::Unavailable || misses >= MISSES_BEFORE_FALLBACK => {
+      Status::Unavailable
+    }
+    Run::NoStream => Status::Pending,
+  }
+}
+
+fn status_code(status: Status) -> u8 {
+  match status {
+    Status::Pending => 0,
+    Status::Stream => 1,
+    Status::Unavailable => 2,
   }
 }
 
@@ -153,7 +184,9 @@ pub fn family(pid: u32) -> Vec<u32> {
   all
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
+  /// A stream was found and the tool that set its volume exited successfully.
   Applied,
   NoStream,
   NoTool,
@@ -182,10 +215,13 @@ async fn run(pid: u32, percent: u8) -> Run {
     Ok(json) => {
       tool_seen = true;
       let found = pactl_matches(&json, &pids);
+      let mut set = false;
       for index in &found {
-        let _ = output("pactl", &pactl_set_args(*index, percent)).await;
+        set |= output("pactl", &pactl_set_args(*index, percent))
+          .await
+          .is_ok();
       }
-      if !found.is_empty() {
+      if set {
         return Run::Applied;
       }
     }
@@ -195,10 +231,11 @@ async fn run(pid: u32, percent: u8) -> Run {
     Ok(json) => {
       tool_seen = true;
       let found = pw_dump_matches(&json, &pids);
+      let mut set = false;
       for id in &found {
-        let _ = output("wpctl", &wpctl_set_args(*id, percent)).await;
+        set |= output("wpctl", &wpctl_set_args(*id, percent)).await.is_ok();
       }
-      if !found.is_empty() {
+      if set {
         return Run::Applied;
       }
     }
@@ -240,6 +277,7 @@ pub struct Controller {
   /// The cap and track the stream was last set for (None until a run found the stream).
   applied: Option<(u8, Option<String>)>,
   last_try: Option<Instant>,
+  pid: Option<u32>,
   misses: u8,
   was_playing: bool,
   /// The cap and track of the run in flight, taken as applied when it succeeds.
@@ -247,6 +285,20 @@ pub struct Controller {
 }
 
 impl Controller {
+  /// Tells which Soloist process is the engine now (None: none). A different one than before (a
+  /// start, a restart) forgets everything: its stream is not set yet, so the window scales the
+  /// volume again until a run confirms it. Called before [`Controller::due`].
+  pub fn process(&mut self, pid: Option<u32>) {
+    if self.pid != pid {
+      self.pid = pid;
+      self.applied = None;
+      self.misses = 0;
+      self.pending = None;
+      RESULT.store(0, Ordering::SeqCst);
+      STATUS.store(status_code(Status::Pending), Ordering::Relaxed);
+    }
+  }
+
   /// Whether to run now, given the cap (10..100), whether Soloist is the engine and playing, and
   /// the playing item. Takes the last run's result first.
   pub fn due(
@@ -257,20 +309,28 @@ impl Controller {
     cap: u8,
     track: Option<&str>,
   ) -> bool {
-    match RESULT.swap(0, Ordering::SeqCst) {
-      1 => {
-        self.misses = 0;
-        STATUS.store(1, Ordering::Relaxed);
+    let run = match RESULT.swap(0, Ordering::SeqCst) {
+      1 => Some(Run::Applied),
+      2 => Some(Run::NoStream),
+      3 => Some(Run::NoTool),
+      _ => None,
+    };
+    if let Some(run) = run {
+      self.misses = if run == Run::NoStream {
+        self.misses.saturating_add(1)
+      } else {
+        0
+      };
+      if run == Run::Applied {
         self.applied = self.pending.take();
+      } else if status() == Status::Stream {
+        // The stream is lost: ask again at once (and the window lowers the engine volume).
+        self.applied = None;
       }
-      2 => {
-        self.misses = self.misses.saturating_add(1);
-        if self.misses >= MISSES_BEFORE_FALLBACK {
-          STATUS.store(2, Ordering::Relaxed);
-        }
-      }
-      3 => STATUS.store(2, Ordering::Relaxed),
-      _ => {}
+      STATUS.store(
+        status_code(next_status(status(), run, self.misses)),
+        Ordering::Relaxed,
+      );
     }
     let started = playing && !self.was_playing;
     self.was_playing = playing;
@@ -369,6 +429,22 @@ mod tests {
     assert_eq!(family(u32::MAX), vec![u32::MAX]);
   }
 
+  #[test]
+  fn only_a_confirmed_apply_gives_the_stream_status() {
+    use Status::*;
+    assert_eq!(next_status(Pending, Run::Applied, 0), Stream);
+    assert_eq!(next_status(Unavailable, Run::Applied, 0), Stream);
+    // A miss drops a confirmed stream back at once; the fallback needs many in a row.
+    assert_eq!(next_status(Stream, Run::NoStream, 1), Pending);
+    assert_eq!(next_status(Pending, Run::NoStream, 1), Pending);
+    assert_eq!(
+      next_status(Pending, Run::NoStream, MISSES_BEFORE_FALLBACK),
+      Unavailable
+    );
+    assert_eq!(next_status(Unavailable, Run::NoStream, 1), Unavailable);
+    assert_eq!(next_status(Stream, Run::NoTool, 0), Unavailable);
+  }
+
   /// The statics are shared, so the controller's decisions are tested in one sequence.
   #[test]
   fn the_controller_applies_on_change_and_rechecks_slowly() {
@@ -378,6 +454,8 @@ mod tests {
     let t0 = Instant::now();
     let s = Duration::from_secs;
     let mut c = Controller::default();
+    c.process(Some(1));
+    assert_eq!(status(), Status::Pending);
     // Not Soloist, or not playing: nothing.
     assert!(!c.due(t0, false, true, 40, Some("a")));
     assert!(!c.due(t0, true, false, 40, Some("a")));
@@ -386,6 +464,7 @@ mod tests {
     RESULT.store(1, Ordering::SeqCst);
     // Applied, nothing changed, inside the re-check window: quiet.
     assert!(!c.due(t0 + s(1), true, true, 40, Some("a")));
+    assert_eq!(status(), Status::Stream);
     // The slow re-check at 5 s.
     assert!(c.due(t0 + s(5), true, true, 40, Some("a")));
     RESULT.store(1, Ordering::SeqCst);
@@ -397,11 +476,23 @@ mod tests {
     RESULT.store(1, Ordering::SeqCst);
     // At cap 100, applied: no more work.
     assert!(!c.due(t0 + s(30), true, true, 100, Some("b")));
-    // Misses retry fast and end in the fallback.
+    // The stream is lost: back to pending at once, a retry follows.
+    assert_eq!(status(), Status::Stream);
     assert!(c.due(t0 + s(31), true, true, 50, Some("b")));
+    RESULT.store(2, Ordering::SeqCst);
+    let _ = c.due(t0 + s(32), true, true, 50, Some("b"));
+    assert_eq!(status(), Status::Pending);
+    RESULT.store(1, Ordering::SeqCst);
+    let _ = c.due(t0 + s(33), true, true, 50, Some("b"));
+    assert_eq!(status(), Status::Stream);
+    // A restarted Soloist (another pid) is unconfirmed again.
+    c.process(Some(2));
+    assert_eq!(status(), Status::Pending);
+    // Misses retry fast and end in the fallback.
+    assert!(c.due(t0 + s(40), true, true, 50, Some("b")));
     for i in 0..u64::from(MISSES_BEFORE_FALLBACK) {
       RESULT.store(2, Ordering::SeqCst);
-      let _ = c.due(t0 + s(32 + i), true, true, 50, Some("b"));
+      let _ = c.due(t0 + s(41 + i), true, true, 50, Some("b"));
     }
     assert_eq!(status(), Status::Unavailable);
     STATUS.store(0, Ordering::Relaxed);

@@ -811,6 +811,10 @@ fn sync_volume(
       snapshot.and_then(|s| s.item_uri.clone()),
     )
   };
+  // A new Soloist process (start, restart) is unconfirmed: the volume stays scaled until a run
+  // has set the stream's volume.
+  let pid = crate::infra::soloist::supervisor::child_pid().filter(|_| soloist);
+  stream_gain.process(pid);
   if stream_gain.due(
     now,
     soloist,
