@@ -5,6 +5,7 @@
 mod backfill;
 mod covers;
 mod disk;
+mod download;
 mod mosaic;
 mod pages;
 mod recents;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 #[cfg(test)]
 pub use backfill::EVERY as BACKFILL_EVERY;
 pub use backfill::{Backfill, Outcome};
+pub use download::{largest_url, save_unique};
 #[cfg(test)]
 pub use mosaic::key as mosaic_key;
 pub use mosaic::{has_picture, pick, pick_partial, Mosaics};

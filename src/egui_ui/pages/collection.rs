@@ -19,7 +19,7 @@ use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
 use crate::egui_ui::nav::Page;
 use crate::egui_ui::style::{self, mix, Palette};
-use crate::egui_ui::widgets::{cover, prefs, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{cover, image_menu, prefs, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
   self, pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order,
@@ -177,7 +177,12 @@ pub struct Hero {
   pub glyph: Option<Icon>,
   /// The picture is a circle (an artist).
   pub round: bool,
+  /// What the playlist says about itself (plain text), shown muted under the title.
+  pub description: String,
 }
+
+/// How many lines of the description the hero shows; the whole text is on hover.
+const DESCRIPTION_LINES: usize = 3;
 
 /// "1 h 31 min" / "42 min" for the rows' total time.
 pub fn long_duration(ms: u64) -> String {
@@ -249,6 +254,7 @@ pub fn hero(page: &Page, content: &Content, snapshot: &Snapshot) -> Hero {
       image_url: None,
       glyph: Some(Icon::HeartFilled),
       round: false,
+      description: String::new(),
     },
     other => {
       let target = other.target();
@@ -269,6 +275,9 @@ pub fn hero(page: &Page, content: &Content, snapshot: &Snapshot) -> Hero {
           .or_else(|| other.cover_url().map(str::to_owned)),
         glyph: None,
         round: other.kind() == "Artist",
+        description: view
+          .map(|view| view.description.clone())
+          .unwrap_or_default(),
       }
     }
   }
@@ -511,6 +520,7 @@ fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
       if hero.round { side / 2.0 } else { 18.0 },
       true,
     );
+    image_menu(ui, palette, rect, hero.image_url.as_deref(), &hero.title);
     if let (None, Some(glyph)) = (hero.image_url.as_deref(), hero.glyph) {
       glyph.paint(
         ui.painter(),
@@ -567,6 +577,24 @@ fn hero_ui(ui: &mut Ui, palette: &Palette, covers: &Covers, hero: &Hero) {
   ui.painter().set(wash, egui::Shape::mesh(mesh));
 }
 
+/// The description laid out muted in at most [`DESCRIPTION_LINES`] lines, ending in an ellipsis
+/// when it is longer; `None` for no description.
+fn describe(
+  ui: &Ui,
+  text: &str,
+  font: &egui::FontId,
+  width: f32,
+) -> Option<std::sync::Arc<egui::Galley>> {
+  if text.trim().is_empty() {
+    return None;
+  }
+  let mut job =
+    egui::text::LayoutJob::simple(text.trim().to_owned(), font.clone(), Color32::WHITE, width);
+  job.wrap.max_rows = DESCRIPTION_LINES;
+  job.wrap.break_anywhere = false;
+  Some(ui.painter().layout_job(job))
+}
+
 /// The kind, the title and the line, laid out top down but pushed down so that their bottom is the cover's.
 fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: bool, width: f32) {
   let kind_font = style::regular(12.6);
@@ -582,8 +610,17 @@ fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: boo
   let title_h = height(&hero.title, &title_font);
   let lines = (title_h / title_font.size).round().max(1.0);
   let title_box = lines * title_font.size * 0.95;
-  let used =
-    height(hero.kind, &kind_font) + 6.0 + title_box + 10.0 + height(&hero.line, &line_font);
+  let description_font = style::regular(13.0);
+  let description = describe(ui, &hero.description, &description_font, width);
+  let description_h = description
+    .as_ref()
+    .map_or(0.0, |galley| galley.size().y + 8.0);
+  let used = height(hero.kind, &kind_font)
+    + 6.0
+    + title_box
+    + 10.0
+    + description_h
+    + height(&hero.line, &line_font);
   ui.vertical(|ui| {
     ui.set_width(width);
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -603,6 +640,13 @@ fn hero_text(ui: &mut Ui, palette: &Palette, hero: &Hero, side: f32, narrow: boo
     ui.painter()
       .galley(rect.left_top() + vec2(0.0, dy), galley, palette.text);
     ui.add_space(10.0);
+    if let Some(galley) = description {
+      let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+      ui.painter().galley(rect.left_top(), galley, palette.text_2);
+      // The text is cut at a few lines; hovering shows all of it.
+      response.on_hover_text(&hero.description);
+      ui.add_space(8.0);
+    }
     ui.label(
       RichText::new(&hero.line)
         .font(line_font)
@@ -1003,6 +1047,28 @@ fn picker(
 }
 
 #[cfg(test)]
+mod description_tests {
+  use super::*;
+
+  #[test]
+  fn a_long_description_is_cut_at_three_lines() {
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let long = "A mix of the songs you keep coming back to, from the quiet ones to the loud ones, with a few you forgot. ".repeat(6);
+    let mut rows = (0, 0);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+      let font = style::regular(13.0);
+      let one_line = describe(ui, "Short", &font, 300.0).unwrap();
+      let cut = describe(ui, &long, &font, 300.0).unwrap();
+      rows = (one_line.rows.len(), cut.rows.len());
+      assert!(describe(ui, "   ", &font, 300.0).is_none());
+    });
+    output.textures_delta.clear();
+    assert_eq!(rows, (1, DESCRIPTION_LINES));
+  }
+}
+
+#[cfg(test)]
 mod tests {
   use super::*;
   use crate::egui_ui::cache::PageKey;
@@ -1308,6 +1374,7 @@ mod tests {
         image_url: None,
         glyph: None,
         round,
+        description: String::new(),
       };
       let mut edge = f32::MAX;
       let mut height = 0.0;

@@ -30,6 +30,28 @@ impl Dirs {
   }
 }
 
+/// Where a saved picture goes: `$XDG_DOWNLOAD_DIR` when it is an absolute path, else the user's
+/// download folder from `user-dirs.dirs`, else `~/Downloads`. `None` without a home.
+pub fn downloads_dir() -> Option<PathBuf> {
+  downloads_dir_from(
+    std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from),
+    dirs::download_dir(),
+    dirs::home_dir(),
+  )
+}
+
+/// The choice behind [`downloads_dir`], over its inputs so a test needs no environment.
+fn downloads_dir_from(
+  env: Option<PathBuf>,
+  user_dirs: Option<PathBuf>,
+  home: Option<PathBuf>,
+) -> Option<PathBuf> {
+  env
+    .filter(|dir| dir.is_absolute())
+    .or(user_dirs)
+    .or_else(|| home.map(|home| home.join("Downloads")))
+}
+
 /// `<base>/spotatui` becomes `<base>/spotagui`.
 fn sibling(spotatui_dir: &Path) -> Option<PathBuf> {
   Some(spotatui_dir.parent()?.join(APP_DIR))
@@ -38,6 +60,25 @@ fn sibling(spotatui_dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_downloads_folder_is_the_override_then_the_users_own_then_home_downloads() {
+    let some = |p: &str| Some(PathBuf::from(p));
+    assert_eq!(
+      downloads_dir_from(some("/data/dl"), some("/home/u/Dl"), some("/home/u")),
+      some("/data/dl")
+    );
+    // A relative override is no folder to trust.
+    assert_eq!(
+      downloads_dir_from(some("dl"), some("/home/u/Dl"), some("/home/u")),
+      some("/home/u/Dl")
+    );
+    assert_eq!(
+      downloads_dir_from(None, None, some("/home/u")),
+      some("/home/u/Downloads")
+    );
+    assert_eq!(downloads_dir_from(None, None, None), None);
+  }
 
   #[test]
   fn spotagui_folders_sit_next_to_spotatuis_never_inside_them() {

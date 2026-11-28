@@ -518,6 +518,8 @@ pub fn show(
   if state.cheat && cheat::show(ui.ctx(), palette) {
     state.cheat = false;
   }
+  // The big image view goes over everything else.
+  super::widgets::image_viewer(ui.ctx(), palette, covers);
   state.typing = ui.ctx().text_edit_focused();
   commands
 }

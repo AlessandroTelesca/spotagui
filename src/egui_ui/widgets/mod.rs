@@ -11,7 +11,9 @@ mod slider;
 mod svg;
 
 pub use button::{IconButton, Tone};
-pub use cover::{cover, paint as paint_cover};
+pub use cover::{
+  cover, image_menu, image_open, open_image, paint as paint_cover, viewer as image_viewer,
+};
 pub use icons::Icon;
 pub use kbd::{kbd, size as kbd_size};
 pub use row::{middle_click_command, track_row, Trailing, HEIGHT as ROW_HEIGHT};

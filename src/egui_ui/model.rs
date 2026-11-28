@@ -350,6 +350,10 @@ pub struct CollectionView {
   /// next start shows its hearts before the engine says which songs are liked.
   #[serde(default)]
   pub liked: Vec<String>,
+  /// What the playlist says about itself, as plain text. Only Spotify's own playlists (the Made
+  /// For You shelves) arrive with one: the engine's library list has no description field.
+  #[serde(default)]
+  pub description: String,
 }
 
 /// One row of a collection as the table draws it.

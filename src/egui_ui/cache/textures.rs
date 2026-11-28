@@ -31,6 +31,8 @@ pub enum Size {
   Card,
   /// The left column (about 248 points) and later the backdrop.
   Large,
+  /// The big image view: as large as the picture is (up to 2048 pixels) and not cut square.
+  Original,
 }
 
 impl Size {
@@ -39,6 +41,7 @@ impl Size {
       Size::Thumb => 112,
       Size::Card => 320,
       Size::Large => 512,
+      Size::Original => 2048,
     }
   }
 }
@@ -197,6 +200,13 @@ impl Covers {
       }
     }
     Covers(Some((inner, tx)))
+  }
+
+  /// The picture's bytes as the cache holds them (the file as downloaded, or the composed JPEG
+  /// of a mosaic), fetched now: it blocks, so call it from a thread of its own.
+  pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+    let (inner, _) = self.0.as_ref().ok_or("no cover cache")?;
+    inner.fetcher.bytes(url).map_err(|e| format!("{e:?}"))
   }
 
   /// The texture for `url` at `size` when it is ready. Otherwise `None`, and the load starts;
@@ -453,7 +463,11 @@ fn centre_square(image: image::DynamicImage) -> image::DynamicImage {
 /// and shrinks to fit the bucket's edge (never enlarges).
 pub fn decode(bytes: &[u8], size: Size) -> Result<egui::ColorImage, String> {
   let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-  let image = centre_square(image);
+  let image = if size == Size::Original {
+    image
+  } else {
+    centre_square(image)
+  };
   let edge = size.edge();
   let image = if image.width() > edge || image.height() > edge {
     image.thumbnail(edge, edge)
@@ -575,6 +589,16 @@ mod tests {
       .unwrap();
     assert_eq!(decode(&small, Size::Large).unwrap().size, [50, 50]);
     assert!(decode(b"not an image", Size::Card).is_err());
+  }
+
+  #[test]
+  fn the_big_view_keeps_the_pictures_own_shape() {
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(300, 100)
+      .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+      .unwrap();
+    assert_eq!(decode(&png, Size::Original).unwrap().size, [300, 100]);
+    assert_eq!(decode(&png, Size::Large).unwrap().size, [100, 100]);
   }
 
   #[test]

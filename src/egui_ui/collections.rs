@@ -52,8 +52,75 @@ pub fn playlist_view(app: &App) -> Option<CollectionView> {
     has_more: table.has_more,
     editable: info.is_some_and(|playlist| app.playlist_is_editable(playlist)),
     liked: liked_among(app, &table.tracks),
+    description: made_for_you_description(app, uri),
     ..CollectionView::default()
   })
+}
+
+/// The description of one of Spotify's own playlists from the Made For You shelves (the only
+/// place the engine delivers a playlist's description), as plain text; empty for any other.
+fn made_for_you_description(app: &App, uri: &str) -> String {
+  app
+    .discover_view()
+    .shelves
+    .iter()
+    .flat_map(|shelves| shelves.iter())
+    .flat_map(|shelf| shelf.playlists.iter())
+    .find(|playlist| playlist.uri == uri)
+    .and_then(|playlist| playlist.description.as_deref())
+    .map(plain_text)
+    .unwrap_or_default()
+}
+
+/// A description as Spotify writes it (`<a href=...>Artist</a>`, `&amp;`, `&#39;`) as plain text.
+pub fn plain_text(html: &str) -> String {
+  let mut text = String::with_capacity(html.len());
+  let mut in_tag = false;
+  for c in html.chars() {
+    match c {
+      '<' => in_tag = true,
+      '>' if in_tag => in_tag = false,
+      _ if !in_tag => text.push(c),
+      _ => {}
+    }
+  }
+  let mut out = String::with_capacity(text.len());
+  let mut rest = text.as_str();
+  while let Some(at) = rest.find('&') {
+    out.push_str(&rest[..at]);
+    rest = &rest[at..];
+    let decoded = rest.find(';').filter(|end| *end <= 8).and_then(|end| {
+      let entity = &rest[1..end];
+      let c = match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        _ => entity
+          .strip_prefix('#')
+          .and_then(|n| match n.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => n.parse().ok(),
+          })
+          .and_then(char::from_u32),
+      };
+      c.map(|c| (c, end + 1))
+    });
+    match decoded {
+      Some((c, used)) => {
+        out.push(c);
+        rest = &rest[used..];
+      }
+      None => {
+        out.push('&');
+        rest = &rest[1..];
+      }
+    }
+  }
+  out.push_str(rest);
+  out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Gives a playlist page without a picture of its own the mosaic of its first four tracks'
@@ -228,6 +295,15 @@ pub fn liked_ids(app: &App) -> HashSet<String> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn a_description_loses_its_links_and_decodes_its_entities() {
+    assert_eq!(
+      plain_text("Made for <a href=\"spotify:artist:1\">Ines &amp; Co</a>, with &quot;love&quot; &#39;n&#x27; more  \n space &unknown; &"),
+      "Made for Ines & Co, with \"love\" 'n' more space &unknown; &"
+    );
+    assert_eq!(plain_text(""), "");
+  }
+
   use super::*;
   use crate::core::app::TrackTableContext;
   use crate::core::test_helpers::{playlist_info, user_info};

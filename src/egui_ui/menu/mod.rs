@@ -9,7 +9,7 @@
 
 mod draw;
 
-pub use draw::{is_open, row as menu_row, show, Env, WIDTH as MENU_WIDTH};
+pub use draw::{is_open, popup_style, row as menu_row, show, Env, WIDTH as MENU_WIDTH};
 
 use crate::core::action::Action;
 use crate::core::plugin_api::{EpisodeInfo, TrackInfo};
@@ -138,6 +138,11 @@ pub enum Entry {
     id: String,
     title: String,
   },
+  /// The track's cover, shown big.
+  ShowCover {
+    url: String,
+    title: String,
+  },
   /// A submenu holding "Copy song link" (or episode); the link it copies.
   Share {
     url: String,
@@ -156,6 +161,7 @@ impl Entry {
       Entry::RemoveFromQueue => "Remove from queue",
       Entry::GoToArtist(_) => "Go to artist",
       Entry::GoToAlbum { .. } => "Go to album",
+      Entry::ShowCover { .. } => "Show cover",
       Entry::Share { .. } => "Share",
     }
   }
@@ -170,6 +176,7 @@ impl Entry {
       Entry::RemoveFromQueue => Icon::Close,
       Entry::GoToArtist(_) => Icon::Users,
       Entry::GoToAlbum { .. } => Icon::Folder,
+      Entry::ShowCover { .. } => Icon::Expand,
       Entry::Share { .. } => Icon::Share,
     }
   }
@@ -177,7 +184,10 @@ impl Entry {
   /// The groups the menu's dividers separate: what changes the library, then where to go.
   pub fn group(&self) -> u8 {
     match self {
-      Entry::GoToArtist(_) | Entry::GoToAlbum { .. } | Entry::Share { .. } => 1,
+      Entry::GoToArtist(_)
+      | Entry::GoToAlbum { .. }
+      | Entry::ShowCover { .. }
+      | Entry::Share { .. } => 1,
       _ => 0,
     }
   }
@@ -251,6 +261,17 @@ pub fn entries(subject: &Subject, place: &Place) -> Vec<Entry> {
       list.push(Entry::GoToAlbum { id, title });
     }
   }
+  if let Some(url) = subject
+    .track
+    .as_ref()
+    .and_then(|track| track.image_url.clone())
+    .filter(|url| !url.is_empty())
+  {
+    list.push(Entry::ShowCover {
+      url,
+      title: subject.title.clone(),
+    });
+  }
   if let Some((url, what)) = subject.uri.as_deref().and_then(share_link) {
     list.push(Entry::Share { url, what });
   }
@@ -272,6 +293,7 @@ pub enum Act {
   Artist(usize),
   Album,
   CopyLink,
+  ShowCover,
 }
 
 /// What a choice does: commands for the engine, a page to open, a text for the clipboard.
@@ -281,6 +303,8 @@ pub struct Outcome {
   /// The page to open, as the card that stands for it.
   pub open: Option<Card>,
   pub copy: Option<String>,
+  /// A picture to show big: its URL and the name a download gets.
+  pub show: Option<(String, String)>,
 }
 
 /// The command that queues the row: the native queue takes a whole track, a bare URI goes to
@@ -373,6 +397,13 @@ pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
           .and_then(|track| track.image_url.clone()),
         pinned: false,
       });
+    }
+    Act::ShowCover => {
+      out.show = subject
+        .track
+        .as_ref()
+        .and_then(|track| track.image_url.clone())
+        .map(|url| (url, subject.title.clone()));
     }
     Act::CopyLink => {
       out.copy = subject

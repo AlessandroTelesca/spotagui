@@ -4,7 +4,7 @@
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::model::{Card, CardKind};
 use crate::egui_ui::style::{self, mix, Palette};
-use crate::egui_ui::widgets::{paint_cover, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{image_menu, paint_cover, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
   self, pos2, vec2, Color32, Id, Label, Layout, Rect, RichText, Sense, Shape, Ui, UiBuilder,
@@ -213,6 +213,7 @@ fn cover_art(ui: &Ui, palette: &Palette, covers: &Covers, card: &Card, rect: Rec
     rect,
     radius,
   );
+  image_menu(ui, palette, rect, card.image_url.as_deref(), &card.name);
   if card.image_url.is_none() {
     let glyph = match card.kind {
       CardKind::Folder => Some(Icon::Folder),
@@ -387,6 +388,7 @@ pub fn wide(
     art,
     10.0,
   );
+  image_menu(ui, palette, art, card.image_url.as_deref(), &card.name);
   if let (None, Some(icon)) = (&card.image_url, glyph) {
     icon.paint(
       ui.painter(),
