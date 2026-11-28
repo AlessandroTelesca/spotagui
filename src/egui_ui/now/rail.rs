@@ -2,6 +2,8 @@
 //! then the rootlist in the Library page's own order ([`arrange`], so the sort and "Folders first"
 //! are the page's), folders that open and close in place. A click opens the playlist's page, a
 //! double click plays it, a folder's click opens or closes it, and the playlist that plays is in the accent colour.
+//! In the small layout a click plays the playlist at once (there the page would take the window
+//! over from the player), see [`click_of`].
 //! Virtualised like the other two lists.
 
 use super::lists;
@@ -118,6 +120,7 @@ pub fn show(
   covers: &Covers,
   palette: &Palette,
   order: Order,
+  click_plays: bool,
   open: &mut HashSet<String>,
   opens: &mut Vec<Card>,
   commands: &mut Vec<Command>,
@@ -136,7 +139,7 @@ pub fn show(
       let playing = is_playing(row, context);
       let takes =
         matches!(row, Row::Playlist { .. }) && dnd::accepts(&view.library.editable, row.uri());
-      match line(ui, palette, covers, row, (playing, takes)) {
+      match line(ui, palette, covers, row, (playing, takes), click_plays) {
         Click::Open(card) => opens.push(card),
         Click::Toggle(uri) => toggled = Some(uri),
         Click::Added(sent) => commands.extend(sent),
@@ -171,6 +174,7 @@ fn line(
   covers: &Covers,
   row: &Row,
   (playing, takes): (bool, bool),
+  click_plays: bool,
 ) -> Click {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
   let id = Id::unique(("now-playlist-row", row.uri()));
@@ -290,12 +294,43 @@ fn line(
   if !response.clicked() || menu_took_click(ui.ctx()) {
     return Click::None;
   }
-  match row {
-    // The first click of a double click already folded or unfolded: the second one is not a toggle back.
-    Row::Folder { .. } if response.double_clicked() => Click::None,
-    Row::Folder { card, .. } => Click::Toggle(card.uri.clone()),
-    _ if response.double_clicked() => Click::Play(card),
-    _ => Click::Open(card),
+  match click_of(
+    matches!(row, Row::Folder { .. }),
+    response.double_clicked(),
+    click_plays,
+  ) {
+    Act::Nothing => Click::None,
+    Act::Toggle => Click::Toggle(card.uri.clone()),
+    Act::Play => Click::Play(card),
+    Act::Open => Click::Open(card),
+  }
+}
+
+/// What a click on a row does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+  Nothing,
+  Toggle,
+  Play,
+  Open,
+}
+
+/// The click's meaning. A folder folds or unfolds (the first click of a double click already
+/// did: the second is not a toggle back). A playlist opens its page and a double click plays it;
+/// with `click_plays` (the small layout) one click plays it and the second click of a double
+/// click does nothing more.
+///
+/// Why: in the small layout this list is on the player screen, and opening a page from there
+/// pulled the window over to the content screen; a click that just starts the playlist keeps the
+/// player where the user is.
+fn click_of(folder: bool, double: bool, click_plays: bool) -> Act {
+  match (folder, click_plays, double) {
+    (true, _, true) => Act::Nothing,
+    (true, _, false) => Act::Toggle,
+    (false, true, true) => Act::Nothing,
+    (false, true, false) => Act::Play,
+    (false, false, true) => Act::Play,
+    (false, false, false) => Act::Open,
   }
 }
 
@@ -303,6 +338,21 @@ fn line(
 mod tests {
   use super::*;
   use crate::egui_ui::pages::Sort;
+
+  #[test]
+  fn a_click_opens_in_the_normal_layout_and_plays_in_the_small_one() {
+    assert_eq!(click_of(false, false, false), Act::Open);
+    assert_eq!(click_of(false, true, false), Act::Play);
+    assert_eq!(click_of(false, false, true), Act::Play);
+    assert_eq!(click_of(false, true, true), Act::Nothing, "no second start");
+    assert_eq!(click_of(true, false, false), Act::Toggle);
+    assert_eq!(
+      click_of(true, false, true),
+      Act::Toggle,
+      "folders still fold"
+    );
+    assert_eq!(click_of(true, true, true), Act::Nothing);
+  }
 
   fn card(kind: CardKind, uri: &str, name: &str, pinned: bool) -> Card {
     Card {

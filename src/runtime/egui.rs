@@ -688,7 +688,13 @@ fn member_event(app: &mut App, shared: &Arc<egui_ui::link::Shared>, event: Membe
           app.reload_playlist_tracks(id);
         }
       }
-      Err(e) => app.set_error_status_message(format!("Could not remove from {name}: {e}"), 6),
+      Err(e) => {
+        // The window dropped the marks when it sent the removal: the playlist still holds them.
+        shared
+          .membership
+          .added(&playlist, uris.iter().map(String::as_str));
+        app.set_error_status_message(format!("Could not remove from {name}: {e}"), 6);
+      }
     },
   }
   shared.wake();

@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 /// `.ly-line` font size, as 2.9em of the page's 14 px.
 pub const FONT: f32 = 2.9 * 14.0;
-/// `line-height: 1.12`.
-const LINE_HEIGHT: f32 = 1.12;
+/// The line height of the lyric stack (1.2), shared so the page and the visualizer set a line
+/// the same way.
+const LINE_HEIGHT: f32 = super::stack::LINE_HEIGHT;
 /// `padding: .05em 0` and `margin: .2em 0`; the margins of neighbours collapse into one.
 const PAD: f32 = 0.05;
 const MARGIN: f32 = 0.2;
@@ -270,10 +271,11 @@ mod tests {
 
   #[test]
   fn the_line_boxes_follow_the_mocks_metrics() {
-    // Two rows: 2 x 1.12 em of text and .05 em of padding above and below.
-    assert!((line_height(1) - FONT * 1.22).abs() < 1e-3);
-    assert!((line_height(2) - FONT * 2.34).abs() < 1e-3);
-    assert!((row_top(1) - FONT * 1.17).abs() < 1e-3);
+    // Two rows: 2 x 1.2 em of text (the stack's line height) and .05 em of padding above and
+    // below.
+    assert!((line_height(1) - FONT * 1.3).abs() < 1e-3);
+    assert!((line_height(2) - FONT * 2.5).abs() < 1e-3);
+    assert!((row_top(1) - FONT * 1.25).abs() < 1e-3);
   }
 
   #[test]

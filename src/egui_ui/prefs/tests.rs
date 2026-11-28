@@ -96,6 +96,7 @@ impl Harness {
       under += u32::from(ui.allocate_rect(button, Sense::click()).clicked());
       let env = Env {
         colouring: self.colouring,
+        amount: Default::default(),
         lyrics_offset_ms: self.offset_ms,
         viz_style: self.viz_style,
         smoothing: self.smoothing,
@@ -189,6 +190,7 @@ fn placement(view: &Snapshot) -> Vec<(String, Tab)> {
     (name(&view.prefs.normalize_volume), Tab::Audio),
     (name(&view.prefs.audio_cache), Tab::Audio),
     ("Dynamic colouring".into(), Tab::Appearance),
+    ("Colour amount".into(), Tab::Appearance),
     ("Default visualizer".into(), Tab::Appearance),
     ("Visualizer smoothing".into(), Tab::Appearance),
     ("Lyrics timing".into(), Tab::Appearance),
@@ -677,6 +679,29 @@ fn the_dropdown_opens_on_arrow_down_moves_with_the_arrows_and_picks_with_enter()
 }
 
 #[test]
+fn the_colour_amount_row_sits_beside_the_colouring_and_picking_subtle_sends_it() {
+  use crate::egui_ui::settings::ColourAmount;
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let (colouring, amount) = (
+    h.text("Dynamic colouring").unwrap(),
+    h.text("Colour amount").unwrap(),
+  );
+  assert!(
+    amount.top() > colouring.top(),
+    "the amount row follows the colouring"
+  );
+  let shown = h.text("Colorful").unwrap().center();
+  h.click(shown);
+  let subtle = h.text("Subtle").expect("the list offers Subtle").center();
+  let commands = h.click(subtle);
+  assert!(
+    commands.contains(&Command::ColourAmount(ColourAmount::Subtle)),
+    "{commands:?}"
+  );
+}
+
+#[test]
 fn the_dropdown_wraps_jumps_and_closes_on_escape_without_picking() {
   use eframe::egui::Key;
   let mut h = Harness::new(snapshot(&[]));
@@ -905,6 +930,7 @@ fn space_still_asks_for_play_pause_with_the_sheet_open_even_after_a_click_on_its
     };
     let env = Env {
       colouring: h.colouring,
+      amount: Default::default(),
       lyrics_offset_ms: h.offset_ms,
       viz_style: h.viz_style,
       smoothing: h.smoothing,

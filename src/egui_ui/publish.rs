@@ -325,7 +325,8 @@ impl Publisher {
     self.credits_moved = true;
   }
 
-  /// A playlist was played or opened now.
+  /// A playlist was played now. Opening its page does not count: a playlist that was only looked
+  /// at is not "recently played" (round 4, N14).
   fn touch_playlist(&mut self, uri: &str) {
     if uri.starts_with("spotify:playlist:") && !self.recents.is_newest(uri) {
       self.recents.touch_now(uri);
@@ -343,6 +344,11 @@ impl Publisher {
       .0
       .as_ref()
       .and_then(|snapshot| snapshot.context_uri.clone());
+    self.playing_started(context);
+  }
+
+  /// The playing context is `context` now: a new playlist counts as played.
+  fn playing_started(&mut self, context: Option<String>) {
     if context != self.playing_context {
       if let Some(uri) = &context {
         self.touch_playlist(uri);
@@ -661,9 +667,6 @@ impl Publisher {
       // A list that is still paging in is saved when it opens (its first rows) and again once
       // complete, not after each of its pages: a long playlist would be encoded dozens of times.
       let opening = current.slot(kind).is_none_or(|held| held.key != view.key);
-      if kind == Kind::Playlist && opening {
-        self.touch_playlist(&view.key);
-      }
       if opening || !view.has_more {
         self
           .pages
@@ -1114,8 +1117,13 @@ fn queue_view(app: &App) -> QueueView {
 
 fn status_view(app: &App) -> StatusView {
   let loading = !app.status_message_is_error() && app.status_message().is_some_and(is_loading);
+  let infra = &app.strings().status.infra;
+  let notices = [infra.soloist_streams, infra.soloist_lossy_hint];
   StatusView {
-    message: app.status_message().filter(|_| !loading).map(str::to_owned),
+    message: app
+      .status_message()
+      .filter(|message| !loading && !is_quality_notice(message, &notices))
+      .map(str::to_owned),
     loading,
     is_error: app.status_message_is_error(),
     api_error: app.api_error().to_owned(),
@@ -1127,6 +1135,18 @@ fn status_view(app: &App) -> StatusView {
 /// Whether a status message only says something is loading ("Loading <playlist>…").
 fn is_loading(message: &str) -> bool {
   message.starts_with("Loading")
+}
+
+/// Whether a status message is the engine's "Soloist streams <quality>" start-up notice (the plain
+/// one or the lossless hint). `templates` are the engine's texts with their `{quality}`
+/// placeholder; a message is the notice when it begins with the text before the placeholder. The
+/// window does not toast it; "Soloist dropped to ..."
+/// stays, because that one reports a change.
+fn is_quality_notice(message: &str, templates: &[&str]) -> bool {
+  templates.iter().any(|template| {
+    let head = template.split("{quality}").next().unwrap_or("");
+    !head.is_empty() && message.starts_with(head)
+  })
 }
 
 /// The party as the engine holds it. A failure to start or join has no field of its own: the
@@ -1179,6 +1199,20 @@ fn connection_view(app: &App) -> ConnectionView {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_soloist_start_up_quality_notice_is_not_a_toast_but_a_drop_is() {
+    let infra = &crate::core::i18n::status_infra::EN;
+    let notices = [infra.soloist_streams, infra.soloist_lossy_hint];
+    assert!(is_quality_notice("Soloist streams FLAC 44.1.", &notices));
+    assert!(is_quality_notice(
+      "Soloist streams OGG 320. For lossless, pick the app.",
+      &notices
+    ));
+    assert!(!is_quality_notice("Soloist dropped to OGG 320.", &notices));
+    assert!(!is_quality_notice("Added to Mix", &notices));
+    assert!(!is_quality_notice("anything", &["{quality}"]));
+  }
 
   #[test]
   fn the_playing_contexts_cover_is_the_playlists_own_or_the_albums_track_cover() {
@@ -1940,7 +1974,7 @@ mod tests {
   }
 
   #[test]
-  fn opening_a_playlist_records_when_it_was_played_for_the_librarys_recent_sort() {
+  fn only_playing_a_playlist_records_it_for_the_librarys_recent_sort_not_opening_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mut publisher, shared) = publisher(dir.path());
     let mut app = app_with_playlists(&[None, None]);
@@ -1957,6 +1991,14 @@ mod tests {
     app.set_track_table(rows, crate::core::app::TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("0").ok();
     app.note_display_changes();
+    publisher.publish(&app, t0);
+    assert!(
+      shared.snapshot().library.played.is_empty(),
+      "a playlist that was only opened is not played"
+    );
+    // Playback starting from it does count; the same context again changes nothing.
+    publisher.playing_started(Some("spotify:playlist:0".into()));
+    publisher.playing_started(Some("spotify:album:a".into()));
     publisher.publish(&app, t0);
     let played = shared.snapshot().library.played.clone();
     assert_eq!(played.len(), 1);

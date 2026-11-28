@@ -10,6 +10,8 @@ The parts of the egui frontend that are not a page: the bottom bar, the layouts,
 - [Preferences](preferences.md) — `prefs/`, `widgets/prefs.rs`: the sheet, frontend vs engine settings, the dropdown.
 - [Keys](keys.md) — `keys.rs`, `cheat.rs`, `widgets/kbd.rs`: the shortcut table, typing blocks keys, the help overlay.
 - [Selection and reordering](selection.md) — `widgets/select.rs`, `reorder.rs`, `dnd.rs`: the multi-selection of every track list, the multi-track menu, dragging a selection, drag-reorder of the own queue.
+- [Toast](toast.md) — `toast.rs`, `publish.rs:status_view`: what the engine says, as a pill above the bar; what is kept out.
+- [Wheel scroll ownership](scroll.md) — `scroll.rs`: a wheel scroll stays with the region it started in.
 - [Widgets](widgets.md) — `widgets/`: buttons, slider, cover, row, icons, SVG painter, house rules.
 
 ## Colour and caches

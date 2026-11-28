@@ -24,6 +24,38 @@ pub enum Colouring {
   Off,
 }
 
+/// How much of the cover's colour the window takes (round 4, N11): `Colorful` is the full recolour
+/// of every page; `Subtle` is the toned-down one, the cover's gradient under a dark veil, that
+/// the Lyrics page used to have to itself ([`super::theme::subtle`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColourAmount {
+  #[default]
+  Colorful,
+  Subtle,
+}
+
+impl ColourAmount {
+  pub const ALL: [ColourAmount; 2] = [ColourAmount::Colorful, ColourAmount::Subtle];
+
+  pub fn name(self) -> &'static str {
+    match self {
+      ColourAmount::Colorful => "Colorful",
+      ColourAmount::Subtle => "Subtle",
+    }
+  }
+
+  /// The sentence under the name in the dropdown.
+  pub fn detail(self) -> &'static str {
+    match self {
+      ColourAmount::Colorful => "The cover\u{2019}s colours at full strength.",
+      ColourAmount::Subtle => {
+        "The same colours, toned down to a dark tint (as on the Lyrics page)."
+      }
+    }
+  }
+}
+
 /// The visualizer page's look: the mock's `Bars` (cava style) and `Glow` (the ambient wallpaper).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +189,9 @@ macro_rules! settings {
 
 settings! {
   colouring: Colouring = Colouring::PlaylistFirst,
+  /// How much of the cover's colour the window takes.
+  #[serde(deserialize_with = "lenient")]
+  colour_amount: ColourAmount = ColourAmount::Colorful,
   /// Size cap of the cover folder on disk.
   cover_cache_mb: u64 = 512,
   /// Size cap of decoded cover textures in memory.
@@ -327,6 +362,24 @@ impl SettingsHandle {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_colour_amount_defaults_to_colorful_survives_a_save_and_a_bad_value_reads_as_the_default() {
+    assert_eq!(Settings::default().colour_amount, ColourAmount::Colorful);
+    let dir = tempfile::tempdir().unwrap();
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
+    handle.update(|s| s.colour_amount = ColourAmount::Subtle);
+    handle.wait_saved();
+    assert_eq!(load(dir.path()).colour_amount, ColourAmount::Subtle);
+    std::fs::write(
+      dir.path().join(FILE),
+      "colour_amount: loud\nmax_volume: 40\n",
+    )
+    .unwrap();
+    let loaded = load(dir.path());
+    assert_eq!(loaded.colour_amount, ColourAmount::Colorful);
+    assert_eq!(loaded.max_volume, 40, "one bad value keeps the others");
+  }
 
   #[test]
   fn a_missing_file_gives_the_defaults_and_creates_nothing() {

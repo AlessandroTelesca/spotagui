@@ -11,9 +11,9 @@ use super::model::{Card, Phase, Snapshot};
 use super::nav::Page;
 use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
-use super::settings::Colouring;
-use super::theme::{Surround, Theme};
-use super::{bar, cheat, content, now, prefs, style, toast};
+use super::settings::{ColourAmount, Colouring};
+use super::theme::{self, Surround, Theme};
+use super::{bar, cheat, content, now, prefs, scroll, style, toast};
 use crate::core::action::Action;
 use eframe::egui::{
   vec2, Area, CentralPanel, Color32, Context, Id, Margin, Order, Panel, Popup, Rect, Sense, Stroke,
@@ -35,6 +35,9 @@ pub fn left_width(window_width: f32) -> f32 {
     LEFT_WIDTH
   }
 }
+
+/// How long the window takes to move between the Colorful and the Subtle amount.
+const AMOUNT_FADE: f32 = 0.35;
 
 /// The small layout's two screens (the mock's `.pl` class): the player, and the content area
 /// with the now-playing strip under it.
@@ -74,6 +77,10 @@ pub struct State {
   surround: Option<Surround>,
   /// What the engine says happened, as a pill above the bar.
   toast: toast::Toast,
+  /// Which region the running wheel scroll belongs to ([`scroll`]).
+  scroll: scroll::Gate,
+  /// The page the last frame had open, to tell that something navigated ([`State::follow_page`]).
+  seen_page: Option<Page>,
 }
 
 impl State {
@@ -124,6 +131,22 @@ impl State {
     if self.form.is_small() && !before.is_small() {
       self.screen = Screen::Player;
       self.close_overlays(ctx);
+    }
+  }
+
+  /// A page opened (or left) while the small layout shows the player screen would be navigated to
+  /// behind the player's back: the window follows it to the content screen. Whatever asks for a
+  /// page, the player screen never keeps showing while the page under it changed.
+  fn follow_page(&mut self) {
+    let page = self.content.pages.nav.current();
+    if self.form.is_small()
+      && self.screen == Screen::Player
+      && self.seen_page.as_ref().is_some_and(|seen| seen != page)
+    {
+      self.screen = Screen::Content;
+    }
+    if self.seen_page.as_ref() != Some(page) {
+      self.seen_page = Some(page.clone());
     }
   }
 
@@ -364,6 +387,13 @@ pub fn show(
   now::next::preload(view, covers, at, &mut state.preloaded);
   state.fullscreen.settle(ui.ctx());
   state.follow_size(ui.ctx());
+  // A wheel scroll stays with the area it started in, whatever the pointer moves over after.
+  let left_edge = if state.form.is_small() {
+    0.0
+  } else {
+    left_width(ui.ctx().content_rect().width())
+  };
+  scroll::gate(ui.ctx(), &mut state.scroll, left_edge);
   // The keys go first, so a widget that still holds the focus never also acts on them.
   for cmd in keys::poll(ui.ctx(), state.typing) {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
@@ -379,13 +409,26 @@ pub fn show(
     .then(|| view.playback.item.as_ref()?.image_url.as_deref())
     .flatten()
     .and_then(|url| covers.backdrop_mean(url));
+  // Subtle toned-down colour everywhere (`theme::subtle`); on the Lyrics page it is the page's own
+  // backdrop tone above. Colorful has no tone there: the page recolours like the others.
+  let subtle = ui.ctx().animate_bool_with_time(
+    Id::unique("colour-amount"),
+    theme.amount == ColourAmount::Subtle,
+    AMOUNT_FADE,
+  );
   let tone = state
     .surround
     .get_or_insert_with(|| Surround::new(at))
-    .frame(ui.ctx(), lyrics_visible, theme.track.as_ref(), mean, at);
+    .frame(
+      ui.ctx(),
+      lyrics_visible && theme.amount == ColourAmount::Subtle,
+      theme.track.as_ref(),
+      mean,
+      at,
+    );
   let themed = Theme {
-    app: tone.apply(&theme.app),
-    page: tone.apply(&theme.page),
+    app: tone.apply(&theme::subtle(&theme.app, subtle)),
+    page: tone.apply(&theme::subtle(&theme.page, subtle)),
     ..*theme
   };
   let theme = &themed;
@@ -433,6 +476,7 @@ pub fn show(
     palette.window_bottom,
   );
   let small_order = state.content.pages.library.order();
+  state.follow_page();
   if state.player_showing(view) {
     // The pages, the strip and the sheets are not on screen; the visualizer is not watched.
     viz.slot.unwatch();
@@ -539,6 +583,7 @@ pub fn show(
       page: state.content.pages.nav.current(),
       folders_first: state.content.pages.library.folders_first,
       resolved: theme.resolved,
+      amount: theme.amount,
     };
     let sheet = prefs::show(ui.ctx(), view, &mut state.prefs, palette, &env);
     commands.extend(sheet.commands);
@@ -963,6 +1008,7 @@ mod tests {
       page: Palette::NEUTRAL,
       track: None,
       resolved: Default::default(),
+      amount: Default::default(),
     };
     let viz = VizEnv {
       slot,
@@ -1037,6 +1083,7 @@ mod tests {
       page: Palette::NEUTRAL,
       track: None,
       resolved: Default::default(),
+      amount: Default::default(),
     };
     let viz = VizEnv {
       slot: &slot,
@@ -1252,6 +1299,7 @@ mod tests {
         page: crate::egui_ui::style::Palette::NEUTRAL,
         track: None,
         resolved: Default::default(),
+        amount: Default::default(),
       };
       let viz = VizEnv {
         slot: &slot,
@@ -1301,6 +1349,21 @@ mod tests {
       sent.contains(&Command::act(Action::TogglePlayback)),
       "{sent:?}"
     );
+  }
+
+  #[test]
+  fn a_page_opened_while_the_player_shows_takes_the_window_to_the_content_screen() {
+    let ctx = fresh_ctx();
+    let mut state = State::default();
+    frames_at(&mut state, &ctx, PHONE, 3);
+    assert_eq!(state.screen, Screen::Player);
+    state.content.pages.nav.push(Page::Library);
+    frames_at(&mut state, &ctx, PHONE, 1);
+    assert_eq!(state.screen, Screen::Content);
+    // Going back to the player and drawing on keeps it there: nothing navigated.
+    state.screen = Screen::Player;
+    frames_at(&mut state, &ctx, PHONE, 2);
+    assert_eq!(state.screen, Screen::Player);
   }
 
   #[test]

@@ -5,6 +5,10 @@
 //! places in 0.85 s (the mock's transition).
 //!
 //! `Stack::show` paints into a host rectangle and returns whether it is still moving.
+//!
+//! This file also holds the lyric typography both lyric views share: the line height, the zoom
+//! and fade of the lines around the current one ([`emphasis`]) and the glide time. The Lyrics
+//! page takes them from here, so the two cannot drift apart (round 4, N9).
 
 use super::layout::{Measure, Row};
 use super::timing;
@@ -17,17 +21,39 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The stack's transition on a line's size, opacity and place (`.85s var(--ease)`).
-const GLIDE_SECONDS: f64 = 0.85;
+pub const GLIDE_SECONDS: f64 = 0.85;
 /// The whole stack comes and goes in this long (`.stackhost` opacity `.6s`).
 const HOST_FADE: f32 = 0.6;
 /// `.sl{line-height:1.2}`.
-const LINE_HEIGHT: f32 = 1.2;
+pub const LINE_HEIGHT: f32 = 1.2;
 /// The neighbours: `fp = fs * .72`, at half opacity; the gap between lines is `fs * .28`.
-const NEAR_SCALE: f32 = 0.72;
-const NEAR_OPACITY: f32 = 0.5;
+pub const NEAR_SCALE: f32 = 0.72;
+pub const NEAR_OPACITY: f32 = 0.5;
 const GAP: f32 = 0.28;
-/// Lines further out go on shrinking a little and stay invisible.
-const FAR_SCALE: f32 = 0.85;
+/// Lines further out go on shrinking a little and (in the stack) stay invisible.
+pub const FAR_SCALE: f32 = 0.85;
+
+/// The zoom and the opacity of a line at `level` of a scrolling list of lyrics: 3 for the
+/// current line (full size, full brightness), 2 for its neighbours (the stack's `NEAR_SCALE` at
+/// `NEAR_OPACITY`), 1 and 0 for the lines further out (`NEAR_SCALE * FAR_SCALE`, the stack's
+/// parked size, but still faintly visible because a list shows them). Levels in between are in
+/// transit. Returns `(scale, opacity)`.
+pub fn emphasis(level: f32) -> (f32, f32) {
+  const SCALE: [f32; 4] = [
+    NEAR_SCALE * FAR_SCALE,
+    NEAR_SCALE * FAR_SCALE,
+    NEAR_SCALE,
+    1.0,
+  ];
+  const OPACITY: [f32; 4] = [0.2, 0.32, NEAR_OPACITY, 1.0];
+  let level = level.clamp(0.0, 3.0);
+  let low = (level.floor() as usize).min(2);
+  let t = level - low as f32;
+  (
+    SCALE[low] + (SCALE[low + 1] - SCALE[low]) * t,
+    OPACITY[low] + (OPACITY[low + 1] - OPACITY[low]) * t,
+  )
+}
 /// A line has the host's width times this (`.sl{width:80%}`).
 const WIDTH: f32 = 0.8;
 /// A gap between lines longer than this shows the dots (the mock's `gap>9`), once the line has

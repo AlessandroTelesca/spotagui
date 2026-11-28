@@ -28,6 +28,7 @@ mod pages;
 mod prefs;
 pub mod publish;
 mod remember;
+mod scroll;
 mod settings;
 mod shell;
 mod soloist;
@@ -457,12 +458,23 @@ impl Window {
 
   fn dispatch(&self, ctx: &egui::Context, commands: Vec<Command>) {
     for command in commands {
+      edit::note_membership(
+        &self.link.shared.membership,
+        self.link.shared.snapshot().collections.playlist.as_deref(),
+        &command,
+      );
       match command {
         Command::Colour(colouring) => {
           self
             .settings
             .update(|settings| settings.colouring = colouring);
           // The theme reads the setting each frame: one more frame shows it.
+          ctx.request_repaint();
+        }
+        Command::ColourAmount(amount) => {
+          self
+            .settings
+            .update(|settings| settings.colour_amount = amount);
           ctx.request_repaint();
         }
         Command::VizStyle(style) => {
@@ -531,13 +543,6 @@ impl Window {
         Command::Notice(_) => {}
         Command::Call(call) if self.offline => {
           let now = Instant::now();
-          if let Call::RemoveFromPlaylist { playlist, uris, .. } = &call {
-            self
-              .link
-              .shared
-              .membership
-              .removed(playlist, uris.iter().map(String::as_str));
-          }
           self
             .link
             .shared
@@ -567,13 +572,6 @@ impl Window {
             .link
             .shared
             .update(|snapshot| edit::optimistic(snapshot, &call, now::playing::known));
-          if let Call::AddTracksAt { playlist, uris, .. } = &call {
-            self
-              .link
-              .shared
-              .membership
-              .added(playlist, uris.iter().map(String::as_str));
-          }
           let _ = self.link.inbox.send(Inbound::Call(call));
         }
         Command::Load(_) if self.offline => {}
@@ -581,13 +579,6 @@ impl Window {
           let _ = self.link.inbox.send(Inbound::Load(load));
         }
         Command::Act(action) => {
-          if let Action::AddTrackToPlaylist { playlist, track } = &*action {
-            self
-              .link
-              .shared
-              .membership
-              .added(playlist, std::iter::once(track.as_str()));
-          }
           // Back to librespot in the panel: the startup question must not fight that choice.
           if let Action::SetSetting {
             id,
@@ -625,6 +616,7 @@ impl eframe::App for Window {
     let opened = pages::opened_cover(self.shell.content.pages.nav.current(), &view);
     let sources = theme::Sources {
       mode: self.settings.get().colouring,
+      amount: self.settings.get().colour_amount,
       opened: opened.as_deref(),
       context: now::playing::context_cover(&view),
       track: view

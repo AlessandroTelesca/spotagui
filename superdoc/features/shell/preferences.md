@@ -11,7 +11,7 @@ A centred modal dialog of the window (`src/egui_ui/prefs/`: `mod.rs` the rows an
   | --- | --- |
   | Playback | the Soloist setup panel (`soloist::show`: engine, player, access, pairing, quality), `soloist::quality_section` when there is no Soloist build |
   | Audio | "Maximum volume" (`max_volume_row`, a percentage slider 10..100, `Command::MaxVolume`; its note names the method in force: player gain, Soloist's audio stream, or scaled; see [player-bar](player-bar.md)), "Normalize volume" (engine row `behavior.normalize_volume`, both engines), the engine's audio cache (librespot's switch, or Soloist's read-only line) |
-  | Appearance | "Dynamic colouring" and its status line, "Default visualizer", "Visualizer smoothing", "Lyrics timing", "Scroll speed" |
+  | Appearance | "Dynamic colouring" and its status line, "Colour amount" (Colorful / Subtle, see [theme-and-colour](theme-and-colour.md)), "Default visualizer", "Visualizer smoothing", "Lyrics timing", "Scroll speed" |
   | Library | "Folders first" |
   | Keyboard | "Keyboard shortcuts" with the "Show cheat sheet" pill (`Cmd::Cheat`) |
   | Advanced | Storage (Covers, Library data: the caches of the window's own folders), Sharing (the Global Song Counter, `behavior.enable_global_song_count`, and Discord presence, only when the engine reports the rows), About (the version) |

@@ -9,15 +9,16 @@ use crate::egui_ui::model::{Card, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
-use crate::egui_ui::widgets::{
-  dnd, middle_click_command, play_next_command, track_row, RowOut, Trailing, ROW_HEIGHT,
-};
+use crate::egui_ui::widgets::{dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT};
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{self, vec2, Id, Margin, RichText, ScrollArea, Sense, Ui, UiBuilder};
 
 /// The mock's `.qlist{margin:0 -8px;padding:0 8px 10px}`: the list's box is 8 wider than the rows
 /// on each side, the scrollbar lives in that gutter, and 10 points of padding end the list.
 const GUTTER: f32 = 8.0;
+/// The queue header's height: the "Next in queue" label and "Clear" share this line.
+const HEADER_HEIGHT: f32 = 24.0;
+const CLEAR_HEIGHT: f32 = 22.0;
 const END_PADDING: i8 = 10;
 /// The thumb's width and its distance from the column's edge.
 const THUMB: f32 = 6.0;
@@ -271,19 +272,15 @@ fn queue_trailing(removable: bool, always_shown: bool) -> Trailing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Slot {
   Row(usize),
-  /// "Next in queue": the rows queued by hand, shown only when the context's rows follow.
-  Queued,
   /// "Next from NAME": the context's own upcoming tracks.
   Context,
 }
 
-/// The lines of a queue of `len` rows whose context part starts at `split`.
+/// The lines of a queue of `len` rows whose context part starts at `split`. The "Next in queue"
+/// heading is not a line: it is the pinned header above the list ([`queue_header`]).
 fn slots(len: usize, split: usize) -> Vec<Slot> {
   let split = split.min(len);
-  let mut out = Vec::with_capacity(len + 2);
-  if split > 0 && split < len {
-    out.push(Slot::Queued);
-  }
+  let mut out = Vec::with_capacity(len + 1);
   out.extend((0..split).map(Slot::Row));
   if split < len {
     out.push(Slot::Context);
@@ -322,6 +319,64 @@ fn heading(ui: &mut Ui, palette: &Palette, text: &str, separator: bool) {
   );
 }
 
+/// The header of the rows queued by hand: the "Next in queue" label and, on the same line at the
+/// right, "Clear" (what a click on it asks for is returned). Shown only while that group holds
+/// rows, so "Clear" never offers to empty nothing.
+fn queue_header(ui: &mut Ui, palette: &Palette) -> Option<Command> {
+  let mut clear = None;
+  ui.allocate_ui_with_layout(
+    vec2(ui.available_width(), HEADER_HEIGHT),
+    egui::Layout::left_to_right(egui::Align::Center),
+    |ui| {
+      ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+      ui.add_space(4.0);
+      ui.add(
+        egui::Label::new(
+          RichText::new("Next in queue")
+            .font(style::semibold(11.5))
+            .color(palette.text_3),
+        )
+        .selectable(false),
+      );
+      ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        clear = clear_button(ui, palette)
+      });
+    },
+  );
+  clear
+}
+
+fn clear_button(ui: &mut Ui, palette: &Palette) -> Option<Command> {
+  let font = style::regular(12.6);
+  let galley = egui::WidgetText::from("Clear").into_galley(
+    ui,
+    Some(egui::TextWrapMode::Extend),
+    f32::INFINITY,
+    font.clone(),
+  );
+  let (rect, response) =
+    ui.allocate_exact_size(vec2(galley.size().x + 16.0, CLEAR_HEIGHT), Sense::click());
+  let t = ui
+    .ctx()
+    .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.15);
+  ui.painter().rect_filled(
+    rect,
+    CLEAR_HEIGHT / 2.0,
+    style::mix(egui::Color32::TRANSPARENT, palette.raised, t),
+  );
+  ui.painter().text(
+    rect.center(),
+    egui::Align2::CENTER_CENTER,
+    "Clear",
+    font,
+    style::mix(palette.text_2, palette.text, t),
+  );
+  response
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+    .then(|| Command::act(Action::ClearQueue))
+}
+
 pub fn queue(
   ui: &mut Ui,
   view: &Snapshot,
@@ -340,6 +395,10 @@ pub fn queue(
     row: &|at| queue.row(at),
   };
   select::sync(ui.ctx(), rows.owner, |at, uri| rows.key(at) == uri);
+  ui.spacing_mut().item_spacing.y = 0.0;
+  if queue.context_start() > 0 && queue.len() > 0 {
+    out.extend(queue_header(ui, palette));
+  }
   let area = ui.available_rect_before_wrap();
   let mut over_row = false;
   let mut drop = Reorder::new(ui, area, queue.native.len());
@@ -354,7 +413,6 @@ pub fn queue(
     |ui, slot| {
       let i = match &slots[slot] {
         Slot::Row(i) => *i,
-        Slot::Queued => return heading(ui, palette, "Next in queue", false),
         Slot::Context => {
           let text = match &context {
             Some(name) => format!("Next from {name}"),
@@ -580,8 +638,17 @@ pub fn history(
       if matches!(rows.clicked(ui, i, &result), Click::Play) {
         out.extend(play_history_item(&row));
       }
-      if result.middle_clicked && ui.input(|input| input.modifiers.command) {
-        out.extend(play_next_command(&row));
+      if result.middle_clicked && rows.multi {
+        // The whole selection when the row is part of one, else the row alone.
+        let targets = select::middle_targets(&rows.selected(ui.ctx()), i);
+        for at in targets {
+          let target = if at == i {
+            Some(row.clone())
+          } else {
+            history.row(at)
+          };
+          out.extend(target.and_then(|row| middle_click_command(&row)));
+        }
       } else if result.middle_clicked || result.trailing_clicked {
         out.extend(middle_click_command(&row));
       }
@@ -683,7 +750,8 @@ mod tests {
   use super::*;
   use crate::egui_ui::demo;
 
-  /// The demo queue with every Spotify row queued by hand: no group headings shift the rows.
+  /// The demo queue with every Spotify row queued by hand: no "Next from" heading shifts the rows
+  /// (the pinned "Next in queue" header sits above them all).
   fn plain_queue() -> crate::egui_ui::model::QueueView {
     let mut queue = demo::queue();
     queue.manual = queue.spotify.items.len();
@@ -790,11 +858,10 @@ mod tests {
   }
 
   #[test]
-  fn the_queue_splits_into_queued_and_context_groups_with_headings() {
+  fn the_queue_splits_into_queued_and_context_groups_with_a_context_heading() {
     assert_eq!(
       slots(4, 1),
       [
-        Slot::Queued,
         Slot::Row(0),
         Slot::Context,
         Slot::Row(1),
@@ -802,7 +869,8 @@ mod tests {
         Slot::Row(3)
       ]
     );
-    // Nothing queued by hand: only the context heading; nothing from a context: no heading.
+    // Nothing queued by hand: only the context heading; nothing from a context: no heading (the
+    // queued group's own heading is the pinned header).
     assert_eq!(slots(2, 0), [Slot::Context, Slot::Row(0), Slot::Row(1)]);
     assert_eq!(slots(2, 2), [Slot::Row(0), Slot::Row(1)]);
     assert!(slots(0, 0).is_empty());
@@ -904,7 +972,7 @@ mod tests {
     fn at(row: usize) -> egui::Pos2 {
       egui::pos2(
         120.0,
-        6.0 + row as f32 * crate::egui_ui::widgets::ROW_HEIGHT + 20.0,
+        6.0 + HEADER_HEIGHT + row as f32 * crate::egui_ui::widgets::ROW_HEIGHT + 20.0,
       )
     }
 

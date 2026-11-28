@@ -20,7 +20,5 @@ pub use cover::{
 };
 pub use icons::Icon;
 pub use kbd::{kbd, size as kbd_size};
-pub use row::{
-  middle_click_command, play_next_command, track_row, RowOut, Trailing, HEIGHT as ROW_HEIGHT,
-};
+pub use row::{middle_click_command, track_row, RowOut, Trailing, HEIGHT as ROW_HEIGHT};
 pub use slider::{Slide, Slider, TRACK_HEIGHT};

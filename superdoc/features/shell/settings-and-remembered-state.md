@@ -13,6 +13,7 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `colouring` | `playlist_first` | where colours come from ([theme-and-colour.md](theme-and-colour.md)) |
+| `colour_amount` | `colorful` | how much of the cover's colour the window takes: `colorful` (full) or `subtle` (toned down everywhere, as the Lyrics page was); lenient ([theme-and-colour.md](theme-and-colour.md)) |
 | `cover_cache_mb` | 512 | cap of the on-disk cover folder |
 | `texture_cache_mb` | 96 | cap of decoded textures in memory |
 | `page_cache_mb` | 64 | cap of each page-cache folder |
@@ -29,7 +30,7 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 
 - **Tolerance of damage.** `window_size` and `last_page` use `lenient`: a value of another shape (an unknown page variant, text where a size should be) reads as its default, so one bad value never resets the others. A file that does not parse at all is renamed `settings.yml.bad` and defaults are used; an empty file is the defaults. A file that cannot be read logs a warning and uses defaults. A missing file creates nothing.
 - **Saving.** `SettingsHandle::update(change)` applies the change and, only when something changed, saves on a background thread: a temp file `.settings.yml.<pid>.tmp` in the same folder, then rename; saves run one at a time, each writing the latest value; a failure logs a warning. The write is a plain atomic replace (no private-permission helper; the folder itself is private). `wait_saved_for(limit)` bounds the wait at shutdown (2 s in `on_exit`).
-- **Who writes.** Only commands from the window: `Command::Colour`, `VizStyle`, `ToggleVizStyle`, `LyricsOffset`, `MaxVolume`, `ScrollSpeed`, `PartyName` (`Window::dispatch`), `keep_librespot` (the startup question and the engine row), and the remembered size and page below.
+- **Who writes.** Only commands from the window: `Command::Colour`, `ColourAmount`, `VizStyle`, `ToggleVizStyle`, `LyricsOffset`, `MaxVolume`, `ScrollSpeed`, `PartyName` (`Window::dispatch`), `keep_librespot` (the startup question and the engine row), and the remembered size and page below.
 
 `folders_first` (bool, default on, a damaged value reads as on) is the Library's "Folders first";
 `Command::FoldersFirst` saves it and `Window::ui` feeds it to the Library page each frame.

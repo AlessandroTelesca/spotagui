@@ -40,7 +40,7 @@ pub struct Env {
 }
 
 /// The mock's transition on the lines' scale and opacity, and its scroll glide.
-const FADE_SECONDS: f64 = 0.8;
+const FADE_SECONDS: f64 = stack::GLIDE_SECONDS;
 const SCROLL_SECONDS: f64 = 0.8;
 /// How often a playing page repaints for the sweep and the drift.
 const FRAME: Duration = Duration::from_millis(33);
@@ -94,18 +94,10 @@ pub fn situation(view: &Snapshot) -> Situation {
 }
 
 /// How a line looks at `level`: 3 for the current line, 2 and 1 for its neighbours, 0 for the
-/// rest (the mock's `.act`, `.d1`, `.d2` and plain `.ly-line`). In between, it is in transit.
-/// Returns the scale and the opacity.
+/// rest. In between, it is in transit. Returns the scale and the opacity. The numbers are the
+/// visualizer's ([`stack::emphasis`]), so the zoom of the current line is the same in both.
 pub fn level_style(level: f32) -> (f32, f32) {
-  const SCALE: [f32; 4] = [0.68, 0.78, 0.86, 1.0];
-  const OPACITY: [f32; 4] = [0.26, 0.4, 0.58, 1.0];
-  let level = level.clamp(0.0, 3.0);
-  let low = (level.floor() as usize).min(2);
-  let t = level - low as f32;
-  (
-    SCALE[low] + (SCALE[low + 1] - SCALE[low]) * t,
-    OPACITY[low] + (OPACITY[low + 1] - OPACITY[low]) * t,
-  )
+  stack::emphasis(level)
 }
 
 /// The level of line `index` when `active` is the current one (before the first line the
@@ -502,8 +494,11 @@ fn lines(
   let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
   if !synced {
     painter.text(
-      pos2(left, area.top() + layout.float / 2.0 - state.scroll),
-      Align2::LEFT_CENTER,
+      pos2(
+        left + column / 2.0,
+        area.top() + layout.float / 2.0 - state.scroll,
+      ),
+      Align2::CENTER_CENTER,
       "Plain lyrics: they are not timed",
       style::regular(12.0),
       palette.text_3,
@@ -518,21 +513,21 @@ fn lines(
       (PLAIN_SCALE, PLAIN_OPACITY)
     };
     let top = area.top() + layout.tops[k] - state.scroll;
-    let origin = pos2(left, top + line.height / 2.0);
-    let hit = Rect::from_min_size(
-      pos2(left, origin.y - line.height * scale / 2.0),
-      vec2(column * scale, line.height * scale),
-    );
+    // Centred like the visualizer's stack, and zoomed about the line's middle.
+    let origin = pos2(left + column / 2.0, top + line.height / 2.0);
+    let hit = Rect::from_center_size(origin, vec2(column * scale, line.height * scale));
     if synced {
+      // Only the part of the line inside the page takes the pointer: a line scrolled up under
+      // the top strip must not be clicked (or lit) through the strip's buttons.
       let id = Id::unique(("lyrics-line", k));
-      let response = ui.interact(hit, id, Sense::click());
-      let hover =
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), FADE_SECONDS as f32);
+      let response = clipped_hit(hit, area).map(|hit| ui.interact(hit, id, Sense::click()));
+      let hovered = response.as_ref().is_some_and(|response| response.hovered());
+      let hover = ctx.animate_bool_with_time(id.with("hover"), hovered, FADE_SECONDS as f32);
       opacity += (HOVER_OPACITY - opacity) * timing::ease(hover);
-      if response.clicked() {
+      if response.as_ref().is_some_and(|response| response.clicked()) {
         asked = Some(k);
       }
-      if response.hovered() {
+      if hovered {
         ctx.set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
       }
     }
@@ -542,7 +537,7 @@ fn lines(
     let mut before = 0.0;
     for (r, row) in line.rows.iter().enumerate() {
       let pos = pos2(
-        left,
+        origin.x - row.width / 2.0,
         top + layout::row_top(r) + (layout::row_height() - row.galley.size().y) / 2.0,
       );
       let mut shape = TextShape::new(pos, Arc::clone(&row.galley), Color32::WHITE);
@@ -568,6 +563,12 @@ fn lines(
   if let Some(wait) = Held::expires_in(state.held, at) {
     ctx.request_repaint_after(wait + Duration::from_millis(5));
   }
+}
+
+/// The part of a line's hit box that lies inside the page `area`, none when nothing does.
+fn clipped_hit(hit: Rect, area: Rect) -> Option<Rect> {
+  let inside = hit.intersect(area);
+  (inside.width() > 0.0 && inside.height() > 0.0).then_some(inside)
 }
 
 /// The soft sweep over a row: left of the edge the text is full white, right of it 58%, with a
@@ -685,6 +686,17 @@ mod tests {
   }
 
   #[test]
+  fn a_line_scrolled_under_the_top_strip_has_no_hit_box_and_a_cut_one_keeps_its_inside() {
+    let area = Rect::from_min_size(pos2(280.0, 90.0), vec2(600.0, 400.0));
+    let above = Rect::from_min_size(pos2(300.0, 20.0), vec2(500.0, 40.0));
+    assert_eq!(clipped_hit(above, area), None);
+    let cut = Rect::from_min_size(pos2(300.0, 70.0), vec2(500.0, 40.0));
+    assert_eq!(clipped_hit(cut, area).map(|r| r.top()), Some(90.0));
+    let inside = Rect::from_min_size(pos2(300.0, 200.0), vec2(500.0, 40.0));
+    assert_eq!(clipped_hit(inside, area), Some(inside));
+  }
+
+  #[test]
   fn the_lyrics_of_another_track_are_not_shown_under_the_playing_one() {
     let mut view = playing("New song", "Band");
     view.lyrics = lyrics_for("Old song", "Band", true);
@@ -723,10 +735,17 @@ mod tests {
   #[test]
   fn lines_fade_and_shrink_with_their_distance_from_the_current_one() {
     assert_eq!(level_style(3.0), (1.0, 1.0));
-    assert_eq!(level_style(0.0), (0.68, 0.26));
-    assert_eq!(level_style(2.0), (0.86, 0.58));
+    // The neighbours are the visualizer stack's: 0.72 at half brightness.
+    assert_eq!(
+      level_style(2.0),
+      (stack::NEAR_SCALE, stack::NEAR_OPACITY),
+      "the same zoom as the visualizer"
+    );
+    let far = level_style(0.0);
+    assert!((far.0 - stack::NEAR_SCALE * stack::FAR_SCALE).abs() < 1e-6);
+    assert!(far.1 > 0.0 && far.1 < level_style(1.0).1 && level_style(1.0).1 < stack::NEAR_OPACITY);
     let (scale, opacity) = level_style(2.5);
-    assert!((scale - 0.93).abs() < 1e-6 && (opacity - 0.79).abs() < 1e-6);
+    assert!(scale > stack::NEAR_SCALE && scale < 1.0 && opacity > 0.5 && opacity < 1.0);
     assert_eq!(level_of(4, Some(4)), 3.0);
     assert_eq!(level_of(3, Some(4)), 2.0);
     assert_eq!(level_of(6, Some(4)), 1.0);
@@ -737,13 +756,13 @@ mod tests {
   }
 
   #[test]
-  fn a_line_changes_its_look_over_eight_tenths_of_a_second_eased() {
+  fn a_line_changes_its_look_over_the_stacks_glide_time_eased() {
     let mut tween = Tween::at(0.0);
     tween.aim(3.0, 10.0);
     assert!(tween.value(10.0).abs() < 1e-3);
     let mid = tween.value(10.4);
     assert!(mid > 0.5 && mid < 2.5, "{mid}");
-    assert!((tween.value(10.8) - 3.0).abs() < 1e-3);
+    assert!((tween.value(10.0 + stack::GLIDE_SECONDS) - 3.0).abs() < 1e-3);
     assert!(tween.running(10.5) && !tween.running(11.0));
     // A new aim mid-way starts from where it is.
     tween.aim(0.0, 10.4);

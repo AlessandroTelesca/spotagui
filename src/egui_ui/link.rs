@@ -7,7 +7,6 @@ use super::model::Snapshot;
 use super::onboarding::Questions;
 use super::viz::VizSlot;
 use crate::core::action::Action;
-use crate::core::plugin_api::TrackInfo;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,6 +26,8 @@ pub enum Command {
   Restore(PageKey),
   /// Where the window's colours come from: spotagui's own setting, saved by the window.
   Colour(super::settings::Colouring),
+  /// How much of the cover's colour the window takes, spotagui's own setting.
+  ColourAmount(super::settings::ColourAmount),
   /// The lyrics timing offset in milliseconds, spotagui's own setting.
   LyricsOffset(i64),
   /// The visualizer page's style, spotagui's own setting.
@@ -51,12 +52,10 @@ pub enum Command {
   Notice(Box<super::toast::Notice>),
 }
 
-/// The `App` methods the window calls directly: the playlist edits and the front of the queue.
+/// The `App` methods the window calls directly: the playlist edits.
 /// They are not `Action`s because a new `Action` variant forces an arm in the terminal's keymap.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
-  /// `App::queue_next` for each track, so the first one plays first.
-  QueueNext(Vec<TrackInfo>),
   /// `App::move_playlist_items`: one contiguous block (`count` items from `from`, whose first is
   /// `first_uri`) to the gap `insert_before`, as the playlist is now.
   MovePlaylistItems {
@@ -121,12 +120,6 @@ fn short(playlist: &str) -> &str {
 /// landing position can be diagnosed from the log (the wire format is not verified).
 pub fn run_call(app: &mut crate::core::app::App, call: Call) {
   match call {
-    Call::QueueNext(tracks) => {
-      // Front inserts: the last track goes first, so the selection keeps its order.
-      for track in tracks.into_iter().rev() {
-        app.queue_next(track);
-      }
-    }
     Call::MovePlaylistItems {
       playlist,
       first_uri,

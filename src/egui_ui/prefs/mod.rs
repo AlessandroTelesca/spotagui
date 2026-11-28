@@ -15,7 +15,7 @@ use super::link::Command;
 use super::model::{RowValue, SettingRow, Snapshot};
 use super::nav::Page;
 use super::pages::{lyrics_sync, lyrics_timing};
-use super::settings::{Colouring, VizSmoothing, VizStyle};
+use super::settings::{ColourAmount, Colouring, VizSmoothing, VizStyle};
 use super::soloist;
 use super::style::{self, Palette};
 use super::theme::Resolved;
@@ -105,6 +105,7 @@ impl State {
 /// cover is one of the colouring's sources).
 pub struct Env<'a> {
   pub colouring: Colouring,
+  pub amount: ColourAmount,
   pub lyrics_offset_ms: i64,
   pub viz_style: VizStyle,
   pub smoothing: VizSmoothing,
@@ -636,6 +637,35 @@ fn colour_rows(
     ))
     .font(style::regular(12.0))
     .color(palette.text_2),
+  );
+  let choices: Vec<dropdown::Choice> = ColourAmount::ALL
+    .iter()
+    .map(|amount| dropdown::Choice {
+      name: amount.name(),
+      detail: amount.detail(),
+      selected: *amount == env.amount,
+    })
+    .collect();
+  let shown = env.amount.name();
+  let width = dropdown::button_width(ui, shown);
+  prefs::row(
+    ui,
+    palette,
+    "Colour amount",
+    "How much of the cover\u{2019}s colour the window takes.",
+    &[],
+    width,
+    |ui| {
+      if let Some(index) = dropdown::show(
+        ui,
+        palette,
+        Id::unique("prefs-colour-amount"),
+        shown,
+        &choices,
+      ) {
+        commands.push(Command::ColourAmount(ColourAmount::ALL[index]));
+      }
+    },
   );
 }
 

@@ -6,7 +6,7 @@
 //! mock's `.tt` and `.app` transitions, CSS `ease`).
 
 use super::cache::Covers;
-use super::settings::Colouring;
+use super::settings::{ColourAmount, Colouring};
 use super::style::{self, contrast_ratio, mix, Palette, MIN_TEXT_CONTRAST};
 use eframe::egui::{self, Color32};
 use std::time::{Duration, Instant};
@@ -433,6 +433,8 @@ pub struct Theme {
   /// Which sources had a palette to decide on this frame: what Preferences says the colours come
   /// from is [`choose`] on exactly these.
   pub resolved: Resolved,
+  /// How much of the colour the surfaces take ([`subtle`] applies the toned-down one).
+  pub amount: ColourAmount,
 }
 
 /// Which of the three sources had a palette when the theme was decided.
@@ -447,6 +449,7 @@ pub struct Resolved {
 #[derive(Debug, Clone, Copy)]
 pub struct Sources<'a> {
   pub mode: Colouring,
+  pub amount: ColourAmount,
   /// The cover of the opened album, artist or playlist page. The page screens fill it in.
   pub opened: Option<&'a str>,
   /// The cover of the playing playlist or album.
@@ -527,7 +530,11 @@ impl Themer {
       opened_url: sources.opened.map(str::to_owned),
       opened_palette: opened,
     };
-    self.fade(ctx, nav, [opened, context, track], now)
+    let theme = self.fade(ctx, nav, [opened, context, track], now);
+    Theme {
+      amount: sources.amount,
+      ..theme
+    }
   }
 
   /// Decides from the resolved palettes (`[opened, context, track]`) and retargets the faders.
@@ -566,6 +573,7 @@ impl Themer {
         context: context.is_some(),
         track: track.is_some(),
       },
+      amount: ColourAmount::Colorful,
     }
   }
 }
@@ -573,6 +581,21 @@ impl Themer {
 /// The black veil the Lyrics page lays over its backdrop (`backdrop::Look::LYRICS`): the share
 /// of black at the top, in the middle and at the bottom, as alphas.
 const LYRICS_VEIL: (u8, u8, u8) = (0xa6, 0xb3, 0xcc);
+
+/// `palette` toned down by `weight` (0 to 1): its surfaces move that far toward the cover's
+/// gradient under the Lyrics page's veil, the accent, text and glyph colours stay. This is the
+/// "Subtle" amount of the colour setting: the look the Lyrics page's surround had alone, for any
+/// palette, so a page's own palette (a playlist's) is toned down the same way as the app's.
+pub fn subtle(palette: &Palette, weight: f32) -> Palette {
+  if weight <= 0.0 {
+    return *palette;
+  }
+  Tone {
+    weight: weight.min(1.0),
+    ..Tone::of_lyrics(palette)
+  }
+  .apply(palette)
+}
 
 /// The surfaces of a palette that the Lyrics page's tone replaces, and how far it does (0 to 1).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1100,6 +1123,29 @@ mod tests {
       (green.accent, green.highlight, green.text)
     );
     assert_legible(&on, "lyrics surround");
+  }
+
+  #[test]
+  fn subtle_tones_any_palettes_surfaces_down_by_its_weight_and_keeps_accent_and_legibility() {
+    for palette in [
+      palette_of(&flat(40, 160, 90)),
+      palette_of(&flat(240, 230, 60)),
+      palette_of(&flat(250, 250, 250)),
+      Palette::NEUTRAL,
+    ] {
+      assert_eq!(subtle(&palette, 0.0), palette, "weight 0 changes nothing");
+      let full = subtle(&palette, 1.0);
+      assert_eq!(full, Tone::of_lyrics(&palette).apply(&palette));
+      assert!(lum(full.window_top) <= lum(palette.window_top));
+      assert_eq!(
+        (full.accent, full.highlight, full.text),
+        (palette.accent, palette.highlight, palette.text)
+      );
+      assert_legible(&full, "subtle");
+      let half = subtle(&palette, 0.5);
+      assert!(lum(half.window_top) <= lum(palette.window_top));
+      assert!(lum(half.window_top) >= lum(full.window_top));
+    }
   }
 
   #[test]
