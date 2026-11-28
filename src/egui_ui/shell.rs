@@ -12,7 +12,7 @@ use super::nav::Page;
 use super::pages::fullscreen::Fullscreen;
 use super::pages::{LyricsEnv, VizEnv};
 use super::settings::Colouring;
-use super::theme::Theme;
+use super::theme::{Surround, Theme};
 use super::{bar, cheat, content, now, prefs, style};
 use crate::core::action::Action;
 use eframe::egui::{CentralPanel, Color32, Context, Panel, Popup, Stroke, Ui, Vec2};
@@ -65,6 +65,8 @@ pub struct State {
   /// The link and selection colours the context style carries now: popups take that style, so
   /// it follows the palette (set again only when the palette's colours moved).
   tint: Option<(Color32, Color32)>,
+  /// The Lyrics page's dark tone for the surfaces round it, fading in and out.
+  surround: Option<Surround>,
 }
 
 impl State {
@@ -323,13 +325,29 @@ pub fn show(
   at: Instant,
 ) -> Vec<Command> {
   let mut commands = Vec::new();
-  let palette = &theme.app;
   state.fullscreen.settle(ui.ctx());
   state.follow_size(ui.ctx());
   // The keys go first, so a widget that still holds the focus never also acts on them.
   for cmd in keys::poll(ui.ctx(), state.typing) {
     state.run(cmd, view, at, ui.ctx(), &mut commands);
   }
+  // While the Lyrics page is the one on screen, the surfaces round it take its dark tone, so the
+  // window reads as one surface; the fullscreen view and the other pages keep the cover colours.
+  let lyrics_visible = state.pages_showing(view)
+    && !state.player_showing(view)
+    && !state.fullscreen.is_on()
+    && *state.content.pages.nav.current() == Page::Lyrics;
+  let tone = state
+    .surround
+    .get_or_insert_with(|| Surround::new(at))
+    .frame(ui.ctx(), lyrics_visible, theme.track.as_ref(), at);
+  let themed = Theme {
+    app: tone.apply(&theme.app),
+    page: tone.apply(&theme.page),
+    ..*theme
+  };
+  let theme = &themed;
+  let palette = &theme.app;
   {
     // Links and selections are egui's own widgets: they take the accent too. This frame's root
     // `Ui` has its own copy of the style; the context's is what popups and tooltips start from.
@@ -465,6 +483,7 @@ pub fn show(
       colouring,
       lyrics_offset_ms,
       viz_style: viz.style,
+      smoothing: viz.smoothing,
       page: state.content.pages.nav.current(),
       resolved: theme.resolved,
     };
@@ -791,6 +810,7 @@ mod tests {
       slot,
       style: VizStyle::Bars,
       synthetic: None,
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
     let covers = Covers::off();
     let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
@@ -864,6 +884,7 @@ mod tests {
       slot: &slot,
       style: VizStyle::Bars,
       synthetic: None,
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
     let covers = Covers::off();
     let mut commands = Vec::new();
@@ -1076,6 +1097,7 @@ mod tests {
         slot: &slot,
         style: crate::egui_ui::settings::VizStyle::Bars,
         synthetic: None,
+        smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
       };
       let covers = Covers::off();
       let mut output = ctx.run_ui(input, |ui| {

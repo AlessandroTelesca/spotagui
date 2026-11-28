@@ -64,7 +64,7 @@ pub fn status_line(mode: Colouring, facts: &Facts) -> String {
     Source::Opened => facts.opened,
     Source::Context => facts.context,
     Source::Track => facts.track,
-    Source::Neutral => None,
+    Source::Neutral | Source::Lyrics => None,
   };
   let Some(n) = source else {
     return "Using: neutral dark (no cover to take colours from)".to_owned();

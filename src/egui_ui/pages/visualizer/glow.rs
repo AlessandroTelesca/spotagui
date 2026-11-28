@@ -100,12 +100,13 @@ impl Default for Points {
 }
 
 impl Points {
-  pub fn step(&mut self, bands: &[f32; 3], phi: f32, dt: f32) {
+  pub fn step(&mut self, bands: &[f32; 3], phi: f32, dt: f32, smoothing: f32) {
+    let tau = POINT_TAU * smoothing.max(0.0);
     for ((_, _, angle), (intensity, weights)) in POINTS.iter().zip(&mut self.state) {
       let (want, want_weights) = target(*angle, phi, bands);
-      *intensity = approach(*intensity, want, dt, POINT_TAU);
+      *intensity = approach(*intensity, want, dt, tau);
       for (w, to) in weights.iter_mut().zip(want_weights) {
-        *w = approach(*w, to, dt, POINT_TAU);
+        *w = approach(*w, to, dt, tau);
       }
     }
   }
@@ -307,10 +308,10 @@ mod tests {
   fn the_points_ease_towards_their_targets_and_settle() {
     let mut points = Points::default();
     for _ in 0..600 {
-      points.step(&[0.9, 0.5, 0.3], 80.0, 1.0 / 60.0);
+      points.step(&[0.9, 0.5, 0.3], 80.0, 1.0 / 60.0, 1.0);
     }
     let again = points.clone();
-    points.step(&[0.9, 0.5, 0.3], 80.0, 1.0 / 60.0);
+    points.step(&[0.9, 0.5, 0.3], 80.0, 1.0 / 60.0, 1.0);
     for (a, b) in points.state.iter().zip(&again.state) {
       assert!((a.0 - b.0).abs() < 1e-3);
     }

@@ -36,10 +36,13 @@ fn idle_target(i: usize) -> f32 {
   0.03 + 0.01 * (i as f32 * 0.7).sin()
 }
 
+/// The smallest time constant used: `Off` (scale 0) must not divide by zero.
+const MIN_TAU: f32 = 1e-3;
+
 /// How far a value at `current` gets towards `target` in `dt` seconds with time constant `tau`.
 /// Exact for a steady target, so the result does not depend on the frame rate.
 pub fn approach(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
-  current + (target - current) * (1.0 - (-dt / tau).exp())
+  current + (target - current) * (1.0 - (-dt / tau.max(MIN_TAU)).exp())
 }
 
 /// The mean of each third of `bars`: with 24 bars 0-7, 8-15 and 16-23 (bass, mids, highs), with
@@ -90,18 +93,20 @@ impl Levels {
     std::array::from_fn(idle_target)
   }
 
-  /// One frame of `dt` seconds towards `targets` (clamped to 0..1). Rises are quick, falls calm.
-  pub fn step(&mut self, targets: &[f32; BARS], playing: bool, dt: f32) {
+  /// One frame of `dt` seconds towards `targets` (clamped to 0..1). Rises are quick, falls calm;
+  /// `smoothing` (`VizSmoothing::scale`, 1 = the mock's look) scales every time constant.
+  pub fn step(&mut self, targets: &[f32; BARS], playing: bool, dt: f32, smoothing: f32) {
     let dt = dt.clamp(0.0, MAX_STEP);
-    let decay = if playing { DECAY_PLAYING } else { DECAY_PAUSED };
+    let k = smoothing.max(0.0);
+    let decay = k * if playing { DECAY_PLAYING } else { DECAY_PAUSED };
     for (bar, target) in self.bars.iter_mut().zip(targets) {
       let target = target.clamp(0.0, 1.0);
-      let tau = if target > *bar { ATTACK } else { decay };
+      let tau = if target > *bar { ATTACK * k } else { decay };
       *bar = approach(*bar, target, dt, tau).clamp(0.0, 1.0);
     }
     let raw = fold_bands(&self.bars);
     for (band, raw) in self.bands.iter_mut().zip(raw) {
-      *band = approach(*band, raw, dt, BAND_TAU);
+      *band = approach(*band, raw, dt, BAND_TAU * k);
     }
     self.phi = (self.phi + rotation_speed(&self.bands) * dt) % 360.0;
   }
@@ -119,6 +124,65 @@ impl Levels {
         .iter()
         .zip(fold_bands(targets))
         .all(|(band, target)| (band - target).abs() < HAIR)
+  }
+}
+
+/// The automatic gain's peak follows a louder frame with this time constant (seconds).
+const GAIN_ATTACK: f32 = 0.3;
+/// ... and forgets it with this one: quiet passages inside a song stay quieter than loud ones.
+const GAIN_RELEASE: f32 = 6.0;
+/// The running peak never counts as lower than this, so silence and noise are not blown up:
+/// the gain is at most `1 / GAIN_FLOOR` (30 times, about 30 dB).
+const GAIN_FLOOR: f32 = 1.0 / 30.0;
+
+/// Makes the displayed levels independent of the playback volume. The capture hears the sound
+/// after the player's volume, so at a low volume every level is small. This follows the loudest
+/// recent bar (`peak`: quick up, slow down) and divides it out, so the loudest recent bar reaches
+/// the top. At full level the gain is 1.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Gain {
+  peak: f32,
+  volume: Option<u8>,
+}
+
+impl Gain {
+  /// The gain now (at least 1).
+  pub fn gain(&self) -> f32 {
+    1.0 / self.peak.max(GAIN_FLOOR)
+  }
+
+  /// The player's volume as the page knows it. A change moves the peak by the same ratio at
+  /// once (exact if the player's volume is linear, a head start if it is not), so a volume
+  /// change is not waited out at the slow release.
+  pub fn note_volume(&mut self, percent: u8) {
+    if let Some(old) = self.volume.filter(|old| *old != percent && *old > 0) {
+      let ratio = (f32::from(percent) / f32::from(old)).clamp(0.05, 20.0);
+      self.peak = (self.peak * ratio).min(1.0);
+    }
+    self.volume = Some(percent);
+  }
+
+  /// One frame of real levels, `dt` seconds after the last: the levels at the current gain,
+  /// clamped to 0..1. Anything not finite counts as 0.
+  pub fn apply(&mut self, frame: &[f32; BARS], dt: f32) -> [f32; BARS] {
+    let dt = dt.clamp(0.0, MAX_STEP);
+    let clean = |v: f32| {
+      if v.is_finite() {
+        v.clamp(0.0, 1.0)
+      } else {
+        0.0
+      }
+    };
+    let loudest = frame.iter().copied().map(clean).fold(0.0, f32::max);
+    if self.peak == 0.0 {
+      self.peak = loudest;
+    } else if loudest > self.peak {
+      self.peak = approach(self.peak, loudest, dt, GAIN_ATTACK);
+    } else {
+      self.peak = approach(self.peak, loudest, dt, GAIN_RELEASE);
+    }
+    let gain = self.gain();
+    frame.map(|v| (clean(v) * gain).clamp(0.0, 1.0))
   }
 }
 
@@ -356,7 +420,7 @@ mod tests {
   fn run(levels: &mut Levels, target: f32, playing: bool, seconds: f32, fps: f32) {
     let targets = [target; BARS];
     for _ in 0..(seconds * fps).round() as usize {
-      levels.step(&targets, playing, 1.0 / fps);
+      levels.step(&targets, playing, 1.0 / fps, 1.0);
     }
   }
 
@@ -366,7 +430,7 @@ mod tests {
     let targets = [0.8; BARS];
     let mut last = levels.bars[0];
     for _ in 0..120 {
-      levels.step(&targets, true, 1.0 / 60.0);
+      levels.step(&targets, true, 1.0 / 60.0, 1.0);
       assert!(levels.bars[0] >= last && levels.bars[0] <= 0.8 + 1e-6);
       last = levels.bars[0];
     }
@@ -385,11 +449,11 @@ mod tests {
     let idle = Levels::idle_targets();
     // Calm: after a quarter of a second it has not dropped below half.
     for _ in 0..15 {
-      levels.step(&idle, true, 1.0 / 60.0);
+      levels.step(&idle, true, 1.0 / 60.0, 1.0);
     }
     assert!(levels.bars[0] > 0.55, "falls slowly: {}", levels.bars[0]);
     for _ in 0..225 {
-      levels.step(&idle, true, 1.0 / 60.0);
+      levels.step(&idle, true, 1.0 / 60.0, 1.0);
     }
     assert!(levels.settled(&idle), "{:?}", levels.bars[0]);
     assert!(levels.bars[0] < 0.05);
@@ -402,8 +466,8 @@ mod tests {
     paused.clone_from(&playing);
     let zero = [0.0; BARS];
     for _ in 0..30 {
-      playing.step(&zero, true, 1.0 / 60.0);
-      paused.step(&zero, false, 1.0 / 60.0);
+      playing.step(&zero, true, 1.0 / 60.0, 1.0);
+      paused.step(&zero, false, 1.0 / 60.0, 1.0);
     }
     assert!(paused.bars[0] < playing.bars[0]);
   }
@@ -460,7 +524,7 @@ mod tests {
     let mut levels = Levels::default();
     let wild: [f32; BARS] = std::array::from_fn(|i| if i % 2 == 0 { 7.0 } else { -3.0 });
     for _ in 0..200 {
-      levels.step(&wild, true, 0.016);
+      levels.step(&wild, true, 0.016, 1.0);
       assert!(levels
         .bars
         .iter()
@@ -486,13 +550,13 @@ mod tests {
   fn the_angle_stays_within_one_turn_and_a_long_frame_is_cut_short() {
     let mut levels = Levels::default();
     for _ in 0..5000 {
-      levels.step(&[1.0; BARS], true, 0.1);
+      levels.step(&[1.0; BARS], true, 0.1, 1.0);
       assert!((0.0..360.0).contains(&levels.phi));
     }
     let mut a = Levels::default();
     let mut b = Levels::default();
-    a.step(&[0.5; BARS], true, 5.0);
-    b.step(&[0.5; BARS], true, MAX_STEP);
+    a.step(&[0.5; BARS], true, 5.0, 1.0);
+    b.step(&[0.5; BARS], true, MAX_STEP, 1.0);
     assert_eq!(a, b);
   }
 
@@ -578,6 +642,141 @@ mod tests {
     assert!(slot.latest().is_none());
     slot.set_capture(Capture::Unavailable);
     assert_eq!(slot.capture(), Capture::Unavailable);
+  }
+
+  /// The levels a steady beat shows after `seconds` at playback volume `volume` (linear).
+  fn shown_at(volume: f32, seconds: f32) -> [f32; BARS] {
+    let mut gain = Gain::default();
+    let mut shown = [0.0; BARS];
+    let frames = (seconds * 30.0) as usize;
+    for n in 0..frames {
+      let frame = Synthetic::Beat.targets(n as f64 / 30.0).map(|v| v * volume);
+      shown = gain.apply(&frame, 1.0 / 30.0);
+    }
+    shown
+  }
+
+  #[test]
+  fn the_same_music_at_5_30_and_100_percent_volume_shows_nearly_the_same_levels() {
+    let full = shown_at(1.0, 20.0);
+    for volume in [0.05, 0.3] {
+      let quiet = shown_at(volume, 20.0);
+      for (k, (a, b)) in full.iter().zip(&quiet).enumerate() {
+        assert!((a - b).abs() < 0.2, "bar {k} at {volume}: {a} against {b}");
+      }
+      let mean = |bars: &[f32; BARS]| bars.iter().sum::<f32>() / BARS as f32;
+      assert!((mean(&full) - mean(&quiet)).abs() < 0.08, "{volume}");
+    }
+  }
+
+  #[test]
+  fn silence_stays_flat_noise_is_not_blown_up_and_nothing_is_nan() {
+    let mut gain = Gain::default();
+    for _ in 0..100 {
+      assert_eq!(gain.apply(&[0.0; BARS], 0.033), [0.0; BARS]);
+    }
+    let noise = gain.apply(&[0.001; BARS], 0.033);
+    assert!(noise.iter().all(|v| *v <= 0.04), "{}", noise[0]);
+    let wild: [f32; BARS] = std::array::from_fn(|i| match i % 4 {
+      0 => f32::NAN,
+      1 => f32::INFINITY,
+      2 => f32::NEG_INFINITY,
+      _ => -2.0,
+    });
+    let out = gain.apply(&wild, 0.033);
+    assert!(out.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    assert!(gain.gain().is_finite());
+    assert_eq!(Gain::default().apply(&[0.0; BARS], 0.0), [0.0; BARS]);
+  }
+
+  #[test]
+  fn a_loud_passage_after_a_quiet_one_is_shown_louder_and_a_quiet_one_after_a_loud_one_quieter() {
+    let mut gain = Gain::default();
+    let dt = 1.0 / 30.0;
+    for _ in 0..300 {
+      gain.apply(&[0.3; BARS], dt);
+    }
+    let quiet_settled = gain.apply(&[0.3; BARS], dt)[0];
+    assert!(
+      quiet_settled > 0.95,
+      "a steady quiet song fills the bars: {quiet_settled}"
+    );
+    // Loud arrives: it is at the top within a second, and clipped for no longer than that.
+    for _ in 0..30 {
+      gain.apply(&[0.9; BARS], dt);
+    }
+    let loud = gain.apply(&[0.9; BARS], dt)[0];
+    assert!(loud > 0.95, "{loud}");
+    // Back to quiet: it shows quieter than the loud part for several seconds.
+    for _ in 0..30 {
+      gain.apply(&[0.3; BARS], dt);
+    }
+    let after = gain.apply(&[0.3; BARS], dt)[0];
+    assert!(after < 0.75 * loud, "{after}");
+    for _ in 0..600 {
+      gain.apply(&[0.3; BARS], dt);
+    }
+    assert!(
+      gain.apply(&[0.3; BARS], dt)[0] > 0.9,
+      "and fills again after a long while"
+    );
+  }
+
+  #[test]
+  fn a_volume_change_is_followed_at_once_when_the_volume_is_linear() {
+    let mut gain = Gain::default();
+    for _ in 0..300 {
+      gain.apply(&[0.8; BARS], 1.0 / 30.0);
+      gain.note_volume(100);
+    }
+    gain.note_volume(10);
+    let shown = gain.apply(&[0.08; BARS], 1.0 / 30.0)[0];
+    assert!(shown > 0.9, "{shown}");
+    assert!((Gain::default().gain() - 30.0).abs() < 1e-3);
+  }
+
+  #[test]
+  fn full_level_music_is_not_changed_by_the_gain() {
+    let mut gain = Gain::default();
+    let frame = [1.0; BARS];
+    assert_eq!(gain.apply(&frame, 0.033), frame);
+    assert_eq!(gain.gain(), 1.0);
+  }
+
+  #[test]
+  fn medium_smoothing_is_the_mocks_own_look_and_lower_smoothing_is_more_reactive() {
+    use crate::egui_ui::settings::VizSmoothing;
+    assert_eq!(VizSmoothing::default(), VizSmoothing::Medium);
+    assert_eq!(VizSmoothing::Medium.scale(), 1.0);
+    // Medium equals the mock's constants: one attack step is `approach` with ATTACK.
+    let mut levels = Levels::default();
+    let start = levels.bars[0];
+    levels.step(&[0.8; BARS], true, 0.02, VizSmoothing::Medium.scale());
+    assert!((levels.bars[0] - approach(start, 0.8, 0.02, ATTACK)).abs() < 1e-6);
+    let scales = VizSmoothing::ALL.map(VizSmoothing::scale);
+    assert!(scales.windows(2).all(|w| w[0] < w[1]), "{scales:?}");
+    // After one frame up, and after one frame down, a lower setting is nearer the target.
+    let rise: Vec<f32> = scales
+      .iter()
+      .map(|k| {
+        let mut l = Levels::default();
+        l.step(&[0.9; BARS], true, 0.03, *k);
+        l.bars[0]
+      })
+      .collect();
+    assert!(rise.windows(2).all(|w| w[0] > w[1]), "{rise:?}");
+    let fall: Vec<f32> = scales
+      .iter()
+      .map(|k| {
+        let mut l = Levels::default();
+        l.bars = [0.9; BARS];
+        l.step(&[0.1; BARS], true, 0.03, *k);
+        l.bars[0]
+      })
+      .collect();
+    assert!(fall.windows(2).all(|w| w[0] < w[1]), "{fall:?}");
+    // Off follows at once, with no division by zero.
+    assert!((rise[0] - 0.9).abs() < 1e-4 && (fall[0] - 0.1).abs() < 1e-4);
   }
 
   #[test]

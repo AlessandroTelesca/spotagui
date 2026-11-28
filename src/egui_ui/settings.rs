@@ -41,6 +41,46 @@ impl VizStyle {
   }
 }
 
+/// How calmly the visualizer's bars and glow follow the music: the factor on every attack and
+/// decay time. Lower is more reactive; `Medium` is the mock's own constants.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VizSmoothing {
+  Off,
+  Low,
+  #[default]
+  Medium,
+  High,
+}
+
+impl VizSmoothing {
+  pub const ALL: [VizSmoothing; 4] = [
+    VizSmoothing::Off,
+    VizSmoothing::Low,
+    VizSmoothing::Medium,
+    VizSmoothing::High,
+  ];
+
+  /// The factor on the time constants: 1 is today's look.
+  pub fn scale(self) -> f32 {
+    match self {
+      VizSmoothing::Off => 0.0,
+      VizSmoothing::Low => 0.35,
+      VizSmoothing::Medium => 1.0,
+      VizSmoothing::High => 1.8,
+    }
+  }
+
+  pub fn name(self) -> &'static str {
+    match self {
+      VizSmoothing::Off => "Off",
+      VizSmoothing::Low => "Low",
+      VizSmoothing::Medium => "Medium",
+      VizSmoothing::High => "High",
+    }
+  }
+}
+
 /// A field that reads as its default when the file holds something of another shape (an unknown
 /// page variant, a text where a size should be): one bad value must not reset the other settings.
 fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -84,6 +124,9 @@ settings! {
   lyrics_offset_ms: i64 = 0,
   /// The visualizer page's style.
   viz_style: VizStyle = VizStyle::Bars,
+  /// How calmly the visualizer follows the music.
+  #[serde(deserialize_with = "lenient")]
+  viz_smoothing: VizSmoothing = VizSmoothing::Medium,
   /// The name a guest joins a listening party with, remembered from the last join. The engine
   /// has no display name of its own (its terminal and web frontends ask for one each time).
   party_name: String = String::new(),
@@ -391,6 +434,31 @@ mod tests {
       assert_eq!(loaded.cover_cache_mb, 10, "{bad}");
       assert_eq!(loaded.viz_style, VizStyle::Glow, "{bad}");
       assert!(!dir.path().join("settings.yml.bad").exists(), "{bad}");
+    }
+  }
+
+  #[test]
+  fn the_smoothing_defaults_to_medium_round_trips_and_an_old_or_damaged_file_loads() {
+    assert_eq!(Settings::default().viz_smoothing, VizSmoothing::Medium);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(FILE), "cover_cache_mb: 10\n").unwrap();
+    assert_eq!(load(dir.path()).viz_smoothing, VizSmoothing::Medium);
+    std::fs::write(
+      dir.path().join(FILE),
+      "viz_smoothing: sideways\ncover_cache_mb: 10\n",
+    )
+    .unwrap();
+    let damaged = load(dir.path());
+    assert_eq!(
+      (damaged.viz_smoothing, damaged.cover_cache_mb),
+      (VizSmoothing::Medium, 10)
+    );
+    for each in VizSmoothing::ALL {
+      let dir = tempfile::tempdir().unwrap();
+      let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
+      handle.update(|s| s.viz_smoothing = each);
+      handle.wait_saved();
+      assert_eq!(load(dir.path()).viz_smoothing, each);
     }
   }
 

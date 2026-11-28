@@ -14,7 +14,7 @@ use super::link::Command;
 use super::model::{RowValue, SettingRow, Snapshot};
 use super::nav::Page;
 use super::pages::{lyrics_sync, lyrics_timing};
-use super::settings::{Colouring, VizStyle};
+use super::settings::{Colouring, VizSmoothing, VizStyle};
 use super::shell::BAR_HEIGHT;
 use super::soloist;
 use super::style::{self, Palette};
@@ -24,8 +24,8 @@ use super::widgets::{Icon, IconButton, Tone as ButtonTone};
 use crate::core::action::{Action, SettingInput};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-  self, pos2, vec2, Area, Color32, Context, Frame, Id, Margin, Order, Rect, RichText, ScrollArea,
-  Sense, Stroke, Ui,
+  self, pos2, vec2, Area, Color32, Context, Frame, Id, LayerId, Margin, Order, PointerButton,
+  Popup, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
 };
 
 /// `.sheet`: `width:min(440px,100%)`, padding 20 24 28, sliding in over 0.28 s.
@@ -48,6 +48,10 @@ pub struct State {
   probe: audio::Probe,
   /// The sheet's scroll goes back to the top on the next frame (it was just opened).
   to_top: bool,
+  /// A click that began beside the sheet while a list was open or the key field was edited:
+  /// it belongs to them, so its release does not close the sheet.
+  press_blocked: bool,
+  press_down: bool,
 }
 
 impl State {
@@ -98,6 +102,7 @@ pub struct Env<'a> {
   pub colouring: Colouring,
   pub lyrics_offset_ms: i64,
   pub viz_style: VizStyle,
+  pub smoothing: VizSmoothing,
   pub page: &'a Page,
   /// Which sources the theme had a palette for this frame.
   pub resolved: Resolved,
@@ -204,6 +209,9 @@ pub fn show(
     return out;
   }
   let screen = ctx.content_rect();
+  if state.open && outside_click(ctx, screen, state) {
+    out.close = true;
+  }
   let width = WIDTH.min(screen.width());
   // The sheet fills the area above the bottom bar (`.sheet` sits in the mock's stage).
   let height = screen.height() - BAR_HEIGHT;
@@ -215,7 +223,8 @@ pub fn show(
     spread: 0,
     color: Color32::from_black_alpha(0xaa),
   });
-  Area::new(Id::unique("prefs-sheet"))
+  let sheet_id = Id::unique("prefs-sheet");
+  Area::new(sheet_id)
     .order(Order::Middle)
     .fixed_pos(pos2(x, screen.top()))
     .constrain(false)
@@ -251,7 +260,31 @@ pub fn show(
         Stroke::new(1.0, palette.hairline),
       );
     });
+  // Clicking the scrim must not lift it over the sheet.
+  ctx.move_to_top(LayerId::new(Order::Middle, sheet_id));
   out
+}
+
+/// A window-sized layer under the sheet and over the window: a click that lands on it is a click
+/// beside the sheet, and the pages under it never see it. True when that click should close the
+/// sheet. It does not while a dropdown list was open at the start of the frame (the click is the
+/// list's own to close) or while the Soloist key field is being edited (the first click only
+/// leaves the field, as Escape does, so a typed key is not thrown away by a stray click). A press
+/// that began on the sheet (a slider drag) never counts: a click needs its press on the scrim.
+fn outside_click(ctx: &Context, screen: Rect, state: &mut State) -> bool {
+  let busy = Popup::is_any_open(ctx) || state.editing();
+  let scrim = Area::new(Id::unique("prefs-scrim"))
+    .order(Order::Middle)
+    .fixed_pos(screen.min)
+    .constrain(false)
+    .show(ctx, |ui| ui.allocate_rect(screen, Sense::click()));
+  // The state of the list and the field at the press: the press itself closes the list and takes
+  // the focus out of the field, before the release is seen.
+  if scrim.inner.is_pointer_button_down_on() && !state.press_down {
+    state.press_blocked = busy;
+  }
+  state.press_down = scrim.inner.is_pointer_button_down_on();
+  scrim.inner.clicked_by(PointerButton::Primary) && !state.press_blocked
 }
 
 fn content(
@@ -296,6 +329,7 @@ fn content(
   prefs::heading(ui, palette, "Appearance");
   colour_rows(ui, view, palette, env, &mut out.commands);
   viz_row(ui, palette, env, &mut out.commands);
+  smoothing_row(ui, palette, env, &mut out.commands);
   lyrics_row(ui, palette, env, &mut out.commands);
   if view.prefs.song_count.is_some() || view.prefs.discord.is_some() {
     prefs::heading(ui, palette, "Sharing");
@@ -460,6 +494,38 @@ fn viz_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command
       commands.push(viz_command(&raw));
     }
   });
+}
+
+/// How calmly the visualizer follows the music: lower is more reactive.
+fn smoothing_row(ui: &mut Ui, palette: &Palette, env: &Env, commands: &mut Vec<Command>) {
+  let options = VizSmoothing::ALL.map(|each| (each.name().to_owned(), each.name().to_owned()));
+  let width = prefs::segmented_width(ui, &options);
+  prefs::row(
+    ui,
+    palette,
+    "Visualizer smoothing",
+    "Lower is more reactive, higher is calmer.",
+    &[],
+    width,
+    |ui| {
+      let picked = prefs::segmented(
+        ui,
+        palette,
+        &options,
+        env.smoothing.name(),
+        true,
+        Id::unique("prefs-smoothing"),
+      );
+      if let Some(raw) = picked {
+        if let Some(each) = VizSmoothing::ALL
+          .into_iter()
+          .find(|each| each.name() == raw)
+        {
+          commands.push(Command::VizSmoothing(each));
+        }
+      }
+    },
+  );
 }
 
 /// The lyrics timing offset, as on the Lyrics page's sync menu: earlier, the value, later, Reset.
