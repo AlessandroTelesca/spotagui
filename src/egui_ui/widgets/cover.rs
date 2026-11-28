@@ -438,6 +438,12 @@ pub fn image_menu(ui: &Ui, palette: &Palette, rect: Rect, url: Option<&str>, nam
   }
 }
 
+/// A menu line over a card took this pass's click (see [`menu_took_click`]).
+pub fn note_menu_click(ctx: &Context) {
+  let pass = ctx.cumulative_pass_nr();
+  ctx.data_mut(|data| data.insert_temp(took_click_id(), pass));
+}
+
 fn took_click_id() -> Id {
   Id::unique("image-menu-took-click")
 }

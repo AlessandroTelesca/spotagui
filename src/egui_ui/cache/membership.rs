@@ -174,6 +174,16 @@ impl Membership {
     }
   }
 
+  /// The playlist is gone (deleted): the record forgets what it held.
+  pub fn forget(&self, playlist: &str) {
+    let mut inner = self.lock();
+    inner.sets.remove(playlist);
+    inner.used.retain(|held| held != playlist);
+    inner.priority.retain(|held| held != playlist);
+    inner.fresh.remove(playlist);
+    inner.dirty = true;
+  }
+
   /// The playlists the picker lists now: they are read before the others.
   pub fn want(&self, playlists: impl IntoIterator<Item = String>) {
     let mut inner = self.lock();

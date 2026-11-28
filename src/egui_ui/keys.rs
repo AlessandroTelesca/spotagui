@@ -281,6 +281,33 @@ pub const ENTRIES: &[Entry] = &[
     chips: &["Ctrl", "F"],
     binds: &[ctrl(Key::F, Cmd::FocusFilter, false)],
   },
+  // The list keys are read by the lists themselves while the pointer is over them
+  // (`widgets::select::select_all_pressed`, `widgets::clip::pressed`), so they have no `Bind`.
+  Entry {
+    what: "Select all tracks",
+    chips: &["Ctrl", "A"],
+    binds: &[],
+  },
+  Entry {
+    what: "Remove selected tracks",
+    chips: &["Del"],
+    binds: &[],
+  },
+  Entry {
+    what: "Copy selected tracks",
+    chips: &["Ctrl", "C"],
+    binds: &[],
+  },
+  Entry {
+    what: "Cut selected tracks",
+    chips: &["Ctrl", "X"],
+    binds: &[],
+  },
+  Entry {
+    what: "Paste tracks into a playlist",
+    chips: &["Ctrl", "V"],
+    binds: &[],
+  },
 ];
 
 /// The characters that ask for a command whatever key types them: `<` and `>` are Shift+`,` and

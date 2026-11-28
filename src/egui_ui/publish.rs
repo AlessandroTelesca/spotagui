@@ -395,6 +395,13 @@ impl Publisher {
   }
 
   /// Publishes what changed since the last call, and the playhead.
+  /// A playlist was deleted: its play time, mosaic and saved page go, and the views rebuild.
+  pub fn forget_playlist(&mut self, uri: &str) {
+    self.recents_moved |= self.recents.forget(uri);
+    self.mosaics_moved |= self.mosaics.forget(uri);
+    self.pages.remove(&PageKey::Playlist(uri.to_owned()));
+  }
+
   pub fn publish(&mut self, app: &App, now: Instant) {
     self.publish_views(app);
     self.publish_position(app, now);
@@ -846,7 +853,8 @@ fn show_known(
   true
 }
 
-/// A track the window already holds, by uri: the queues first, then the history.
+/// A track the window already holds, by uri: the queues first, then the history, then the
+/// tracks the engine saw playing lately.
 fn known_track(app: &App, uri: &str) -> Option<TrackInfo> {
   let spotify = app.queue.as_ref().into_iter().flat_map(|queue| {
     queue.queue.iter().filter_map(|item| match item {
@@ -864,6 +872,8 @@ fn known_track(app: &App, uri: &str) -> Option<TrackInfo> {
     .chain(history)
     .find(|track| track.uri.as_deref() == Some(uri))
     .cloned()
+    // Stepping back to a track just heard: the engine remembers the last few it saw playing.
+    .or_else(|| app.recent_played_track(uri))
 }
 
 /// What the playing context is called: a playlist by its name in the library, an album by the
@@ -1112,6 +1122,7 @@ fn queue_view(app: &App) -> QueueView {
     native: app.queue_view().1.clone(),
     manual: app.queue_manual_count(),
     loaded: app.queue.is_some(),
+    editable: app.spotify_queue_is_editable(),
   }
 }
 

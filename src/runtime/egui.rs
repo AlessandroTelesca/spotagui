@@ -580,6 +580,12 @@ async fn serve_until_quit(
             let _ = tx.send(MemberEvent::Removed { playlist, name, uris, done });
           });
         }
+        Some(Inbound::Call(egui_ui::link::Call::ForgetPlaylist { uri })) => {
+          shared.membership.forget(&uri);
+          publisher.forget_playlist(&uri);
+          let app = app.lock().await;
+          publisher.publish(&app, Instant::now());
+        }
         Some(Inbound::Call(call)) => {
           let mut app = app.lock().await;
           egui_ui::link::run_call(&mut app, call);

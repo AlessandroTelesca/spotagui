@@ -251,6 +251,13 @@ pub fn library_view(app: &App, before: &LibraryView) -> (LibraryView, bool) {
       .iter()
       .map(|playlist| playlist.uri.clone())
       .collect();
+    let me = app.user().as_ref().map(|user| user.id.as_str());
+    view.owned = app
+      .all_playlists()
+      .iter()
+      .filter(|playlist| me.is_some() && playlist.owner_id.as_deref() == me)
+      .map(|playlist| playlist.uri.clone())
+      .collect();
   }
   if !library.saved_albums.pages.is_empty() {
     let mut pages: Vec<_> = library.saved_albums.pages.iter().collect();

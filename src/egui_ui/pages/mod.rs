@@ -12,6 +12,7 @@ mod lyrics;
 pub(crate) mod name_dialog;
 mod omni;
 mod party;
+pub(crate) mod playlist_manage;
 pub mod strip;
 mod table;
 mod visualizer;
@@ -212,6 +213,16 @@ impl State {
   /// The back button and the mouse's back button.
   pub fn back(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
     if self.nav.back() {
+      self.arrive(view, at)
+    } else {
+      Vec::new()
+    }
+  }
+
+  /// A playlist was deleted: its pages leave the history, and when it was the open page the
+  /// window stands on the page before it.
+  pub fn forget_playlist(&mut self, uri: &str, view: &Snapshot, at: Instant) -> Vec<Command> {
+    if self.nav.forget_playlist(uri) {
       self.arrive(view, at)
     } else {
       Vec::new()
