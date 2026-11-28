@@ -470,23 +470,46 @@ fn scroll<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
   let mut area = ScrollArea::vertical()
     .id_salt(("page-scroll", key))
     .auto_shrink([false, false]);
-  if take_scroll_top(ui.ctx()) {
+  let top = take_scroll_top(ui.ctx());
+  if top {
     area = area.vertical_scroll_offset(0.0);
   }
-  area
-    .show(ui, |ui| {
-      ui.spacing_mut().item_spacing.y = 0.0;
-      egui::Frame::new()
-        .inner_margin(Margin {
-          left: SIDE,
-          right: SIDE,
-          top: 6,
-          bottom: 28,
-        })
-        .show(ui, add)
-        .inner
-    })
-    .inner
+  let ctx = ui.ctx().clone();
+  let id = Id::unique(("page-scroll-tween", key));
+  // A request to jump to the top is not overridden by a glide of the tween.
+  let area = if top {
+    area
+  } else {
+    crate::egui_ui::pagescroll::pre(&ctx, id, area)
+  };
+  let out = area.show(ui, |ui| {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::Frame::new()
+      .inner_margin(Margin {
+        left: SIDE,
+        right: SIDE,
+        top: 6,
+        bottom: 28,
+      })
+      .show(ui, add)
+      .inner
+  });
+  let offset = out.state.clamped_offset().y;
+  let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
+  let grid = crate::egui_ui::pagescroll::take_table(&ctx)
+    .map(|t| crate::egui_ui::pagescroll::page_grid(t, out.inner_rect.top(), offset));
+  crate::egui_ui::pagescroll::after(
+    &ctx,
+    crate::egui_ui::pagescroll::Spec {
+      key: id,
+      page: true,
+      grid,
+    },
+    out.inner_rect,
+    offset,
+    max,
+  );
+  out.inner
 }
 
 /// `h2.sh`: a section heading.

@@ -25,6 +25,7 @@ mod now;
 mod offline;
 mod onboarding;
 mod pages;
+mod pagescroll;
 mod prefs;
 pub mod publish;
 mod remember;

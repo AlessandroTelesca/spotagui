@@ -442,6 +442,7 @@ pub fn show(
     left_width(ui.ctx().content_rect().width())
   };
   scroll::gate(ui.ctx(), &mut state.scroll, left_edge);
+  crate::egui_ui::pagescroll::take_keys(ui.ctx());
   // The keys go first, so a widget that still holds the focus never also acts on them.
   for cmd in keys::poll(ui.ctx(), state.typing) {
     state.run(cmd, view, at, ui.ctx(), &mut commands);

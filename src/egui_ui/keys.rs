@@ -282,7 +282,18 @@ pub const ENTRIES: &[Entry] = &[
     binds: &[ctrl(Key::F, Cmd::FocusFilter, false)],
   },
   // The list keys are read by the lists themselves while the pointer is over them
-  // (`widgets::select::select_all_pressed`, `widgets::clip::pressed`), so they have no `Bind`.
+  // (`widgets::select::select_all_pressed`, `widgets::clip::pressed`; the page keys by
+  // `pagescroll::take_keys`), so they have no `Bind`.
+  Entry {
+    what: "Scroll a page up / down",
+    chips: &["PgUp", "PgDn"],
+    binds: &[],
+  },
+  Entry {
+    what: "Jump to the top / bottom",
+    chips: &["Home", "End"],
+    binds: &[],
+  },
   Entry {
     what: "Select all tracks",
     chips: &["Ctrl", "A"],

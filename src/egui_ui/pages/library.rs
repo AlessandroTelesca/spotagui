@@ -383,10 +383,18 @@ pub fn show(
   let mut area = ScrollArea::vertical()
     .id_salt(("library-scroll", state.section.label()))
     .auto_shrink([false, false]);
-  if super::take_scroll_top(ui.ctx()) {
+  let scrolled_top = super::take_scroll_top(ui.ctx());
+  if scrolled_top {
     area = area.vertical_scroll_offset(0.0);
   }
-  area.show_rows(ui, grid.row_height(), rows, |ui, range| {
+  let ctx = ui.ctx().clone();
+  let tween = Id::unique(("library-scroll-tween", state.section.label()));
+  let area = if scrolled_top {
+    area
+  } else {
+    crate::egui_ui::pagescroll::pre(&ctx, tween, area)
+  };
+  let shown = area.show_rows(ui, grid.row_height(), rows, |ui, range| {
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::Frame::new()
       .inner_margin(Margin {
@@ -447,6 +455,20 @@ pub fn show(
       &mut state.asked_at,
     ));
   });
+  // PageUp / PageDown / Home / End move the grid; its rows are not snapped (cards, not a table).
+  let offset = shown.state.clamped_offset().y;
+  let max = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+  crate::egui_ui::pagescroll::after(
+    &ctx,
+    crate::egui_ui::pagescroll::Spec {
+      key: tween,
+      page: true,
+      grid: None,
+    },
+    shown.inner_rect,
+    offset,
+    max,
+  );
   if let Some(folder) = opened_folder {
     state.folders.push(folder);
   }

@@ -795,6 +795,14 @@ pub fn show(
   let (head, _) = ui.allocate_exact_size(vec2(width, head_height), Sense::hover());
   let count = props.shown.len();
   let top = head.bottom();
+  crate::egui_ui::pagescroll::note_table(
+    ui.ctx(),
+    crate::egui_ui::pagescroll::TableGrid {
+      rows_top: top,
+      row: ROW,
+      head: head_height,
+    },
+  );
   let clip = ui.clip_rect();
   // The rows in view, one more each side so a scroll never shows an unbuilt edge.
   let first = (((clip.top() - top) / ROW).floor().max(0.0) as usize).min(count);

@@ -825,21 +825,31 @@ pub(super) fn list(
   let own = ui.available_rect_before_wrap();
   let mut list = ui.new_child(UiBuilder::new().max_rect(own.expand2(vec2(GUTTER, 0.0))));
   thumb_style(&mut list);
-  ScrollArea::vertical()
-    .id_salt(salt)
-    .auto_shrink([false, false])
-    .content_margin(Margin {
-      left: GUTTER as i8,
-      right: GUTTER as i8,
-      top: 0,
-      bottom: END_PADDING,
-    })
-    .show_rows(&mut list, ROW_HEIGHT, len, |ui, range| {
-      ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-      for i in range {
-        row(ui, i);
-      }
-    });
+  let ctx = list.ctx().clone();
+  crate::egui_ui::pagescroll::run(
+    &ctx,
+    Id::unique(("list-scroll-tween", salt)),
+    false,
+    Some((ROW_HEIGHT, 0.0)),
+    false,
+    ScrollArea::vertical()
+      .id_salt(salt)
+      .auto_shrink([false, false])
+      .content_margin(Margin {
+        left: GUTTER as i8,
+        right: GUTTER as i8,
+        top: 0,
+        bottom: END_PADDING,
+      }),
+    |area| {
+      area.show_rows(&mut list, ROW_HEIGHT, len, |ui, range| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        for i in range {
+          row(ui, i);
+        }
+      })
+    },
+  );
   ui.allocate_rect(own, Sense::hover());
 }
 
