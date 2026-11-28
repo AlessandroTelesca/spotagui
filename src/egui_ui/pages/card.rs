@@ -14,8 +14,12 @@ use eframe::egui::{
 };
 
 /// What a card was asked to do this frame.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Out {
+  /// The tile's resting rectangle (what a reorder drag measures the pointer against).
+  pub rect: Option<Rect>,
+  /// A drag of the tile itself began this frame.
+  pub drag_started: bool,
   pub open: bool,
   pub play: bool,
   /// Tracks were dropped on the card (the card accepted them: see `tile`'s `takes_tracks`).
@@ -127,7 +131,7 @@ pub fn tile(
   }
   let round = card.kind == CardKind::Artist;
   let id = Id::unique(("tile", &card.uri, &card.name));
-  let response = ui.interact(rect, id, Sense::click());
+  let response = ui.interact(rect, id, Sense::click_and_drag());
   let hovered = ui.rect_contains_pointer(rect);
   let lift = ui
     .ctx()
@@ -178,6 +182,8 @@ pub fn tile(
     open: response.clicked() && !menu_took_click(ui.ctx()),
     play: false,
     dropped: false,
+    rect: Some(rect),
+    drag_started: response.drag_started(),
   };
   if card.kind == CardKind::Folder {
     out.open |= dnd::dwell(ui.ctx(), &response);
@@ -447,6 +453,8 @@ pub fn wide(
     open: response.clicked() && !menu_took_click(ui.ctx()),
     play: false,
     dropped: false,
+    rect: None,
+    drag_started: false,
   };
   let button = Rect::from_center_size(
     pos2(rect.right() - 12.0 - 19.0, rect.center().y),

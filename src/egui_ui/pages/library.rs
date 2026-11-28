@@ -5,6 +5,7 @@
 
 use super::card::{self, Grid, Tile};
 use super::home::push_pick;
+use super::library_order::{self, Dragged, Spot};
 use super::name_dialog::{Answer, NameDialog};
 use super::{quiet, Pick, SIDE};
 use crate::core::action::{Action, ListTarget};
@@ -62,6 +63,9 @@ pub enum Sort {
   /// The engine's order: pinned first, then the sidebar's.
   #[default]
   Library,
+  /// The rootlist's own order, folders where they are (no pinned or folders-first grouping):
+  /// the one order whose cards can be dragged into a new place. Playlists only.
+  Custom,
   Name,
   /// The playlists played most recently first (only the playlists section has it).
   Recent,
@@ -206,7 +210,8 @@ pub fn visible<'a>(
     });
   }
   // Albums, artists and podcasts have no play times here.
-  let sort = if section == Section::Playlists || order.sort != Sort::Recent {
+  let sort = if section == Section::Playlists || !matches!(order.sort, Sort::Recent | Sort::Custom)
+  {
     order.sort
   } else {
     Sort::Library
@@ -225,6 +230,9 @@ pub fn arrange<'a>(
   use std::cmp::Reverse;
   // Stable: with the engine's order every key but the group ties.
   cards.sort_by_cached_key(|card| {
+    if order.sort == Sort::Custom {
+      return (0u8, Reverse(0u64), String::new());
+    }
     let folder = card.kind == CardKind::Folder;
     let name = card.name.to_lowercase();
     if folder && order.folders_first {
@@ -232,7 +240,7 @@ pub fn arrange<'a>(
     }
     let group = if card.pinned && !folder { 1 } else { 2 };
     match order.sort {
-      Sort::Library => (group, Reverse(0), String::new()),
+      Sort::Library | Sort::Custom => (group, Reverse(0), String::new()),
       Sort::Name => (group, Reverse(0), name),
       Sort::Recent => (
         group,
@@ -362,6 +370,16 @@ pub fn show(
   let grid = Grid::new(grid_width(page_width, spacing), Tile::Grid);
   let rows = grid.rows(cards.len());
   let mut opened_folder = None;
+  // Custom order: the cards can be dragged into a new place (see `library_order`).
+  let can_drag = state.section == Section::Playlists && state.filter.trim().is_empty();
+  let reorder = can_drag && state.sort == Sort::Custom;
+  let uris: Vec<String> = cards.iter().map(|card| card.uri.clone()).collect();
+  let level_uri = state.folders.last().cloned();
+  let dragged = reorder
+    .then(|| egui::DragAndDrop::payload::<Dragged>(ui.ctx()))
+    .flatten();
+  let pointer = ui.input(|input| input.pointer.latest_pos());
+  let mut hot: Option<(Spot, usize, egui::Rect)> = None;
   let mut area = ScrollArea::vertical()
     .id_salt(("library-scroll", state.section.label()))
     .auto_shrink([false, false]);
@@ -391,6 +409,28 @@ pub fn show(
                 commands.extend(dnd::add_checked(ui.ctx(), &tracks, &card.uri, &card.name));
               }
             }
+            if out.drag_started && can_drag && card.kind != CardKind::Album {
+              if reorder {
+                egui::DragAndDrop::set_payload(
+                  ui.ctx(),
+                  Dragged {
+                    uri: card.uri.clone(),
+                    name: card.name.clone(),
+                  },
+                );
+              } else {
+                commands.push(Command::Notice(Box::new(crate::egui_ui::toast::Notice {
+                  text: "Switch to Custom order to rearrange".to_owned(),
+                  action: None,
+                })));
+              }
+            }
+            if let (Some(_), Some(at), Some(rect)) = (&dragged, pointer, out.rect) {
+              let folder = card.kind == CardKind::Folder;
+              if let Some(spot) = library_order::spot(rect, at, index, folder) {
+                hot = Some((spot, index, rect));
+              }
+            }
             if card.kind == CardKind::Folder && out.open {
               opened_folder = Some(card.uri.clone());
             } else {
@@ -410,6 +450,79 @@ pub fn show(
   if let Some(folder) = opened_folder {
     state.folders.push(folder);
   }
+  if let Some(item) = dragged {
+    drag_feedback(
+      ui,
+      palette,
+      &item,
+      hot,
+      &uris,
+      level_uri.as_deref(),
+      commands,
+    );
+  }
+}
+
+/// While a card is dragged: the insertion line or the folder highlight at the hot spot, the
+/// label at the pointer, and on release the move.
+fn drag_feedback(
+  ui: &mut Ui,
+  palette: &Palette,
+  item: &Dragged,
+  hot: Option<(Spot, usize, egui::Rect)>,
+  uris: &[String],
+  level: Option<&str>,
+  commands: &mut Vec<Command>,
+) {
+  let ctx = ui.ctx().clone();
+  let target = hot.and_then(|(spot, index, rect)| {
+    library_order::plan(uris, &item.uri, spot, level).map(|moved| (spot, index, rect, moved))
+  });
+  if let Some((spot, index, rect, _)) = &target {
+    let painter = ui.painter();
+    match spot {
+      Spot::Into(_) => {
+        painter.rect_stroke(
+          rect.shrink(2.0),
+          12.0,
+          egui::Stroke::new(2.0, palette.accent),
+          egui::StrokeKind::Inside,
+        );
+      }
+      Spot::Gap(n) => {
+        let x = if n == index {
+          rect.left() - 7.0
+        } else {
+          rect.right() + 7.0
+        };
+        painter.line_segment(
+          [
+            egui::pos2(x, rect.top()),
+            egui::pos2(x, rect.top() + rect.width()),
+          ],
+          egui::Stroke::new(3.0, palette.accent),
+        );
+      }
+    }
+  }
+  if let Some(at) = ctx.input(|input| input.pointer.latest_pos()) {
+    egui::Area::new(Id::unique("library-drag-ghost"))
+      .order(egui::Order::Tooltip)
+      .fixed_pos(at + egui::vec2(14.0, 14.0))
+      .interactable(false)
+      .show(&ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+          ui.label(RichText::new(&item.name).font(crate::egui_ui::style::semibold(13.0)));
+        });
+      });
+  }
+  if ctx.input(|input| input.pointer.any_released()) {
+    if let Some((_, _, _, (before, into))) = target {
+      commands.push(library_order::command(&item.uri, before, into));
+    }
+    egui::DragAndDrop::clear_payload(&ctx);
+  }
+  ctx.request_repaint();
 }
 
 /// The width the card grid may fill: the page less its side gutters and the scroll bar's room.
@@ -498,6 +611,9 @@ const FOLDERS_FIRST: &str = "folders-first";
 /// The sort menu: the sorts the section has, and (for playlists) the "Folders first" switch.
 fn sort_options(section: Section, folders_first: bool) -> Vec<(String, String)> {
   let mut options = vec![("library".to_owned(), "Library order".to_owned())];
+  if section == Section::Playlists {
+    options.push(("custom".to_owned(), "Custom order".to_owned()));
+  }
   options.push(("name".to_owned(), "Name".to_owned()));
   if section == Section::Playlists {
     options.push(("recent".to_owned(), "Recently played".to_owned()));
@@ -625,6 +741,7 @@ fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut
     let sorts = sort_options(state.section, state.folders_first);
     let current = match state.sort {
       Sort::Name => "name",
+      Sort::Custom if state.section == Section::Playlists => "custom",
       Sort::Recent if state.section == Section::Playlists => "recent",
       _ => "library",
     };
@@ -641,6 +758,7 @@ fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut
       // The window sets the state and saves the setting when it runs the command.
       Some(FOLDERS_FIRST) => commands.push(Command::FoldersFirst(!state.folders_first)),
       Some("name") => state.sort = Sort::Name,
+      Some("custom") => state.sort = Sort::Custom,
       Some("recent") => state.sort = Sort::Recent,
       Some(_) => state.sort = Sort::Library,
       None => {}
@@ -969,14 +1087,40 @@ mod tests {
   fn the_sort_menu_offers_recently_played_and_the_folders_switch_for_playlists_only() {
     let playlists = sort_options(Section::Playlists, true);
     let ids: Vec<&str> = playlists.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, ["library", "name", "recent", FOLDERS_FIRST]);
-    assert_eq!(playlists[3].1, "Folders first: on");
+    assert_eq!(ids, ["library", "custom", "name", "recent", FOLDERS_FIRST]);
+    assert_eq!(playlists[4].1, "Folders first: on");
     assert_eq!(
-      sort_options(Section::Playlists, false)[3].1,
+      sort_options(Section::Playlists, false)[4].1,
       "Folders first: off"
     );
     assert_eq!(sort_options(Section::Albums, true).len(), 2);
     assert!(State::default().folders_first, "on by default");
+  }
+
+  #[test]
+  fn custom_order_keeps_the_engines_order_whatever_is_pinned_or_a_folder() {
+    let mk = |kind, name: &str, pinned| Card {
+      kind,
+      uri: name.into(),
+      name: name.into(),
+      sub: String::new(),
+      image_url: None,
+      pinned,
+    };
+    let cards = [
+      mk(CardKind::Playlist, "b", false),
+      mk(CardKind::Folder, "a", false),
+      mk(CardKind::Playlist, "c", true),
+    ];
+    let custom = Order {
+      sort: Sort::Custom,
+      folders_first: true,
+    };
+    let out = arrange(cards.iter().collect(), custom, &Default::default());
+    assert_eq!(
+      out.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+      ["b", "a", "c"]
+    );
   }
 
   #[test]

@@ -9,6 +9,7 @@ mod collection;
 pub mod fullscreen;
 mod home;
 mod library;
+pub(crate) mod library_order;
 mod lyrics;
 pub(crate) mod name_dialog;
 mod omni;

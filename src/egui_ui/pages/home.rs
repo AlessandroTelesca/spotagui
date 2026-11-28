@@ -158,6 +158,8 @@ mod tests {
         open: true,
         play: true,
         dropped: false,
+        rect: None,
+        drag_started: false,
       },
       &card,
       &mut picks,

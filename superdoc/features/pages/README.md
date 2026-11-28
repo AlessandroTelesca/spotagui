@@ -25,3 +25,4 @@ The pages of spotagui's content area (`src/egui_ui/pages/`, plus the context men
 - Pages scroll in a `scroll` area with 20 px side insets (`SIDE`); every grid is nested vertical/horizontal boxes, never hand-placed positions.
 - A page's saved snapshot is shown stale until the engine answers (`Snapshot.stale`, `Snapshot.cached`); the [strip](strip.md)'s dot says so.
 - [card-menu.md](card-menu.md) — the right-click menu of cover cards: play, shuffle, save/follow, copy link, move a playlist to a folder.
+- [library-ordering.md](library-ordering.md) — Custom order and dragging playlists and folders into place.
