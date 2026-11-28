@@ -64,3 +64,7 @@ thumbnail keeps the song menu and has "Show cover" in it (`menu/mod.rs:Entry::Sh
 
 - [Collection page](collection.md), [Artist page](artist.md), [Context menu](context-menu.md)
 - [Architecture overview](../../architecture/overview.md) for `Command` and the snapshot views
+
+## Added column
+
+Playlist tables carry an "Added" column (when the engine knows the dates and the table is 840 wide or more): relative for the last month, then a short date; sortable like the others. Details and why: [track-info.md](track-info.md).

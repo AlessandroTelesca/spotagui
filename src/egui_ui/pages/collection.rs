@@ -111,6 +111,8 @@ pub struct State {
   shown: Shown,
   /// The row count the next page was last asked for, so one length asks once.
   asked_at: usize,
+  /// The album footer asked for its first track's details (once per page).
+  footer_asked: bool,
   popup: Option<Popup>,
   /// The "Rename playlist" dialog while it is open.
   renaming: Option<NameDialog>,
@@ -128,21 +130,38 @@ pub struct State {
 #[derive(Default)]
 struct Shown {
   view: Option<Arc<CollectionView>>,
+  /// The dates the rows were ordered with (the engine's, by playlist position).
+  info: Option<Arc<crate::egui_ui::model::InfoView>>,
   sort: Sort,
   filter: String,
   rows: Vec<usize>,
 }
 
 impl Shown {
-  fn rows(&mut self, view: &Arc<CollectionView>, sort: Sort, filter: &str) -> &[usize] {
+  fn rows(
+    &mut self,
+    view: &Arc<CollectionView>,
+    info: &Arc<crate::egui_ui::model::InfoView>,
+    sort: Sort,
+    filter: &str,
+  ) -> &[usize] {
+    // The dates only matter to a sort by them: any other order keeps its rows when they arrive.
+    let dated = sort.column == table::Column::Added;
     let same = self
       .view
       .as_ref()
       .is_some_and(|held| Arc::ptr_eq(held, view))
+      && (!dated
+        || self
+          .info
+          .as_ref()
+          .is_some_and(|held| Arc::ptr_eq(held, info)))
       && self.sort == sort
       && self.filter == filter;
     if !same {
-      self.rows = table::order(view, sort, filter);
+      let added = table::added_dates(view, info);
+      self.rows = table::order(view, sort, filter, &added);
+      self.info = Some(Arc::clone(info));
       self.view = Some(Arc::clone(view));
       self.sort = sort;
       self.filter = filter.to_owned();
@@ -438,7 +457,9 @@ pub fn show(
     if state.shown.filter != state.filter {
       select::with(ui.ctx(), |selection| selection.clear());
     }
-    let shown = state.shown.rows(view, state.sort, &state.filter);
+    let shown = state
+      .shown
+      .rows(view, &snapshot.info, state.sort, &state.filter);
     let artist = view.kind == Kind::Artist;
     let filtering = !state.filter.trim().is_empty();
     if shown.is_empty() {
@@ -482,9 +503,11 @@ pub fn show(
       // Delete, Ctrl+C, Ctrl+X, Ctrl+V over the page act on the selected rows.
       let keys =
         crate::egui_ui::widgets::clip::pressed(ui.ctx(), ui.rect_contains_pointer(ui.clip_rect()));
+      let added = table::added_dates(view, &snapshot.info);
       let props = table::Props {
         view,
         shown,
+        added: &added,
         sort: state.sort,
         liked: &snapshot.liked,
         // A snapshot from disk carries the hearts of when it was saved; the engine's own
@@ -580,9 +603,68 @@ pub fn show(
     if view.kind == Kind::Artist {
       super::artist::sections(ui, palette, covers, view, &mut state.shelves_open, picks);
     }
+    if view.kind == Kind::Album {
+      album_footer(
+        ui,
+        palette,
+        snapshot,
+        view,
+        &mut state.footer_asked,
+        commands,
+      );
+    }
     popups(ui, palette, snapshot, view, state, commands);
     rename_dialog(ui.ctx(), palette, view, state, commands);
   });
+}
+
+/// The small footer under an album's tracks: release date, label and copyright lines. Spotify
+/// gives them with a track's details, so the page asks for the first track's once and shows the
+/// lines when they arrive.
+fn album_footer(
+  ui: &mut Ui,
+  palette: &Palette,
+  snapshot: &Snapshot,
+  view: &CollectionView,
+  asked: &mut bool,
+  commands: &mut Vec<Command>,
+) {
+  let Some(uri) = view
+    .tracks
+    .iter()
+    .filter_map(|track| track.uri.as_deref())
+    .find(|uri| uri.starts_with("spotify:track:"))
+  else {
+    return;
+  };
+  let Some(details) = snapshot.info.details_of(uri) else {
+    if !std::mem::replace(asked, true) {
+      commands.push(Command::Call(crate::egui_ui::link::Call::TrackDetails {
+        uri: uri.to_owned(),
+      }));
+    }
+    return;
+  };
+  let lines = super::track_info::album_footer(details);
+  if lines.is_empty() {
+    return;
+  }
+  ui.add_space(18.0);
+  for (n, line) in lines.iter().enumerate() {
+    ui.add(
+      egui::Label::new(
+        RichText::new(line)
+          .font(style::regular(if n == 0 { 12.5 } else { 11.5 }))
+          .color(if n == 0 {
+            palette.text_2
+          } else {
+            palette.text_3
+          }),
+      )
+      .wrap(),
+    );
+  }
+  ui.add_space(12.0);
 }
 
 /// Under this page width (a window of about 480 less the page's gutters) the hero stacks its

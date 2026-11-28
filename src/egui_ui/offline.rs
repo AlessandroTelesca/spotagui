@@ -361,6 +361,11 @@ pub fn seed(snapshot: &mut Snapshot) {
   let value = std::env::var(LYRICS_ENV).unwrap_or_default();
   let flags: Vec<&str> = value.split(',').map(str::trim).collect();
   seed_lyrics(snapshot, &flags, Instant::now());
+  {
+    let info = Arc::make_mut(&mut snapshot.info);
+    info.added_for = Some("spotify:playlist:pl0".to_owned());
+    info.added = demo::added_dates(chrono::Utc::now());
+  }
   let party = std::env::var(PARTY_ENV).unwrap_or_default();
   snapshot.party = Arc::new(demo_party(party.trim()));
 }

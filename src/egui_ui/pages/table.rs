@@ -11,7 +11,7 @@ use crate::egui_ui::glyphs;
 use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
-use crate::egui_ui::model::{Card, CollectionView, Kind, LibraryView, Line};
+use crate::egui_ui::model::{Card, CollectionView, InfoView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::clip::{self, Keyed, Press};
 use crate::egui_ui::widgets::reorder;
@@ -56,6 +56,8 @@ pub enum Column {
   Number,
   Title,
   Album,
+  /// When the track was added to the playlist (playlist pages only).
+  Added,
   Time,
 }
 
@@ -112,7 +114,7 @@ fn matches(line: &Line, terms: &[String]) -> bool {
 
 /// The indices of the rows to show, in the order to show them: those whose title, artists or
 /// album hold every word of `query`, ordered by `sort`.
-pub fn order(view: &CollectionView, sort: Sort, query: &str) -> Vec<usize> {
+pub fn order(view: &CollectionView, sort: Sort, query: &str, added: &[Option<&str>]) -> Vec<usize> {
   let terms = terms(query);
   let mut rows: Vec<usize> = (0..view.len())
     .filter(|&index| {
@@ -129,6 +131,11 @@ pub fn order(view: &CollectionView, sort: Sort, query: &str) -> Vec<usize> {
     Column::Number => {}
     Column::Title => rows.sort_by_cached_key(|&index| text(index, false)),
     Column::Album => rows.sort_by_cached_key(|&index| text(index, true)),
+    // RFC 3339 UTC stamps sort as text; a row with no date goes last when ascending.
+    Column::Added => rows.sort_by_key(|&index| {
+      let at = added.get(index).copied().flatten();
+      (at.is_none(), at.unwrap_or("").to_owned())
+    }),
     Column::Time => rows.sort_by_key(|&index| view.line(index).map_or(0, |l| l.duration_ms)),
   }
   if !sort.ascending {
@@ -332,6 +339,49 @@ pub fn duration_text(ms: u64) -> String {
   }
 }
 
+/// A list at least this wide has room for the Added column.
+const ADDED_MIN: f32 = 840.0;
+/// The Added column's width.
+const ADDED_W: f32 = 104.0;
+
+/// The added-on stamps of a playlist's rows (parallel to `view.tracks`): what the engine read for
+/// this very playlist, by each row's position in it. Empty when the page is not that playlist or
+/// no date is known.
+pub fn added_dates<'a>(view: &CollectionView, info: &'a InfoView) -> Vec<Option<&'a str>> {
+  if view.kind != Kind::Playlist || info.added_for.as_deref() != Some(view.key.as_str()) {
+    return Vec::new();
+  }
+  let Some(positions) = view.positions.as_ref() else {
+    return Vec::new();
+  };
+  let dates: Vec<Option<&str>> = positions
+    .iter()
+    .map(|position| info.added.get(position).map(String::as_str))
+    .collect();
+  if dates.iter().any(Option::is_some) {
+    dates
+  } else {
+    Vec::new()
+  }
+}
+
+/// "today", "3 days ago", "2 weeks ago" for the last month, then "12 Mar 2024"; empty for text
+/// that is no RFC 3339 stamp.
+pub fn added_text(stamp: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+  let Ok(at) = chrono::DateTime::parse_from_rfc3339(stamp) else {
+    return String::new();
+  };
+  let at = at.with_timezone(&chrono::Utc);
+  let days = (now.date_naive() - at.date_naive()).num_days();
+  match days {
+    ..=0 => "today".to_owned(),
+    1 => "yesterday".to_owned(),
+    2..=13 => format!("{days} days ago"),
+    14..=30 => format!("{} weeks ago", days / 7),
+    _ => at.format("%-d %b %Y").to_string(),
+  }
+}
+
 /// The number column's width for a list of `rows`: room for its digits (two at least, so the
 /// play triangle fits) and no more, fixed for the whole list.
 fn number_width(rows: usize) -> f32 {
@@ -354,6 +404,8 @@ pub fn row_number(view: &CollectionView, index: usize, at: usize) -> usize {
 struct Cols {
   number: f32,
   album: bool,
+  /// The Added column's width; 0 when it is not shown.
+  added: f32,
   time: f32,
   actions: f32,
 }
@@ -363,6 +415,7 @@ struct Cells {
   number: Rect,
   title: Rect,
   album: Option<Rect>,
+  added: Option<Rect>,
   time: Rect,
   actions: Rect,
 }
@@ -374,6 +427,7 @@ impl Cols {
       Cols {
         number,
         album,
+        added: 0.0,
         time: 52.0,
         actions: ICON * actions as f32,
       }
@@ -382,10 +436,19 @@ impl Cols {
       Cols {
         number,
         album: false,
+        added: 0.0,
         time: 48.0,
         actions: ICON,
       }
     }
+  }
+
+  /// Gives the table the Added column when `has` it and the table is wide enough.
+  fn with_added(mut self, width: f32, has: bool) -> Cols {
+    if has && width >= ADDED_MIN {
+      self.added = ADDED_W;
+    }
+    self
   }
 
   /// `grid-template-columns: number minmax(0,2fr) minmax(0,1.2fr) time actions`, gap 10, padding 0 10.
@@ -397,8 +460,14 @@ impl Cols {
       pos2(actions.left() - GAP - self.time, row.top()),
       pos2(actions.left() - GAP, row.bottom()),
     );
+    let added = (self.added > 0.0).then(|| {
+      Rect::from_min_max(
+        pos2(time.left() - GAP - self.added, row.top()),
+        pos2(time.left() - GAP, row.bottom()),
+      )
+    });
     let from = number.right() + GAP;
-    let to = time.left() - GAP;
+    let to = added.map_or(time.left(), |cell| cell.left()) - GAP;
     let flexible = (to - from).max(0.0);
     let (title, album) = if self.album {
       let share = (flexible - GAP).max(0.0);
@@ -420,6 +489,7 @@ impl Cols {
       number,
       title,
       album,
+      added,
       time,
       actions,
     }
@@ -448,6 +518,9 @@ pub struct Props<'a> {
   pub menu_key: bool,
   /// Ctrl+A went down over the page: every row shown is selected.
   pub select_all: bool,
+  /// When each row (by index into the view) was added to the playlist, from the engine; empty
+  /// when unknown, which leaves out the Added column.
+  pub added: &'a [Option<&'a str>],
   /// The list keys that went down over the page (Delete, Ctrl+C, Ctrl+X, Ctrl+V), see [`keyed`].
   pub keys: &'a [clip::Press],
   /// The table is an own playlist in its own order with no filter: dragged rows show where they
@@ -715,7 +788,8 @@ pub fn show(
     view.kind != Kind::Album && view.kind != Kind::Artist,
     actions,
     rows,
-  );
+  )
+  .with_added(width, !props.added.is_empty());
   let headed = has_header(view.kind);
   let head_height = if headed { HEAD } else { 0.0 };
   let (head, _) = ui.allocate_exact_size(vec2(width, head_height), Sense::hover());
@@ -979,6 +1053,24 @@ fn row(
       album,
       0.0,
       line.album,
+      style::regular(13.0),
+      palette.text_2,
+      Align::Min,
+    );
+  }
+  if let Some(cell) = cells.added {
+    let shown = props
+      .added
+      .get(index)
+      .copied()
+      .flatten()
+      .map(|stamp| added_text(stamp, chrono::Utc::now()))
+      .unwrap_or_default();
+    text(
+      ui,
+      cell,
+      0.0,
+      &shown,
       style::regular(13.0),
       palette.text_2,
       Align::Min,
@@ -1306,7 +1398,10 @@ fn head_row(ui: &mut Ui, palette: &Palette, props: &Props, cols: &Cols, rect: Re
     };
     (Column::Album, label, cell, Align::Min)
   });
-  for (column, label, cell, align) in headers.into_iter().chain(album) {
+  let added = cells
+    .added
+    .map(|cell| (Column::Added, "Added", cell, Align::Min));
+  for (column, label, cell, align) in headers.into_iter().chain(album).chain(added) {
     // The whole cell clicks; the arrow sits after the label (before it, right aligned).
     let id = props.id.with(("head", label));
     let response = ui.interact(cell, id, Sense::click());
@@ -1479,7 +1574,7 @@ mod tests {
   #[test]
   fn sorting_by_a_column_orders_the_rows_and_a_second_click_reverses_them() {
     let view = sample();
-    let by = |column, ascending| order(&view, Sort { column, ascending }, "");
+    let by = |column, ascending| order(&view, Sort { column, ascending }, "", &[]);
     assert_eq!(by(Column::Number, true), [0, 1, 2]);
     assert_eq!(by(Column::Number, false), [2, 1, 0]);
     // Case does not matter: alpha, Bravo, Charlie.
@@ -1495,7 +1590,7 @@ mod tests {
   #[test]
   fn filtering_keeps_the_rows_holding_every_word_in_the_title_artists_or_album() {
     let view = sample();
-    let shown = |query| order(&view, Sort::default(), query);
+    let shown = |query| order(&view, Sort::default(), query, &[]);
     assert_eq!(shown(""), [0, 1, 2]);
     assert_eq!(shown("OKU"), [0, 2]);
     assert_eq!(shown("oku mid"), [2]);
@@ -1506,13 +1601,13 @@ mod tests {
       column: Column::Time,
       ascending: false,
     };
-    assert_eq!(order(&view, by_time, "oku"), [2, 0]);
+    assert_eq!(order(&view, by_time, "oku", &[]), [2, 0]);
   }
 
   #[test]
   fn double_clicking_a_row_of_an_untouched_playlist_plays_it_inside_its_context() {
     let view = sample();
-    let shown = order(&view, Sort::default(), "");
+    let shown = order(&view, Sort::default(), "", &[]);
     let track = view.tracks[1].uri.clone().unwrap();
     assert_eq!(
       only(play(&view, &shown, 1, false)),
@@ -1533,6 +1628,7 @@ mod tests {
         ascending: true,
       },
       "",
+      &[],
     );
     let uris: Vec<String> = shown
       .iter()
@@ -1727,6 +1823,116 @@ mod tests {
     assert_eq!(duration_text(0), "0:00");
   }
 
+  fn at(stamp: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(stamp)
+      .unwrap()
+      .with_timezone(&chrono::Utc)
+  }
+
+  #[test]
+  fn an_added_date_is_relative_for_a_month_and_a_short_date_after() {
+    let now = at("2026-11-28T12:00:00Z");
+    assert_eq!(added_text("2026-11-28T03:00:00Z", now), "today");
+    assert_eq!(added_text("2026-11-27T23:59:00Z", now), "yesterday");
+    assert_eq!(added_text("2026-11-25T08:00:00Z", now), "3 days ago");
+    assert_eq!(added_text("2026-11-14T08:00:00Z", now), "2 weeks ago");
+    assert_eq!(added_text("2026-10-29T08:00:00Z", now), "4 weeks ago");
+    assert_eq!(added_text("2026-10-20T08:00:00Z", now), "20 Oct 2026");
+    assert_eq!(added_text("2019-03-05T08:00:00Z", now), "5 Mar 2019");
+    assert_eq!(added_text("not a date", now), "");
+    // A stamp from the future (a skewed clock) reads as today, not as a negative age.
+    assert_eq!(added_text("2026-12-01T08:00:00Z", now), "today");
+  }
+
+  fn dated(key: &str, positions: &[usize]) -> (CollectionView, InfoView) {
+    let mut view = playlist(&[("a", "x", "y", 1), ("b", "x", "y", 1), ("c", "x", "y", 1)]);
+    view.key = key.to_owned();
+    view.positions = Some(positions.to_vec());
+    let info = InfoView {
+      added_for: Some(key.to_owned()),
+      added: [
+        (0, "2024-01-01T00:00:00Z".to_owned()),
+        (5, "2022-01-01T00:00:00Z".to_owned()),
+      ]
+      .into_iter()
+      .collect(),
+      ..InfoView::default()
+    };
+    (view, info)
+  }
+
+  #[test]
+  fn the_dates_follow_each_rows_position_and_belong_to_that_playlist_only() {
+    let (view, info) = dated("spotify:playlist:p", &[5, 0, 9]);
+    assert_eq!(
+      added_dates(&view, &info),
+      [
+        Some("2022-01-01T00:00:00Z"),
+        Some("2024-01-01T00:00:00Z"),
+        None
+      ]
+    );
+    let other = InfoView {
+      added_for: Some("spotify:playlist:q".into()),
+      ..info.clone()
+    };
+    assert!(
+      added_dates(&view, &other).is_empty(),
+      "another playlist's dates"
+    );
+    let (view, _) = dated("spotify:playlist:p", &[7, 8, 9]);
+    assert!(added_dates(&view, &info).is_empty(), "no row has a date");
+    let mut album = view.clone();
+    album.kind = Kind::Album;
+    assert!(added_dates(&album, &info).is_empty());
+  }
+
+  #[test]
+  fn sorting_by_added_puts_the_oldest_first_and_rows_without_a_date_last() {
+    let (view, info) = dated("spotify:playlist:p", &[5, 0, 9]);
+    let added = added_dates(&view, &info);
+    let by = |ascending| {
+      order(
+        &view,
+        Sort {
+          column: Column::Added,
+          ascending,
+        },
+        "",
+        &added,
+      )
+    };
+    assert_eq!(by(true), [0, 1, 2]);
+    assert_eq!(by(false), [2, 1, 0]);
+  }
+
+  #[test]
+  fn the_added_column_needs_a_wide_table_and_known_dates_and_the_title_gives_up_room() {
+    let row = |w: f32| Rect::from_min_size(pos2(0.0, 0.0), vec2(w, ROW));
+    assert!(Cols::new(900.0, true, 3, 99)
+      .with_added(900.0, true)
+      .cells(row(900.0))
+      .added
+      .is_some());
+    assert!(Cols::new(900.0, true, 3, 99)
+      .with_added(900.0, false)
+      .cells(row(900.0))
+      .added
+      .is_none());
+    assert!(Cols::new(700.0, true, 3, 99)
+      .with_added(700.0, true)
+      .cells(row(700.0))
+      .added
+      .is_none());
+    let with = Cols::new(900.0, true, 3, 99)
+      .with_added(900.0, true)
+      .cells(row(900.0));
+    let without = Cols::new(900.0, true, 3, 99).cells(row(900.0));
+    assert!(with.title.width() < without.title.width());
+    let (album, added) = (with.album.unwrap(), with.added.unwrap());
+    assert!(album.right() <= added.left() && added.right() <= with.time.left());
+  }
+
   #[test]
   fn the_album_column_goes_when_the_table_is_narrow_and_the_title_takes_its_room() {
     let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, ROW));
@@ -1836,6 +2042,7 @@ mod tests {
       let mut out = Out::default();
       let mut output = self.ctx.run_ui(input, |ui| {
         let props = Props {
+          added: &[],
           view,
           shown: &shown,
           sort: Sort::default(),

@@ -882,3 +882,22 @@ pub fn details(uri: &str) -> crate::core::track_details::TrackDetails {
     ..TrackDetails::default()
   }
 }
+
+/// Invented added-on dates for the 240 rows of the demo playlist: the first rows are from the
+/// last days and weeks, the rest reach back over years.
+pub fn added_dates(now: chrono::DateTime<chrono::Utc>) -> std::collections::HashMap<usize, String> {
+  (0..240)
+    .map(|position| {
+      let days = match position {
+        0..=5 => position as i64 / 2,
+        6..=30 => 3 + position as i64,
+        _ => 20 + position as i64 * 9,
+      };
+      let at = now - chrono::Duration::days(days) - chrono::Duration::hours(position as i64 % 7);
+      (
+        position,
+        at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+      )
+    })
+    .collect()
+}

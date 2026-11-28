@@ -190,6 +190,49 @@ fn state_of(status: AudioStatus, rows: &[Row]) -> State {
   }
 }
 
+/// The record label: the track's own, else its album's.
+fn label_of(d: &TrackDetails) -> Option<&str> {
+  d.label
+    .as_deref()
+    .or_else(|| d.album.as_ref().and_then(|album| album.label.as_deref()))
+    .filter(|label| !label.is_empty())
+}
+
+/// The copyright lines, each with its © or ℗ mark (not doubled when the text carries it).
+fn rights_lines(d: &TrackDetails) -> Vec<String> {
+  d.copyrights
+    .iter()
+    .filter(|line| !line.text.trim().is_empty())
+    .map(|line| {
+      let mark = if line.kind == "P" { '℗' } else { '©' };
+      let body = line.text.trim();
+      if body.starts_with(mark) {
+        body.to_owned()
+      } else {
+        format!("{mark} {body}")
+      }
+    })
+    .collect()
+}
+
+/// The lines under an album's track table, from the details of one of its tracks: the release
+/// date and the label on one line, then the copyright lines. Empty until the details are in.
+pub fn album_footer(d: &TrackDetails) -> Vec<String> {
+  let mut head = Vec::new();
+  if let Some(date) = d.release_date.as_deref().filter(|date| !date.is_empty()) {
+    head.push(release_text(date, d.release_date_precision.as_deref()));
+  }
+  if let Some(label) = label_of(d) {
+    head.push(label.to_owned());
+  }
+  let mut lines = Vec::new();
+  if !head.is_empty() {
+    lines.push(head.join(" · "));
+  }
+  lines.extend(rights_lines(d));
+  lines
+}
+
 /// The Release group: where the track sits and who holds the rights.
 pub fn release_block(d: &TrackDetails) -> Block {
   let mut rows = Vec::new();
@@ -234,28 +277,10 @@ pub fn release_block(d: &TrackDetails) -> Block {
       release_text(date, d.release_date_precision.as_deref()),
     ));
   }
-  let label = d
-    .label
-    .as_deref()
-    .or_else(|| d.album.as_ref().and_then(|album| album.label.as_deref()))
-    .filter(|label| !label.is_empty());
-  if let Some(label) = label {
+  if let Some(label) = label_of(d) {
     rows.push(text("Label", label));
   }
-  let lines: Vec<String> = d
-    .copyrights
-    .iter()
-    .filter(|line| !line.text.trim().is_empty())
-    .map(|line| {
-      let mark = if line.kind == "P" { '℗' } else { '©' };
-      let body = line.text.trim();
-      if body.starts_with(mark) {
-        body.to_owned()
-      } else {
-        format!("{mark} {body}")
-      }
-    })
-    .collect();
+  let lines = rights_lines(d);
   if !lines.is_empty() {
     rows.push(Row {
       label: "Rights",
@@ -896,6 +921,24 @@ mod tests {
       ..TrackDetails::default()
     };
     assert_eq!(labels(&release_block(&bare)), ["Track"]);
+  }
+
+  #[test]
+  fn the_album_footer_joins_date_and_label_and_lists_the_rights_and_is_empty_without_details() {
+    assert_eq!(
+      album_footer(&loaded()),
+      [
+        "12 March 2019 · Night Records",
+        "© 2019 Night Records",
+        "℗ 2019 Night Records"
+      ]
+    );
+    assert!(album_footer(&TrackDetails::default()).is_empty());
+    let only_label = TrackDetails {
+      label: Some("Label X".into()),
+      ..TrackDetails::default()
+    };
+    assert_eq!(album_footer(&only_label), ["Label X"]);
   }
 
   #[test]
