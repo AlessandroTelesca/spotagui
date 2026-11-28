@@ -739,6 +739,7 @@ mod tests {
     let slot = VizSlot::default();
     let mut view = Fullscreen::default();
     view.enter(&ctx);
+    view.wall = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).and_then(|d| d.and_hms_opt(12, 0, 5));
     let snapshot = playing(false);
     for k in 0..40 {
       frame(
