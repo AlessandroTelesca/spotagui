@@ -170,7 +170,7 @@ pub fn image_menu(ui: &Ui, palette: &Palette, rect: Rect, url: Option<&str>, nam
     return;
   }
   let id = ui
-    .id()
+    .scope_id()
     .with(("image-menu", url, rect.min.x as i32, rect.min.y as i32));
   let response = ui.interact(rect, id, Sense::hover());
   if one_line_menu(&response, palette, "Open image", Icon::Expand) {

@@ -87,8 +87,8 @@ pub struct State {
   pub section: Section,
   filter: String,
   sort: Sort,
-  /// "Folders first" (on by default); kept here until the settings file holds it.
-  folders_first: bool,
+  /// "Folders first" (on by default); the window seeds it from the settings and saves a change.
+  pub folders_first: bool,
   /// The folders opened, outermost first (their URIs).
   folders: Vec<String>,
   /// The length of the list the next page was last asked for, so one length asks once.
@@ -378,7 +378,7 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
       let left = ui.available_size_before_wrap().x;
       if left >= FILTER_SORT {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-          sort_select(ui, palette, state);
+          sort_select(ui, palette, state, commands);
           filter_field(
             ui,
             palette,
@@ -413,7 +413,7 @@ fn bar(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Com
       if ui.available_size_before_wrap().x < prefs::select_width(ui, &options) {
         ui.end_row();
       }
-      sort_select(ui, palette, state);
+      sort_select(ui, palette, state, commands);
     });
   }
 }
@@ -525,7 +525,7 @@ pub(super) fn filter_field(
   .inner
 }
 
-fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {
+fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State, commands: &mut Vec<Command>) {
   {
     let sorts = sort_options(state.section, state.folders_first);
     let current = match state.sort {
@@ -543,7 +543,8 @@ fn sort_select(ui: &mut Ui, palette: &Palette, state: &mut State) {
     )
     .as_deref()
     {
-      Some(FOLDERS_FIRST) => state.folders_first = !state.folders_first,
+      // The window sets the state and saves the setting when it runs the command.
+      Some(FOLDERS_FIRST) => commands.push(Command::FoldersFirst(!state.folders_first)),
       Some("name") => state.sort = Sort::Name,
       Some("recent") => state.sort = Sort::Recent,
       Some(_) => state.sort = Sort::Library,

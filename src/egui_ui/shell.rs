@@ -492,6 +492,7 @@ pub fn show(
       viz_style: viz.style,
       smoothing: viz.smoothing,
       page: state.content.pages.nav.current(),
+      folders_first: state.content.pages.library.folders_first,
       resolved: theme.resolved,
     };
     let sheet = prefs::show(ui.ctx(), view, &mut state.prefs, palette, &env);

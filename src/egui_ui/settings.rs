@@ -97,6 +97,11 @@ fn lenient_max_volume<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
   Ok(serde_yaml::from_value(value).unwrap_or(100))
 }
 
+fn lenient_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  let value = serde_yaml::Value::deserialize(deserializer)?;
+  Ok(serde_yaml::from_value(value).unwrap_or(true))
+}
+
 fn lenient_scroll_percent<'de, D: serde::Deserializer<'de>>(
   deserializer: D,
 ) -> Result<u16, D::Error> {
@@ -176,6 +181,10 @@ settings! {
   /// How far the wheel scrolls the pages, as a percent of the standard speed (50 to 300).
   #[serde(deserialize_with = "lenient_scroll_percent")]
   scroll_percent: u16 = 100,
+  /// The Library lists folders before the playlists, whatever the sort (both the Library's sort
+  /// menu and Preferences change it).
+  #[serde(deserialize_with = "lenient_true")]
+  folders_first: bool = true,
   /// The name a guest joins a listening party with, remembered from the last join. The engine
   /// has no display name of its own (its terminal and web frontends ask for one each time).
   party_name: String = String::new(),
@@ -386,6 +395,18 @@ mod tests {
     handle.wait_saved();
     assert_eq!(load(dir.path()).viz_style, VizStyle::Glow);
     assert_eq!(VizStyle::Glow.other(), VizStyle::Bars);
+  }
+
+  #[test]
+  fn folders_first_is_on_by_default_survives_a_round_trip_and_a_damaged_value_reads_as_on() {
+    assert!(Settings::default().folders_first);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(FILE), "folders_first: sideways\n").unwrap();
+    assert!(load(dir.path()).folders_first);
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
+    handle.update(|s| s.folders_first = false);
+    handle.wait_saved();
+    assert!(!load(dir.path()).folders_first);
   }
 
   #[test]
