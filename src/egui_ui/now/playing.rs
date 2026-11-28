@@ -20,6 +20,13 @@ pub fn track(view: &Snapshot) -> Option<TrackInfo> {
   let item = view.playback.item.as_ref()?;
   let found = item.uri.as_deref().and_then(|uri| known(view, uri));
   let mut track = found.unwrap_or_else(|| of_item(item));
+  // What the window's own lookup of this very track found beats a copy from a list.
+  if item.album_id.is_some() {
+    track.album_id = item.album_id.clone();
+  }
+  if !item.artist_refs.is_empty() {
+    track.artist_refs = item.artist_refs.clone();
+  }
   // The cover on screen is the one the big view shows.
   if item.image_url.is_some() {
     track.image_url = item.image_url.clone();
@@ -80,8 +87,8 @@ fn of_item(item: &NowPlaying) -> TrackInfo {
       .as_deref()
       .and_then(|uri| uri.strip_prefix("spotify:track:"))
       .map(str::to_owned),
-    album_id: None,
-    artist_refs: Vec::new(),
+    album_id: item.album_id.clone(),
+    artist_refs: item.artist_refs.clone(),
     is_playable: true,
     is_local: false,
     track_number: 0,
@@ -89,6 +96,31 @@ fn of_item(item: &NowPlaying) -> TrackInfo {
     image_url: item.image_url.clone(),
     release_date: None,
   }
+}
+
+/// The cover the playing context tints the window with: the engine's (a playlist's or an
+/// album's), and for an artist context the artist's own picture from the followed artists or the
+/// artist page that is loaded.
+pub fn context_cover(view: &Snapshot) -> Option<&str> {
+  if let Some(url) = view.playback.context_image_url.as_deref() {
+    return Some(url);
+  }
+  let uri = view.playback.context_uri.as_deref()?;
+  let id = uri.strip_prefix("spotify:artist:")?;
+  view
+    .library
+    .artists
+    .iter()
+    .find(|card| card.uri == uri)
+    .and_then(|card| card.image_url.as_deref())
+    .or_else(|| {
+      view
+        .collections
+        .artist
+        .as_ref()
+        .filter(|page| page.key == id)
+        .and_then(|page| page.image_url.as_deref())
+    })
 }
 
 /// What dragging the cover or the title carries: the playing track (a Spotify track: an episode
@@ -186,31 +218,72 @@ pub struct Out<'a> {
   pub opens: &'a mut Vec<Card>,
 }
 
-/// A rectangle that stands for the playing track: a left click opens its album (when
-/// `click_opens` and the album is known), a right click opens the song menu. Nothing happens
-/// while nothing plays. Returns the response and whether a click goes somewhere (the caller
-/// underlines the title then).
+/// Where a click on a spot of the playing track goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+  /// Nowhere: the spot still drags the track and opens the song menu.
+  None,
+  /// The track's album page.
+  Album,
+  /// The page of the artist at this index of the playing item's artist names.
+  Artist(usize),
+}
+
+/// The page a [`Link`] opens, when the playing track's ids are known.
+pub fn link_card(view: &Snapshot, link: Link) -> Option<Card> {
+  match link {
+    Link::None => None,
+    Link::Album => album_card(view),
+    Link::Artist(at) => artist_card(view, at),
+  }
+}
+
+/// The page of the `at`th artist named on the playing item: matched by name against the credits
+/// the track carries (the credits may list them in another order or fewer).
+pub fn artist_card(view: &Snapshot, at: usize) -> Option<Card> {
+  let name = view.playback.item.as_ref()?.artists.get(at)?;
+  let track = track(view)?;
+  let artist = track
+    .artist_refs
+    .get(at)
+    .filter(|artist| artist.name == *name)
+    .or_else(|| track.artist_refs.iter().find(|artist| artist.name == *name))?;
+  let id = artist.id.as_deref().filter(|id| !id.is_empty())?;
+  Some(Card {
+    kind: CardKind::Artist,
+    uri: format!("spotify:artist:{id}"),
+    name: name.clone(),
+    sub: "Artist".to_owned(),
+    image_url: None,
+    pinned: false,
+  })
+}
+
+/// A rectangle that stands for the playing track: a left click opens the page of `link` (when
+/// its id is known), a right click opens the song menu, a drag carries the track. Nothing
+/// happens while nothing plays. Returns the response and whether a click goes somewhere (the
+/// caller underlines the text then).
 pub fn spot(
   ui: &Ui,
   id: Id,
   rect: Rect,
   view: &Snapshot,
   palette: &Palette,
-  click_opens: bool,
+  link: Link,
   out: Out,
 ) -> Option<(Response, bool)> {
   view.playback.item.as_ref()?;
   let response = ui.interact(rect, id, Sense::click_and_drag());
   dnd::drag_source(&response, || tracks(view));
   let mut linked = false;
-  if click_opens && (response.hovered() || response.clicked()) {
-    let album = album_card(view);
-    linked = album.is_some();
+  if link != Link::None && (response.hovered() || response.clicked()) {
+    let card = link_card(view, link);
+    linked = card.is_some();
     if linked {
       ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     if response.clicked() {
-      out.opens.extend(album);
+      out.opens.extend(card);
     }
   }
   song_menu(&response, view, palette, out);
@@ -325,6 +398,33 @@ mod tests {
       Some("https://example.org/c.jpg")
     );
     assert!(tracks(&Snapshot::default()).is_none());
+  }
+
+  #[test]
+  fn an_artist_context_takes_the_artists_picture_for_the_colour() {
+    let mut view = playing(Some("spotify:artist:art1"), None);
+    assert_eq!(context_cover(&view), None);
+    let mut artist = card(CardKind::Artist, "spotify:artist:art1", "Band");
+    artist.image_url = Some("https://example.org/band.jpg".into());
+    view.library = Arc::new(LibraryView {
+      artists: vec![artist],
+      ..LibraryView::default()
+    });
+    assert_eq!(context_cover(&view), Some("https://example.org/band.jpg"));
+  }
+
+  #[test]
+  fn the_playing_view_with_ids_links_the_album_and_each_artist_without_any_list() {
+    let mut view = playing(None, None);
+    let item = Arc::make_mut(&mut view.playback).item.as_mut().unwrap();
+    item.album_id = Some("alb7".into());
+    item.artist_refs = vec![ArtistRef {
+      id: Some("art9".into()),
+      name: "Band".into(),
+    }];
+    assert_eq!(album_card(&view).unwrap().uri, "spotify:album:alb7");
+    assert_eq!(artist_card(&view, 0).unwrap().uri, "spotify:artist:art9");
+    assert_eq!(artist_card(&view, 1), None);
   }
 
   #[test]

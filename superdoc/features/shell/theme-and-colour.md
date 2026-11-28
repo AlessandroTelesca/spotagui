@@ -43,6 +43,8 @@ the window's top strip showed another tone (visible in "Track + Playlist"). The 
 the panel rect expanded by the margin. Test:
 `the_pages_gradient_reaches_the_window_top_edge_over_the_frames_margin`.
 
+An artist page, and an artist as the playing context, tint the dynamic colour from the artist picture (`mod.rs` opened/context cover sources).
+
 ## Tests that pin it
 
 `theme.rs`: grey covers give a grey palette with readable text; bright yellow stays readable; every hue at every lightness is legible on every surface (`assert_legible`); transparent pixels do not count; every mode picks the right palette for every combination of inputs; Playlist first order; the default mode; fades start and end exactly and move steadily; the ease matches CSS; the first palette snaps; a late page palette fades with the navigation length but a new track does not; the neutral palette equals the mock's; the surround: the Lyrics source only while visible with a backdrop, the surfaces become the dark tint with the accent unchanged and legible text, a brighter palette gives a brighter tone, the backdrop's mean under the veil is the tone and a brighter cover gives a brighter one, the palette tone is used until the mean arrives and then fades to it and settles, the fade in and out ends exactly and asks for no repaint afterwards, a new track fades with the playback length and settles, no backdrop changes nothing. `style.rs`: the quiet tone stays dimmer than the secondary one, every font family leads with its own embedded font.

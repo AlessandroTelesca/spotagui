@@ -271,6 +271,8 @@ fn the_colouring_status_line_is_live_and_follows_the_mode_and_the_playing_cover(
       uri: None,
       is_playing: false,
       is_live: false,
+      album_id: None,
+      artist_refs: Vec::new(),
     });
   }
   let mut h = Harness::new(view);

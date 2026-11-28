@@ -79,6 +79,8 @@ pub struct State {
   levels: Levels,
   /// Divides the playback volume out of the engine's levels.
   gain: Gain,
+  /// The once-a-second diagnostics line (`SPOTAGUI_TRACE_VIZ`).
+  trace: crate::egui_ui::viztrace::Trace,
   /// The bars' and the glow's colours as they are now, easing towards the palette's.
   tints: Option<(Tint, Tint)>,
   points: glow::Points,
@@ -191,6 +193,18 @@ pub fn scene(
   } else {
     raw
   };
+  let fullscreen = ui.input(|input| input.viewport().fullscreen) == Some(true);
+  state.trace.note(
+    time,
+    &raw,
+    &wanted,
+    &crate::egui_ui::viztrace::Frame {
+      scene: if fullscreen { "fullscreen" } else { "page" },
+      real,
+      gain: if real { state.gain.gain() } else { 1.0 },
+      volume: view.playback.volume_percent,
+    },
+  );
   let before = state.levels.phi;
   let smoothing = env.smoothing.scale();
   state.levels.step(&wanted, playing, dt, smoothing);

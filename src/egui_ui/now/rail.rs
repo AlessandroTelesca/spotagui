@@ -1,7 +1,7 @@
 //! The Playlists tab of the left column: the library tree as a compact list. Liked Songs on top,
 //! then the rootlist in the Library page's own order ([`arrange`], so the sort and "Folders first"
 //! are the page's), folders that open and close in place. A click opens the playlist's page, a
-//! folder's click opens or closes it, and the playlist that plays is in the accent colour.
+//! double click plays it, a folder's click opens or closes it, and the playlist that plays is in the accent colour.
 //! Virtualised like the other two lists.
 
 use super::lists;
@@ -140,6 +140,10 @@ pub fn show(
         Click::Open(card) => opens.push(card),
         Click::Toggle(uri) => toggled = Some(uri),
         Click::Added(sent) => commands.extend(sent),
+        Click::Play(card) => {
+          // The same command the page's Play button sends; Liked Songs plays once loaded.
+          commands.extend(crate::egui_ui::pages::play_pick(&card, view).unwrap_or_default());
+        }
         Click::None => {}
       }
     },
@@ -156,6 +160,8 @@ enum Click {
   /// Tracks were dropped on the row: what adds them.
   Added(Vec<Command>),
   Open(Card),
+  /// A double click on a playlist: start it from its beginning.
+  Play(Card),
   Toggle(String),
 }
 
@@ -281,7 +287,10 @@ fn line(
     return Click::None;
   }
   match row {
+    // The first click of a double click already folded or unfolded: the second one is not a toggle back.
+    Row::Folder { .. } if response.double_clicked() => Click::None,
     Row::Folder { card, .. } => Click::Toggle(card.uri.clone()),
+    _ if response.double_clicked() => Click::Play(card),
     _ => Click::Open(card),
   }
 }

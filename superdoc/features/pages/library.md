@@ -49,6 +49,8 @@ The saved music of the user as a grid of cover cards: Playlists (with Spotify's 
   (`nav.rs:Tab::click`); on the root it scrolls to the top (`pages/mod.rs:take_scroll_top`).
 - Tests: `arrange`/`visible` orders per sort, folders on/off, pinned first, `Tab::click`.
 
+Top-row card hover lift has room above it (`LIFT_ROOM`) so it is not clipped.
+
 ## Known limits
 
 - A filter only searches what is loaded; the paged lists load on scroll.

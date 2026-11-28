@@ -667,6 +667,8 @@ fn start(snapshot: &mut Snapshot, track: &TrackInfo, now: Instant) {
     uri: track.uri.clone(),
     is_playing: true,
     is_live: false,
+    album_id: None,
+    artist_refs: Vec::new(),
   });
   view.liked = false;
   snapshot.position = Position::new(0, now);

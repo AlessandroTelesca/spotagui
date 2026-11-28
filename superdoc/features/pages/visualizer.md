@@ -28,6 +28,14 @@ The visualizer page draws the engine's own audio capture in one of two styles: c
 | `viz_smoothing` (spotagui settings) | `medium` | `off`, `low`, `medium`, `high`: lower is more reactive |
 | `SPOTAGUI_OFFLINE_VIZ` (env, `--offline` only) | `beat` | `beat`, `silence`, `loud`: a deterministic synthetic level source (`Synthetic`) since no capture runs; the other offline variables are in [offline-demo.md](../shell/offline-demo.md) |
 
+## Level independent of the volume
+
+The capture hears the sound after the player's (and the system's) volume. Cause of the bars shrinking with it: cava's autosens is capped (`MAX_AUTOSENS_GAIN` 6 in `src/infra/audio/analyzer.rs`), so a signal 40 dB down stayed small, and the window's own `Gain` (`viz.rs`) acts only on cava's already-compressed output. Fix (additive engine change): `src/runtime/egui.rs` calls `infra::audio::normalise_input(true)` before the capture opens; analyzers created then run a `Normaliser` that scales each block so the loudest sample of the last 1.5 s is half of full scale (ducks at once when louder, climbs back with a 0.15 s constant, never above 1/3e-4 so silence and device hiss stay flat). The terminal never sets it. Tests in `analyzer.rs` (same music at 100/30/5/1 % gives nearly the same bars, a drop settles, silence stays 0, no levelling stays low).
+
+## Diagnostics: `SPOTAGUI_TRACE_VIZ=<file>`
+
+Appends one line a second (`egui_ui/viztrace.rs`): scene (`page` or `fullscreen`), whether real capture levels, frames, `raw_peak`/`raw_mean` (what the engine handed over), `window_gain`, `out_peak` (what was drawn), `app_volume`, `input_peak` and `input_gain` (the engine's levelling on the raw capture). Unset it returns at once. Use: `SPOTAGUI_TRACE_VIZ=$HOME/tmp/viz.log`, play at several volumes, compare.
+
 ## Probe flag
 
 `spotagui --probe-viz [SECONDS]` (default 5; `Args::ProbeViz`, `probe_viz` in `src/runtime/egui.rs`) opens the visualizer's own audio capture directly, with no driver, config or scripts, prints one `[probe-viz]` line a second (capture open/closed, peak bar, mean bass/mids/highs, reads), closes and exits. It checks that capture works on a machine without opening the window. It starts no engine and no login, but it does listen to the computer's audio output, so run it only as [building and testing](../../architecture/building-and-testing.md) describes. The unrelated `--probe-first-frame` times the first frame ([offline-demo.md](../shell/offline-demo.md)).

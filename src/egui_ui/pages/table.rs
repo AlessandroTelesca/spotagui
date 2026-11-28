@@ -5,6 +5,7 @@
 //! functions here, tested without a window.
 
 use crate::core::action::Action;
+use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::glyphs;
 use crate::egui_ui::link::Command;
@@ -384,6 +385,95 @@ fn text(ui: &Ui, rect: Rect, dy: f32, text: &str, font: FontId, colour: Color32,
   ui.painter().galley(pos2(x, y), galley, colour);
 }
 
+/// The artists of a track row, each name a link to the artist's page (when the track carries
+/// the id): the click area is the name's own rectangle, so the rest of the row stays the row's.
+/// A row without credits (an episode, a line that is not the credits) paints plain text.
+#[allow(clippy::too_many_arguments)]
+fn artists(
+  ui: &Ui,
+  rect: Rect,
+  dy: f32,
+  id: Id,
+  track: Option<&TrackInfo>,
+  sub: &str,
+  palette: &Palette,
+  out: &mut Out,
+) {
+  let font = style::regular(11.9);
+  let names = track
+    .filter(|track| track.artists.join(", ") == sub)
+    .map(|track| track.artists.as_slice())
+    .unwrap_or_default();
+  if names.is_empty() {
+    text(ui, rect, dy, sub, font, palette.text_2, Align::Min);
+    return;
+  }
+  let mut x = rect.left();
+  for (at, seg) in crate::egui_ui::now::words::segments(names, sub)
+    .into_iter()
+    .enumerate()
+  {
+    let room = rect.right() - x;
+    if room < 1.0 {
+      break;
+    }
+    let full = single_line(ui, &seg.text, font.clone(), palette.text_2, 10_000.0);
+    let cut = full.size().x > room;
+    let galley = if cut {
+      single_line(ui, &seg.text, font.clone(), palette.text_2, room)
+    } else {
+      full
+    };
+    let at_y = rect.center().y - galley.size().y / 2.0 + dy;
+    let own = Rect::from_min_size(pos2(x, at_y), galley.size());
+    let card = seg
+      .artist
+      .and_then(|artist| artist_card(track?, names.get(artist)?, artist));
+    let mut galley = galley;
+    if let Some(card) = card {
+      let response = ui.interact(own, id.with(at), Sense::click());
+      if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let mut job = LayoutJob::simple(
+          seg.text.clone(),
+          font.clone(),
+          palette.text,
+          own.width() + 1.0,
+        );
+        job.sections[0].format.underline = egui::Stroke::new(1.0, palette.text);
+        job.wrap.max_rows = 1;
+        galley = ui.painter().layout_job(job);
+      }
+      if response.clicked() {
+        out.open.push(card);
+      }
+    }
+    ui.painter().galley(own.min, galley, palette.text_2);
+    x = own.right();
+    if cut {
+      break;
+    }
+  }
+}
+
+/// The page of the `at`th artist of a track, by the id the track's credits carry.
+fn artist_card(track: &TrackInfo, name: &str, at: usize) -> Option<Card> {
+  let artist = track
+    .artist_refs
+    .get(at)
+    .filter(|artist| artist.name == name)
+    .or_else(|| track.artist_refs.iter().find(|artist| artist.name == name))?;
+  let id = artist.id.as_deref().filter(|id| !id.is_empty())?;
+  Some(Card {
+    kind: crate::egui_ui::model::CardKind::Artist,
+    uri: format!("spotify:artist:{id}"),
+    name: name.to_owned(),
+    sub: "Artist".to_owned(),
+    image_url: None,
+    pinned: false,
+  })
+}
+
 /// The table: the header (sticky), the rows in view, and the spacers for the rest.
 pub fn show(
   ui: &mut Ui,
@@ -606,14 +696,18 @@ fn row(
     title_colour,
     Align::Min,
   );
-  text(
+  let track = (view.kind != Kind::Podcast)
+    .then(|| view.tracks.get(index))
+    .flatten();
+  artists(
     ui,
     words,
     9.0,
+    id.with("artists"),
+    track,
     &line.sub,
-    style::regular(11.9),
-    palette.text_2,
-    Align::Min,
+    palette,
+    out,
   );
   if let Some(album) = cells.album {
     text(
@@ -1658,5 +1752,26 @@ mod tests {
       rig.frame(&view, None, vec![]);
     }
     assert_eq!(picked(&rig, &view).len(), 300);
+  }
+
+  #[test]
+  fn a_rows_artist_opens_the_page_of_the_id_in_the_tracks_credits() {
+    let mut track = demo::track("Song", "Band", 1);
+    track.artists = vec!["Band".into(), "Guest".into()];
+    track.artist_refs = vec![
+      crate::core::plugin_api::ArtistRef {
+        id: Some("ar1".into()),
+        name: "Band".into(),
+      },
+      crate::core::plugin_api::ArtistRef {
+        id: None,
+        name: "Guest".into(),
+      },
+    ];
+    assert_eq!(
+      artist_card(&track, "Band", 0).unwrap().uri,
+      "spotify:artist:ar1"
+    );
+    assert_eq!(artist_card(&track, "Guest", 1), None, "no id, no page");
   }
 }

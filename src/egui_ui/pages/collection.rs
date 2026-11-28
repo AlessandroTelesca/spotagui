@@ -302,6 +302,40 @@ pub fn play_all(view: &CollectionView, shuffle: bool) -> Vec<Command> {
   commands
 }
 
+/// The room above the table: the action row (18 above a 40 point pill, 14 below).
+const ACTIONS_BLOCK: f32 = 18.0 + 40.0 + 14.0;
+/// How many placeholder rows a page with nothing cached shows.
+const SKELETON_ROWS: usize = 9;
+
+/// Placeholder rows in the table's own area, as high as real rows and starting where the real
+/// table starts (under the actions and the header), so the page does not move when it fills.
+fn skeleton(ui: &mut Ui, palette: &Palette, artist: bool) {
+  ui.add_space(ACTIONS_BLOCK);
+  if !artist {
+    ui.add_space(table::HEAD);
+  }
+  let fill = palette.raised.gamma_multiply(0.55);
+  for _ in 0..SKELETON_ROWS {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), table::ROW), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+      continue;
+    }
+    let cover = egui::Rect::from_min_size(
+      egui::pos2(rect.left() + 10.0, rect.center().y - 19.0),
+      vec2(38.0, 38.0),
+    );
+    ui.painter().rect_filled(cover, CornerRadius::same(6), fill);
+    let words = rect.left() + 10.0 + 38.0 + 12.0;
+    for (dy, width) in [(-9.0, 180.0), (9.0, 110.0)] {
+      let bar = egui::Rect::from_min_size(
+        egui::pos2(words, rect.center().y + dy - 4.0),
+        vec2(width, 8.0),
+      );
+      ui.painter().rect_filled(bar, CornerRadius::same(4), fill);
+    }
+  }
+}
+
 /// The button that keeps the page in the library: an album or show is saved, an artist followed.
 pub fn save_command(view: &CollectionView) -> Option<Command> {
   let id = view.key.clone();
@@ -366,14 +400,9 @@ pub fn show(
   scroll(ui, &format!("collection-{key}"), |ui| {
     hero_ui(ui, palette, covers, &hero);
     let Some(view) = content.view() else {
-      ui.horizontal(|ui| {
-        prefs::busy(ui, palette, 16.0);
-        ui.label(
-          RichText::new("Loading from Spotify…")
-            .font(style::regular(13.0))
-            .color(palette.text_2),
-        );
-      });
+      // Nothing cached yet: placeholder rows where the table will be, so nothing moves when the
+      // rows arrive. The strip's pill says it is loading.
+      skeleton(ui, palette, hero.kind == "Artist");
       return;
     };
     let pinned = snapshot

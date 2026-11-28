@@ -287,10 +287,11 @@ fn sync(ui: &mut Ui, palette: &Palette, state: &mut State, props: &Props) {
 const SYNC_GAP: f32 = 16.0;
 
 /// The sync indicator's words: what is true of the page on screen.
-pub fn sync_text(busy: bool, running: bool, connected: bool) -> &'static str {
-  match (busy, running, connected) {
+pub fn sync_text(loading: bool, busy: bool, running: bool, connected: bool) -> &'static str {
+  match (busy || loading, running, connected) {
     (false, _, _) => "Up to date",
     (true, true, false) => "Offline",
+    (true, _, _) if loading => "Loading…",
     (true, _, _) => "Refreshing…",
   }
 }
@@ -324,10 +325,12 @@ mod tests {
 
   #[test]
   fn the_sync_words_follow_whether_the_page_is_stale_and_the_engine_can_refresh_it() {
-    assert_eq!(sync_text(false, true, true), "Up to date");
-    assert_eq!(sync_text(true, true, true), "Refreshing…");
-    assert_eq!(sync_text(true, false, false), "Refreshing…");
-    assert_eq!(sync_text(true, true, false), "Offline");
+    assert_eq!(sync_text(false, false, true, true), "Up to date");
+    assert_eq!(sync_text(false, true, true, true), "Refreshing…");
+    assert_eq!(sync_text(false, true, false, false), "Refreshing…");
+    assert_eq!(sync_text(false, true, true, false), "Offline");
+    // The engine's loading message turns the pill, not a line on the page.
+    assert_eq!(sync_text(true, false, true, true), "Loading…");
   }
 
   /// Runs one frame per entry of `frames` on one context and returns what the strip asked for.

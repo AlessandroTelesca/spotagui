@@ -84,6 +84,9 @@ impl Order {
   };
 }
 
+/// Points of room above the first row of cards for their hover lift.
+const LIFT_ROOM: i8 = 4;
+
 /// What the page remembers between frames.
 pub struct State {
   pub section: Section,
@@ -93,6 +96,8 @@ pub struct State {
   pub folders_first: bool,
   /// The folders opened, outermost first (their URIs).
   folders: Vec<String>,
+  /// The folders the history last knew about: what `follow` and `changed` compare with.
+  synced: Vec<String>,
   /// The length of the list the next page was last asked for, so one length asks once.
   asked_at: usize,
   /// The "New playlist" dialog while it is open.
@@ -128,6 +133,7 @@ impl Default for State {
       sort: Sort::default(),
       folders_first: true,
       folders: Vec::new(),
+      synced: Vec::new(),
       asked_at: 0,
       naming: None,
       created: None,
@@ -143,6 +149,24 @@ impl State {
       sort: self.sort,
       folders_first: self.folders_first,
     }
+  }
+
+  /// Before the page draws: when the history moved to another step (Back, Forward) the page
+  /// shows that step's folders.
+  pub fn follow(&mut self, step: &[String]) {
+    if self.synced != step {
+      self.folders = step.to_vec();
+      self.synced = step.to_vec();
+    }
+  }
+
+  /// After the page drew: the folders to record as a history step when the page entered, left
+  /// or cleared one.
+  pub fn changed(&mut self) -> Option<Vec<String>> {
+    (self.folders != self.synced).then(|| {
+      self.synced = self.folders.clone();
+      self.folders.clone()
+    })
   }
 
   /// The Library's main page: the playlists section at its top level, no filter.
@@ -347,7 +371,14 @@ pub fn show(
   area.show_rows(ui, grid.row_height(), rows, |ui, range| {
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::Frame::new()
-      .inner_margin(Margin::symmetric(SIDE, 0))
+      .inner_margin(Margin {
+        left: SIDE,
+        right: SIDE,
+        // Room for the hover lift of a first-row card (and its shadow), which the scroll area's
+        // top edge would cut off.
+        top: LIFT_ROOM,
+        bottom: 0,
+      })
       .show(ui, |ui| {
         for row in range.clone() {
           grid.row(ui, row, cards.len(), |ui, index| {

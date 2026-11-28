@@ -11,7 +11,7 @@ use super::pages;
 use super::style::{self, Palette};
 use super::widgets::prefs::{self, Pill};
 use crate::core::action::Action;
-use eframe::egui::{Frame, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{Frame, Label, Margin, RichText, ScrollArea, Ui};
 use std::time::Instant;
 
 /// What the content area remembers between frames.
@@ -68,7 +68,6 @@ pub fn show(
     &mut |ui| {
       padded(ui, |ui| {
         show_soloist_notices(ui, &view.status, &mut open_prefs, palette, &mut commands);
-        status(ui, palette, &view.status);
       });
     },
   );
@@ -115,7 +114,7 @@ fn boot_page(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette)
         }
         if let Phase::Refused(text) | Phase::Failed(text) = &*view.phase {
           ui.add_space(8.0);
-          ui.label(RichText::new(text).color(palette.text_2));
+          ui.add(Label::new(RichText::new(text).color(palette.text_2)).selectable(true));
         }
         onboarding(ui, &view.onboarding, palette, &mut commands);
         if *view.phase == Phase::Running {
@@ -127,7 +126,6 @@ fn boot_page(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette)
             &mut commands,
           );
         }
-        status(ui, palette, &view.status);
       });
     });
   commands
@@ -298,7 +296,7 @@ fn transcript_line(ui: &mut Ui, palette: &Palette, line: &str) {
     for part in split_links(line) {
       match part {
         Part::Text(text) => {
-          ui.label(RichText::new(text).color(palette.text_2));
+          ui.add(Label::new(RichText::new(text).color(palette.text_2)).selectable(true));
         }
         Part::Link(url) => {
           let response = ui.link(url).on_hover_text("Open in the browser");
@@ -317,32 +315,6 @@ fn transcript_line(ui: &mut Ui, palette: &Palette, line: &str) {
       }
     }
   });
-}
-
-fn status(ui: &mut Ui, palette: &Palette, status: &StatusView) {
-  if status.message.is_none() && status.api_error.is_empty() {
-    return;
-  }
-  ui.add_space(16.0);
-  if let Some(message) = &status.message {
-    let color = if status.is_error {
-      palette.error
-    } else {
-      palette.text_2
-    };
-    ui.label(
-      RichText::new(message)
-        .font(style::regular(13.0))
-        .color(color),
-    );
-  }
-  if !status.api_error.is_empty() && status.message.as_deref() != Some(status.api_error.as_str()) {
-    ui.label(
-      RichText::new(&status.api_error)
-        .font(style::regular(13.0))
-        .color(palette.error),
-    );
-  }
 }
 
 #[derive(Debug, PartialEq, Eq)]

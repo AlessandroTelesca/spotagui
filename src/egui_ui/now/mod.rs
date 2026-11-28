@@ -7,6 +7,8 @@ mod lists;
 pub mod playing;
 mod rail;
 mod tabs;
+pub mod typing;
+pub mod words;
 
 use super::cache::Covers;
 use super::link::Command;

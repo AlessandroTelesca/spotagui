@@ -43,6 +43,8 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the 
 - The popup opens at the pointer, flips and clamps inside the window, closes on a click outside or Escape (`PopupCloseBehavior::CloseOnClickOutside`), and only one is open at a time. A left click on the row while open closes it. While open the row stays in its hover state (`is_open`). Style is the mock's `.morem` (popup colour, hairline, 10 px radius, 36 px rows, 244 px wide, submenus 264 px).
 - The omnibox keeps its dropdown while any menu popup is open, because clicking inside the menu takes the box's focus.
 
+Add to playlist: the filter also matches folder names (`menu/draw.rs:filter_matches`).
+
 ## Left out on purpose
 
 Not listed, because nothing in the engine backs them: Hide in this album, Exclude from your taste profile, Start a Jam, Sleep timer, View credits. Go to song radio is also absent: the engine can seed radio from a track, but only the terminal UI has a page that shows the result (module doc of `menu/mod.rs`). An episode subject has no `TrackInfo`, so it has no artist, album or show id to go to and its menu is only queue and its own link; episodes also get no Like or playlist entries.

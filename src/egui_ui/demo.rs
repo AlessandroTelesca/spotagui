@@ -129,6 +129,8 @@ pub fn playback() -> SavedPlayback<PlaybackView> {
         uri: Some("spotify:track:3sFW3Wru7nPZkhf4BDTXUf".into()),
         is_playing: true,
         is_live: false,
+        album_id: None,
+        artist_refs: Vec::new(),
       }),
       volume_percent: 62,
       device: Some("This computer".into()),

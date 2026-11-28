@@ -174,15 +174,15 @@ const LIMIT: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct History {
   pages: Vec<Page>,
+  /// The Library folders opened at each step (their URIs, outermost first); empty for every
+  /// other page. Entering a folder is a step of its own, so Back goes up one level.
+  folders: Vec<Vec<String>>,
   at: usize,
 }
 
 impl Default for History {
   fn default() -> Self {
-    History {
-      pages: vec![Page::Home],
-      at: 0,
-    }
+    History::starting_at(Page::Home)
   }
 }
 
@@ -191,6 +191,7 @@ impl History {
   pub fn starting_at(page: Page) -> History {
     History {
       pages: vec![page],
+      folders: vec![Vec::new()],
       at: 0,
     }
   }
@@ -213,12 +214,34 @@ impl History {
     if *self.current() == page {
       return false;
     }
+    self.add(page, Vec::new());
+    true
+  }
+
+  fn add(&mut self, page: Page, folders: Vec<String>) {
     self.pages.truncate(self.at + 1);
+    self.folders.truncate(self.at + 1);
     self.pages.push(page);
+    self.folders.push(folders);
     if self.pages.len() > LIMIT {
       self.pages.remove(0);
+      self.folders.remove(0);
     }
     self.at = self.pages.len() - 1;
+  }
+
+  /// The folders the current step has open (only the Library has any).
+  pub fn folders(&self) -> &[String] {
+    &self.folders[self.at]
+  }
+
+  /// The Library opened a folder, went up or back to its root: a step of its own. Does nothing
+  /// off the Library or when the path is the one already open.
+  pub fn push_folders(&mut self, folders: Vec<String>) -> bool {
+    if *self.current() != Page::Library || self.folders() == folders.as_slice() {
+      return false;
+    }
+    self.add(Page::Library, folders);
     true
   }
 
@@ -270,6 +293,56 @@ mod tests {
       sub: String::new(),
       image_url: None,
     })
+  }
+
+  fn path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+  }
+
+  #[test]
+  fn entering_folders_are_steps_back_goes_up_one_level_and_forward_re_enters() {
+    let mut history = History::default();
+    history.push(Page::Library);
+    assert!(history.push_folders(path(&["a"])));
+    assert!(history.push_folders(path(&["a", "b"])));
+    assert_eq!(history.folders(), path(&["a", "b"]).as_slice());
+    assert!(history.back());
+    assert_eq!(history.folders(), path(&["a"]).as_slice());
+    assert!(history.back());
+    assert!(history.folders().is_empty());
+    assert_eq!(*history.current(), Page::Library);
+    assert!(history.back());
+    assert_eq!(*history.current(), Page::Home);
+    assert!(history.forward() && history.forward());
+    assert_eq!(history.folders(), path(&["a"]).as_slice());
+  }
+
+  #[test]
+  fn a_folder_step_needs_the_library_and_a_new_path() {
+    let mut history = History::default();
+    assert!(!history.push_folders(path(&["a"])), "Home has no folders");
+    history.push(Page::Library);
+    assert!(
+      !history.push_folders(Vec::new()),
+      "the root is already open"
+    );
+    assert!(history.push_folders(path(&["a"])));
+    assert!(!history.push_folders(path(&["a"])));
+    // Going to the root again is a step too: Back returns to the folder.
+    assert!(history.push_folders(Vec::new()));
+    assert!(history.back());
+    assert_eq!(history.folders(), path(&["a"]).as_slice());
+  }
+
+  #[test]
+  fn another_page_opened_inside_a_folder_comes_back_to_that_folder() {
+    let mut history = History::default();
+    history.push(Page::Library);
+    history.push_folders(path(&["a"]));
+    history.push(playlist("p"));
+    assert!(history.folders().is_empty());
+    assert!(history.back());
+    assert_eq!(history.folders(), path(&["a"]).as_slice());
   }
 
   #[test]

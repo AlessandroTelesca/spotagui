@@ -172,3 +172,21 @@ fn a_playlist_added_to_is_noted_once_per_opening() {
   assert!(note_added(&mut added, "spotify:playlist:b"));
   assert_eq!(added, ["spotify:playlist:a", "spotify:playlist:b"]);
 }
+
+#[test]
+fn a_folder_name_in_the_filter_matches_the_playlists_inside_it() {
+  assert!(filter_matches("work", "Alpha", &["Work stuff"]));
+  assert!(filter_matches("alp", "Alpha", &["Work"]));
+  assert!(!filter_matches("zzz", "Alpha", &["Work"]));
+  assert!(filter_matches("", "Alpha", &[]));
+}
+
+#[test]
+fn a_playlist_in_folders_names_them_while_filtering_only() {
+  assert_eq!(
+    filtered_label("w", "Alpha", &["Work", "Deep"]),
+    "Work / Deep / Alpha"
+  );
+  assert_eq!(filtered_label("", "Alpha", &["Work"]), "Alpha");
+  assert_eq!(filtered_label("w", "Alpha", &[]), "Alpha");
+}

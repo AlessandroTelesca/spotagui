@@ -33,6 +33,14 @@ pub enum Lookup {
   Stop,
 }
 
+/// What the window's own read of the playing track found: the album and the credited artists
+/// with ids (the engine's playback view holds names only).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Credits {
+  pub album_id: Option<String>,
+  pub artists: Vec<crate::core::plugin_api::ArtistRef>,
+}
+
 /// The revisions that matter to the views, one counter per view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
@@ -219,6 +227,12 @@ pub struct Publisher {
   /// A playlist was touched since the Library was last rebuilt.
   recents_moved: bool,
   backfill: Backfill,
+  /// The credits read for the playing tracks so far (a handful: it is cleared when it grows).
+  credits: std::collections::HashMap<String, Credits>,
+  /// The track whose credits were asked for last: asked once, whatever the answer.
+  credits_asked: Option<String>,
+  /// A credits lookup came back: the playback view is rebuilt.
+  credits_moved: bool,
 }
 
 impl Publisher {
@@ -232,6 +246,9 @@ impl Publisher {
       playing_context: None,
       recents_moved: false,
       backfill: Backfill::default(),
+      credits: Default::default(),
+      credits_asked: None,
+      credits_moved: false,
       shared,
       pages,
       seen: None,
@@ -275,6 +292,37 @@ impl Publisher {
       .next(now, app.pending_playlist_open.is_some(), wanted, |uri| {
         mosaics.cover_of(uri).is_some()
       })
+  }
+
+  /// The playing Spotify track whose album and artist ids the window does not hold yet: the
+  /// engine's playback view carries names only, so the window asks once per track (through the
+  /// request funnel, off the engine's thread) instead of guessing from lists it may not have.
+  pub fn credits_next(&mut self, app: &App) -> Option<String> {
+    if !app.spotify_connected {
+      return None;
+    }
+    let uri = app
+      .playback_view()
+      .0
+      .as_ref()?
+      .item_uri
+      .clone()
+      .filter(|uri| uri.starts_with("spotify:track:"))?;
+    if self.credits.contains_key(&uri) || self.credits_asked.as_deref() == Some(&uri) {
+      return None;
+    }
+    self.credits_asked = Some(uri.clone());
+    Some(uri)
+  }
+
+  /// The lookup of `uri` came back (`None`: it failed; the names stay unlinked).
+  pub fn credits_done(&mut self, uri: &str, found: Option<Credits>) {
+    let Some(found) = found else { return };
+    if self.credits.len() >= 32 {
+      self.credits.clear();
+    }
+    self.credits.insert(uri.to_owned(), found);
+    self.credits_moved = true;
   }
 
   /// A playlist was played or opened now.
@@ -350,6 +398,9 @@ impl Publisher {
     let seen = Seen::of(&app.display_revisions());
     let mut changes = Changes::between(self.seen.as_ref(), &seen);
     self.seen = Some(seen);
+    if std::mem::take(&mut self.credits_moved) {
+      changes.playback = true;
+    }
     if !changes.any() && !self.mosaics_moved && !self.recents_moved {
       return;
     }
@@ -370,7 +421,7 @@ impl Publisher {
     // The library moves the playing playlist's cover in, so it rebuilds this view too; one that
     // came out the same publishes nothing.
     let engine_playback = (changes.playback || changes.connection)
-      .then(|| playback_view(app, &self.mosaics))
+      .then(|| playback_view(app, &self.mosaics, &self.credits))
       .filter(|view| self.playback.as_deref() != Some(view))
       .map(Arc::new);
     // What the window shows now is last session's, still marked stale: the engine may hold
@@ -691,8 +742,16 @@ fn remembered(engine: &PlaybackView, last: &PlaybackView) -> PlaybackView {
   view
 }
 
-fn playback_view(app: &App, mosaics: &Mosaics) -> PlaybackView {
+fn playback_view(
+  app: &App,
+  mosaics: &Mosaics,
+  credits: &std::collections::HashMap<String, Credits>,
+) -> PlaybackView {
   let (snapshot, volume, device, liked, quality, _context) = app.playback_view();
+  let known = snapshot
+    .as_ref()
+    .and_then(|snapshot| snapshot.item_uri.as_deref())
+    .and_then(|uri| credits.get(uri));
   PlaybackView {
     item: snapshot.as_ref().map(|snapshot| NowPlaying {
       title: snapshot.metadata.title.clone(),
@@ -703,6 +762,10 @@ fn playback_view(app: &App, mosaics: &Mosaics) -> PlaybackView {
       uri: snapshot.item_uri.clone(),
       is_playing: snapshot.is_playing,
       is_live: snapshot.is_live,
+      album_id: known.and_then(|credits| credits.album_id.clone()),
+      artist_refs: known
+        .map(|credits| credits.artists.clone())
+        .unwrap_or_default(),
     }),
     volume_percent: (*volume).min(100) as u8,
     device: device.clone(),
@@ -989,13 +1052,20 @@ fn queue_view(app: &App) -> QueueView {
 }
 
 fn status_view(app: &App) -> StatusView {
+  let loading = !app.status_message_is_error() && app.status_message().is_some_and(is_loading);
   StatusView {
-    message: app.status_message().map(str::to_owned),
+    message: app.status_message().filter(|_| !loading).map(str::to_owned),
+    loading,
     is_error: app.status_message_is_error(),
     api_error: app.api_error().to_owned(),
     soloist_offer: app.soloist_offer_shows(),
     soloist_pairing: app.soloist_pairing_device().map(str::to_owned),
   }
+}
+
+/// Whether a status message only says something is loading ("Loading <playlist>…").
+fn is_loading(message: &str) -> bool {
+  message.starts_with("Loading")
 }
 
 /// The party as the engine holds it. A failure to start or join has no field of its own: the
@@ -1848,6 +1918,30 @@ mod tests {
     assert_eq!(
       publisher.backfill_next(&app, t0 + std::time::Duration::from_secs(600)),
       None
+    );
+  }
+
+  #[test]
+  fn a_credits_lookup_that_comes_back_rebuilds_the_playback_view_and_a_failed_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, _shared) = publisher(dir.path());
+    publisher.credits_done("spotify:track:t1", None);
+    assert!(!publisher.credits_moved);
+    publisher.credits_done(
+      "spotify:track:t1",
+      Some(Credits {
+        album_id: Some("alb".into()),
+        artists: Vec::new(),
+      }),
+    );
+    assert!(publisher.credits_moved);
+    // The playing track's own lookup fills the view's ids when the uri matches.
+    assert_eq!(
+      publisher
+        .credits
+        .get("spotify:track:t1")
+        .and_then(|c| c.album_id.as_deref()),
+      Some("alb")
     );
   }
 }
