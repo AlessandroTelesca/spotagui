@@ -456,7 +456,12 @@ impl Reorder {
     let (Some(rows), Some(pointer)) = (&self.rows, self.pointer) else {
       return;
     };
-    if pointer.y >= rect.top() && pointer.y < rect.bottom() {
+    // Only a pointer over the list itself picks a line: a drop on the page beside it is not
+    // a queue move.
+    if pointer.y >= rect.top()
+      && pointer.y < rect.bottom()
+      && self.area.x_range().contains(pointer.x)
+    {
       let gap = reorder::gap_over(i, pointer.y > rect.center().y);
       self.now = Some(gap.min(self.movable));
     }
