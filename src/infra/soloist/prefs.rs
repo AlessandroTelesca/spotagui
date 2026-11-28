@@ -2,8 +2,8 @@
 //!
 //! Undocumented internal state (the docs say Soloist reads no config file):
 //! `audio.play_bitrate_enumeration=5` streams FLAC on 1.3.10, and
-//! `audio.normalize_v2=false` turns loudness normalization off, as librespot
-//! runs here. The official quality path is the per-device menu in the Spotify
+//! `audio.normalize_v2` switches loudness normalization (off unless
+//! `behavior.normalize_volume`, as librespot runs here). The official quality path is the per-device menu in the Spotify
 //! mobile app.
 
 use std::collections::BTreeSet;
@@ -17,12 +17,12 @@ const NORMALIZE: &str = "audio.normalize_v2";
 const SEEDED_MARKER: &str = ".spotatui-prefs-seeded";
 
 /// `existing` with spotatui's keys set, every other line kept, LF line endings.
-pub fn merge_prefs(existing: &str, enumeration: u8) -> String {
+pub fn merge_prefs(existing: &str, enumeration: u8, normalize: bool) -> String {
   let wanted = [
     (ENUMERATION, enumeration.to_string()),
     (NON_METERED, enumeration.to_string()),
     (MIGRATED, "true".to_string()),
-    (NORMALIZE, "false".to_string()),
+    (NORMALIZE, normalize.to_string()),
   ];
   let mut lines: Vec<String> = existing
     .split('\n')
@@ -57,12 +57,12 @@ pub fn user_dirs(data_dir: &Path) -> BTreeSet<String> {
 }
 
 /// Write the quality keys into every account's prefs; returns how many files changed.
-pub fn write_quality(data_dir: &Path, enumeration: u8) -> std::io::Result<usize> {
+pub fn write_quality(data_dir: &Path, enumeration: u8, normalize: bool) -> std::io::Result<usize> {
   let mut written = 0;
   for user in user_dirs(data_dir) {
     let path = users_dir(data_dir).join(user).join("prefs");
     let existing = std::fs::read_to_string(&path)?;
-    let merged = merge_prefs(&existing, enumeration);
+    let merged = merge_prefs(&existing, enumeration, normalize);
     if merged != existing {
       crate::core::auth::write_private_file_atomic(&path, merged.as_bytes())
         .map_err(std::io::Error::other)?;
@@ -103,7 +103,7 @@ mod tests {
 
   #[test]
   fn merge_prefs_sets_lossless_and_turns_normalization_off() {
-    let merged = merge_prefs(SPIKE_PREFS, 5);
+    let merged = merge_prefs(SPIKE_PREFS, 5, false);
     assert!(merged.contains("audio.play_bitrate_enumeration=5\n"));
     assert!(merged.contains("audio.play_bitrate_non_metered_enumeration=5\n"));
     assert!(merged.contains("audio.normalize_v2=false\n"));
@@ -116,28 +116,35 @@ mod tests {
   }
 
   #[test]
+  fn merge_prefs_turns_normalization_on_when_asked() {
+    let merged = merge_prefs("audio.normalize_v2=false\n", 5, true);
+    assert!(merged.contains("audio.normalize_v2=true\n"));
+    assert!(!merged.contains("audio.normalize_v2=false"));
+  }
+
+  #[test]
   fn merge_prefs_keeps_engine_owned_keys() {
-    let merged = merge_prefs(SPIKE_PREFS, 5);
+    let merged = merge_prefs(SPIKE_PREFS, 5, false);
     assert!(merged.contains("audio.crossfade_migrated_to_ps=true\n"));
     assert!(merged.contains("audio.gapless_migrated_to_ps=true\n"));
   }
 
   #[test]
   fn merge_prefs_replaces_an_old_enumeration() {
-    let merged = merge_prefs("audio.play_bitrate_enumeration=3\n", 5);
+    let merged = merge_prefs("audio.play_bitrate_enumeration=3\n", 5, false);
     assert!(!merged.contains("=3"));
     assert!(merged.contains("audio.play_bitrate_enumeration=5"));
   }
 
   #[test]
   fn merge_prefs_is_idempotent() {
-    let once = merge_prefs(SPIKE_PREFS, 5);
-    assert_eq!(merge_prefs(&once, 5), once);
+    let once = merge_prefs(SPIKE_PREFS, 5, false);
+    assert_eq!(merge_prefs(&once, 5, false), once);
   }
 
   #[test]
   fn merge_prefs_writes_lf_only_line_endings() {
-    let merged = merge_prefs("a=1\r\nb=2\r\n", 4);
+    let merged = merge_prefs("a=1\r\nb=2\r\n", 4, false);
     assert!(!merged.contains('\r'));
     assert!(merged.ends_with('\n'));
   }
@@ -165,8 +172,8 @@ mod tests {
     )
     .unwrap();
 
-    assert_eq!(write_quality(dir.path(), 5).unwrap(), 1);
-    assert_eq!(write_quality(dir.path(), 5).unwrap(), 0);
+    assert_eq!(write_quality(dir.path(), 5, false).unwrap(), 1);
+    assert_eq!(write_quality(dir.path(), 5, false).unwrap(), 0);
     assert_eq!(
       std::fs::read_to_string(dir.path().join("settings").join("prefs")).unwrap(),
       "core.clock_delta=-1\n"

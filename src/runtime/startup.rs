@@ -553,6 +553,7 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
       autoplay: behavior.streaming_autoplay,
       cache_path: crate::infra::spotify::credentials::get_default_cache_path(),
       initial_volume: runtime_state.volume_percent,
+      normalize_volume: behavior.normalize_volume,
     }
   };
   // The recovery supervisor builds every librespot player after the first one,

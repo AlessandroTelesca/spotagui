@@ -63,6 +63,8 @@ pub const ZH_HANT: SettingsStrings = SettingsStrings {
   behavior_streaming_audio_cache_description: "將播放過的音訊保留在快取目錄中（重新啟動後生效）",
   behavior_streaming_autoplay_name: "自動續播",
   behavior_streaming_autoplay_description: "清單結束後播放相關歌曲（重新啟動後生效）",
+  behavior_normalize_volume_name: "統一音量",
+  behavior_normalize_volume_description: "平衡不同歌曲之間的響度，與 Spotify 一致（重新啟動後生效）",
   behavior_startup_behavior_name: "啟動時的播放狀態",
   behavior_startup_behavior_description: "spotatui 啟動時的播放狀態。繼續：恢復上次工作階段原有狀態，包括已儲存的非 Spotify 曲目；播放：一律開始播放；暫停：一律暫停。",
   behavior_startup_route_name: "啟動頁面",

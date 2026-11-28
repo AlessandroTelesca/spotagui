@@ -898,6 +898,7 @@ fn row_of(app: &App, items: &[SettingItem], id: &str) -> Option<SettingRow> {
 /// The engine settings of the Preferences page that the Soloist setup does not carry: the
 /// librespot audio cache, the global song counter and Discord Rich Presence.
 pub const AUDIO_CACHE: &str = "behavior.streaming_audio_cache";
+pub const NORMALIZE_VOLUME: &str = "behavior.normalize_volume";
 pub const SONG_COUNT: &str = "behavior.enable_global_song_count";
 pub const DISCORD: &str = "behavior.enable_discord_rpc";
 
@@ -905,6 +906,7 @@ pub fn prefs_view(app: &App) -> PrefsView {
   let items = app.behavior_setting_items();
   PrefsView {
     audio_cache: row_of(app, &items, AUDIO_CACHE),
+    normalize_volume: row_of(app, &items, NORMALIZE_VOLUME),
     song_count: row_of(app, &items, SONG_COUNT),
     discord: row_of(app, &items, DISCORD),
   }
@@ -1461,6 +1463,19 @@ mod tests {
     let audio = prefs_view(&app).audio_cache.unwrap();
     assert_eq!(audio.id, AUDIO_CACHE);
     assert!(audio.enabled && audio.hint.is_none());
+  }
+
+  #[test]
+  fn the_normalize_volume_row_follows_the_config_and_says_it_applies_on_restart() {
+    let mut app = App::default();
+    app.spotify_connected = true;
+    let row = prefs_view(&app).normalize_volume.unwrap();
+    assert_eq!(row.id, NORMALIZE_VOLUME);
+    assert_eq!(row.value, RowValue::Bool(false));
+    assert!(row.description.contains("restart"));
+    app.user_config.behavior.normalize_volume = true;
+    let row = prefs_view(&app).normalize_volume.unwrap();
+    assert_eq!(row.value, RowValue::Bool(true));
   }
 
   #[test]

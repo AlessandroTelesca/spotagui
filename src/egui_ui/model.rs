@@ -669,6 +669,7 @@ impl SettingsView {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PrefsView {
   pub audio_cache: Option<SettingRow>,
+  pub normalize_volume: Option<SettingRow>,
   pub song_count: Option<SettingRow>,
   pub discord: Option<SettingRow>,
 }

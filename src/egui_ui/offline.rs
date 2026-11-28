@@ -209,6 +209,12 @@ fn demo_prefs() -> PrefsView {
       settings.behavior_streaming_audio_cache_description,
       false,
     ),
+    normalize_volume: switch(
+      super::publish::NORMALIZE_VOLUME,
+      settings.behavior_normalize_volume_name,
+      settings.behavior_normalize_volume_description,
+      false,
+    ),
     song_count: switch(
       super::publish::SONG_COUNT,
       settings.behavior_enable_global_song_count_name,
@@ -604,6 +610,7 @@ fn set_pref(snapshot: &mut Snapshot, id: &str, input: &SettingInput) {
   let prefs = Arc::make_mut(&mut snapshot.prefs);
   for row in [
     &mut prefs.audio_cache,
+    &mut prefs.normalize_volume,
     &mut prefs.song_count,
     &mut prefs.discord,
   ]

@@ -629,6 +629,8 @@ pub struct StreamingConfig {
   pub cache_path: Option<PathBuf>,
   /// Initial volume (0-100)
   pub initial_volume: u8,
+  /// Even out loudness between tracks (librespot's normalisation, its other settings at their defaults)
+  pub normalize_volume: bool,
 }
 
 impl Default for StreamingConfig {
@@ -640,6 +642,7 @@ impl Default for StreamingConfig {
       autoplay: true,
       cache_path: None,
       initial_volume: 100,
+      normalize_volume: false,
     }
   }
 }
@@ -747,6 +750,7 @@ impl StreamingPlayer {
       },
       // Enable periodic position updates for real-time playbar progress
       position_update_interval: Some(std::time::Duration::from_secs(1)),
+      normalisation: config.normalize_volume,
       ..Default::default()
     };
 
