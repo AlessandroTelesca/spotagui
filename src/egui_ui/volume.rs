@@ -72,12 +72,27 @@ pub enum Method {
   Scaled,
 }
 
+/// The method for the Preferences text. While the stream is not confirmed yet it still reads
+/// `Stream` (that is the method wanted); only [`internal_for`] says what the volume does.
 pub fn method(soloist: bool) -> Method {
+  use crate::infra::soloist::stream_gain::Status;
   match (soloist, stream_status()) {
     (false, _) => Method::Gain,
-    (true, crate::infra::soloist::stream_gain::Status::Stream) => Method::Stream,
-    (true, _) => Method::Scaled,
+    (true, Status::Stream | Status::Pending) => Method::Stream,
+    (true, Status::Unavailable) => Method::Scaled,
   }
+}
+
+/// Whether the engine volume is the slider itself (the cap applied elsewhere). Pure. Under
+/// Soloist only once the stream's volume has been set and confirmed: until then (start of
+/// playback, a restarted Soloist, a lost stream) the volume stays scaled onto the cap, which is
+/// already safe. *Why:* Soloist plays at the engine volume from its first sample, and the stream
+/// only exists (and can be attenuated) after that, so the slider's full value would be a loud
+/// burst. Order: the stream is lowered first, the engine volume rises after the confirmation
+/// (`sync_volume` reads this after the controller took the result); on loss this turns false
+/// first and the volume is lowered.
+pub fn internal_for(soloist: bool, status: crate::infra::soloist::stream_gain::Status) -> bool {
+  !soloist || status == crate::infra::soloist::stream_gain::Status::Stream
 }
 
 fn stream_status() -> crate::infra::soloist::stream_gain::Status {
@@ -93,7 +108,7 @@ pub fn stream_factor() -> f32 {
 /// and so does Soloist while its audio stream can be controlled; otherwise Soloist keeps the
 /// scaled volume.
 pub fn uses_internal_gain(soloist: bool) -> bool {
-  method(soloist) != Method::Scaled
+  internal_for(soloist, stream_status())
 }
 
 /// The linear output factor for a cap: librespot's own volume curve (`1000^(p/100 - 1)`, the
@@ -159,9 +174,11 @@ pub struct Watch {
 
 impl Watch {
   /// The cap changed since the last call: the engine volume to send now so the slider keeps its
-  /// position under the new cap. Nothing on the first call (there is no old cap to keep).
+  /// position under the new cap. The first call counts the old cap as 100: the volume saved by
+  /// a session that ended in stream mode is the slider's own, and Soloist (scaled until its
+  /// stream is confirmed) must not start with it at a cap below 100.
   pub fn resend(&mut self, engine: u8, cap: u8) -> Option<u8> {
-    let old = self.cap.replace(cap)?;
+    let old = self.cap.replace(cap).unwrap_or(100);
     (old != cap).then(|| engine_volume(user_volume(engine, old), cap))
   }
 
@@ -223,10 +240,41 @@ mod tests {
   }
 
   #[test]
-  fn soloist_uses_its_stream_volume_until_no_stream_can_be_controlled() {
+  fn soloist_scales_the_volume_until_its_stream_is_confirmed_and_again_after_a_loss() {
+    use crate::infra::soloist::stream_gain::Status;
+    // Not Soloist: always the player's own gain.
+    for status in [Status::Pending, Status::Stream, Status::Unavailable] {
+      assert!(internal_for(false, status));
+    }
+    // Soloist starts scaled, switches only on the confirmed apply, drops back on loss.
+    assert!(!internal_for(true, Status::Pending));
+    assert!(internal_for(true, Status::Stream));
+    assert!(!internal_for(true, Status::Pending));
+    assert!(!internal_for(true, Status::Unavailable));
+    // The Preferences text names the wanted method while pending.
     assert_eq!(method(false), Method::Gain);
-    assert_eq!(method(true), Method::Stream);
-    assert!(uses_internal_gain(true));
+  }
+
+  #[test]
+  fn the_engine_volume_is_never_the_full_slider_before_the_stream_is_confirmed() {
+    use crate::infra::soloist::stream_gain::Status;
+    let user_cap = 40;
+    for status in [Status::Pending, Status::Unavailable] {
+      let cap = if internal_for(true, status) {
+        100
+      } else {
+        user_cap
+      };
+      assert_eq!(
+        capped(Action::SetVolume(100), 100, 10, cap),
+        Action::SetVolume(40)
+      );
+    }
+    // Cap 100: scaling is the identity, so there is no audible phase at all.
+    assert_eq!(
+      capped(Action::SetVolume(100), 100, 10, 100),
+      Action::SetVolume(100)
+    );
   }
 
   #[test]
@@ -270,7 +318,7 @@ mod tests {
   #[test]
   fn changing_the_cap_resends_the_volume_that_keeps_the_slider_where_it_was() {
     let mut watch = Watch::default();
-    // The first look only learns the cap.
+    // The first look at cap 100 only learns the cap.
     assert_eq!(watch.resend(50, 100), None);
     assert_eq!(watch.resend(50, 100), None);
     // 50 % of the engine at cap 100 is the slider's 50 %: at cap 40 that is 20.
@@ -278,6 +326,12 @@ mod tests {
     assert_eq!(watch.resend(20, 40), None);
     // Back to 100: the slider's 50 % is 50 again.
     assert_eq!(watch.resend(20, 100), Some(50));
+  }
+
+  #[test]
+  fn a_first_look_under_a_cap_scales_the_saved_slider_volume_down() {
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(100, 40), Some(40));
   }
 
   #[test]
