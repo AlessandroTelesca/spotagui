@@ -406,6 +406,8 @@ async fn serve_until_quit(
   };
   tokio::pin!(ctrl_c);
   let (lookups_tx, mut lookups) = tokio::sync::mpsc::unbounded_channel::<(String, Lookup)>();
+  let (credits_tx, mut credits) =
+    tokio::sync::mpsc::unbounded_channel::<(String, Option<egui_ui::publish::Credits>)>();
   loop {
     tokio::select! {
       _ = ticks.tick() => {
@@ -437,6 +439,14 @@ async fn serve_until_quit(
         publisher.publish(&app, now);
         // The covers of an image-less playlist's first tracks, one playlist at a time, off
         // the engine's own queue: a plain read that touches no `App` state.
+        // The playing track's album and artist ids, which the engine's playback view lacks.
+        if let Some(uri) = publisher.credits_next(&app) {
+          let tx = credits_tx.clone();
+          tokio::spawn(async move {
+            let found = track_credits(&uri).await;
+            let _ = tx.send((uri, found));
+          });
+        }
         if let Some(uri) = publisher.backfill_next(&app, now) {
           let tx = lookups_tx.clone();
           tokio::spawn(async move {
@@ -444,6 +454,11 @@ async fn serve_until_quit(
             let _ = tx.send((uri, found));
           });
         }
+      }
+      Some((uri, found)) = credits.recv() => {
+        let app = app.lock().await;
+        publisher.credits_done(&uri, found);
+        publisher.publish(&app, Instant::now());
       }
       Some((uri, found)) = lookups.recv() => {
         let app = app.lock().await;
@@ -490,6 +505,26 @@ async fn serve_until_quit(
         Some(Inbound::Quit) | None => return Stop::Window,
       },
       () = &mut ctrl_c => return Stop::Signal,
+    }
+  }
+}
+
+/// The album and the credited artists of one track through the request funnel. Nothing is
+/// written to `App`.
+async fn track_credits(uri: &str) -> Option<egui_ui::publish::Credits> {
+  let id = uri.strip_prefix("spotify:track:")?;
+  let path = format!("tracks/{id}");
+  match spotify_get_typed_for::<rspotify::model::FullTrack>(&path, &[]).await {
+    Ok(track) => {
+      let info = crate::core::plugin_api::TrackInfo::from(&track);
+      Some(egui_ui::publish::Credits {
+        album_id: info.album_id,
+        artists: info.artist_refs,
+      })
+    }
+    Err(e) => {
+      log::debug!("[credits] {uri} not read: {e}");
+      None
     }
   }
 }

@@ -1052,6 +1052,8 @@ mod tests {
       uri: Some("spotify:track:t".into()),
       is_playing: true,
       is_live: false,
+      album_id: None,
+      artist_refs: Vec::new(),
     });
     assert!(view.is_playing());
     for size in [(1200.0, 750.0), (360.0, 640.0)] {

@@ -141,6 +141,8 @@ pub fn install(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Small, regular(12.0));
     style.text_styles.insert(TextStyle::Heading, semibold(22.0));
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    // Text is not selectable unless a spot asks for it: a selectable label swallows the click.
+    style.interaction.selectable_labels = false;
   });
 }
 

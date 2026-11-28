@@ -457,10 +457,10 @@ fn playlists(
     .max_height(LIST_HEIGHT)
     .auto_shrink([true, true])
     .show(ui, |ui| {
-      for card in env.library.playlist_cards() {
+      for (card, folders) in env.library.playlist_paths() {
         let wanted = env.library.editable.contains(&card.uri)
           && Some(card.uri.as_str()) != own
-          && (terms.is_empty() || card.name.to_lowercase().contains(&terms));
+          && filter_matches(&terms, &card.name, &folders);
         if !wanted {
           continue;
         }
@@ -469,7 +469,7 @@ fn playlists(
           ui,
           palette,
           ui.scope_id().with(&card.uri),
-          (None, &card.name),
+          (None, &filtered_label(&terms, &card.name, &folders)),
           false,
           added.contains(&card.uri),
         )
@@ -507,6 +507,24 @@ fn playlists(
     });
   }
   act
+}
+
+/// Whether a playlist matches the (lowercase, trimmed) filter: by its own name or by the name of
+/// any folder it sits in, so typing a folder's name lists the playlists inside it.
+fn filter_matches(terms: &str, name: &str, folders: &[&str]) -> bool {
+  terms.is_empty()
+    || name.to_lowercase().contains(terms)
+    || folders
+      .iter()
+      .any(|folder| folder.to_lowercase().contains(terms))
+}
+
+/// The row's text: while filtering, a playlist in a folder says which (`Folder / Playlist`).
+fn filtered_label(terms: &str, name: &str, folders: &[&str]) -> String {
+  if terms.is_empty() || folders.is_empty() {
+    return name.to_owned();
+  }
+  format!("{} / {name}", folders.join(" / "))
 }
 
 /// The hairline between two groups.

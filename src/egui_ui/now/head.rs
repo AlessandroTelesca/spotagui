@@ -1,11 +1,12 @@
 //! The top of the left column: the big cover and the 44 point title block under it.
 
 use super::playing::{self, Out};
+use super::words;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::model::{Card, Snapshot};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::cover as paint_cover;
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Layout, Rect, Sense, Ui};
 use eframe::epaint::text::{LayoutJob, TextFormat};
 
 const TITLE_HEIGHT: f32 = 44.0;
@@ -30,7 +31,7 @@ pub fn cover(
   let rect = paint_cover(ui, palette, covers, url, Size::Large, edge, 18.0, true);
   // A click opens the album, a right click the song menu, a drag carries the track.
   let id = ui.scope_id().with("playing-cover");
-  playing::spot(ui, id, rect, view, palette, true, out);
+  playing::spot(ui, id, rect, view, palette, playing::Link::Album, out);
   rect
 }
 
@@ -87,77 +88,58 @@ pub fn party_badge(
 }
 
 /// The title (17 points, semibold) over the artists (13.5 points, secondary colour), both cut
-/// off with an ellipsis; the whole text is the tooltip.
+/// off with an ellipsis; the whole text is the tooltip. Only the words themselves are links.
 pub fn title(ui: &mut Ui, view: &Snapshot, palette: &Palette, out: Out) {
   let width = ui.available_width();
   let (block, _) = ui.allocate_exact_size(vec2(width, TITLE_HEIGHT), Sense::hover());
-  // The title block is the cover's twin: the same click, menu and drag.
-  let id = ui.scope_id().with("playing-title");
-  let linked = playing::spot(ui, id, block, view, palette, true, out)
-    .is_some_and(|(response, linked)| linked && response.hovered());
-  let mut inner = ui.new_child(
-    egui::UiBuilder::new()
-      .max_rect(block)
-      .layout(Layout::top_down(egui::Align::Min)),
+  let title_box = Rect::from_min_size(block.min, vec2(width, TITLE_LINE));
+  let artist_box = Rect::from_min_size(
+    pos2(block.left(), block.top() + TITLE_LINE),
+    vec2(width, ARTIST_LINE),
   );
-  inner.set_clip_rect(block.intersect(ui.clip_rect()));
   let Some(item) = &view.playback.item else {
-    line(
-      &mut inner,
+    let galley = words::lay(
+      ui,
       "Nothing playing",
-      style::regular(14.0),
+      &style::regular(14.0),
       palette.text_3,
-      TITLE_LINE,
-      None,
+      width,
       false,
     );
+    let at = pos2(
+      title_box.left(),
+      title_box.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(at, galley, palette.text_3);
     return;
   };
   let artists = item.artists.join(", ");
   let tip = format!("{}\n{artists}", item.title);
-  line(
-    &mut inner,
+  let id = ui.scope_id().with("playing-title");
+  words::title_line(
+    ui,
+    title_box,
+    id,
+    view,
+    palette,
     &item.title,
-    style::semibold(17.0),
-    palette.text,
-    TITLE_LINE,
-    Some(&tip),
-    linked,
-  );
-  line(
-    &mut inner,
-    &artists,
-    style::regular(13.5),
-    palette.text_2,
-    ARTIST_LINE,
-    Some(&tip),
-    false,
-  );
-}
-
-fn line(
-  ui: &mut Ui,
-  text: &str,
-  font: egui::FontId,
-  color: egui::Color32,
-  height: f32,
-  tip: Option<&str>,
-  underline: bool,
-) {
-  ui.allocate_ui_with_layout(
-    vec2(ui.available_width(), height),
-    Layout::left_to_right(egui::Align::Center),
-    |ui| {
-      let mut text = RichText::new(text).font(font).color(color);
-      if underline {
-        text = text.underline();
-      }
-      let label = egui::Label::new(text).truncate().sense(Sense::hover());
-      let response = ui.add(label);
-      if let Some(tip) = tip {
-        response.on_hover_text(tip);
-      }
+    &style::semibold(17.0),
+    &tip,
+    Out {
+      commands: &mut *out.commands,
+      opens: &mut *out.opens,
     },
+  );
+  words::artists_line(
+    ui,
+    artist_box,
+    id.with("artists"),
+    view,
+    palette,
+    &artists,
+    &style::regular(13.5),
+    &tip,
+    out,
   );
 }
 

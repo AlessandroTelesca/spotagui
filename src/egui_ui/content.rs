@@ -11,7 +11,7 @@ use super::pages;
 use super::style::{self, Palette};
 use super::widgets::prefs::{self, Pill};
 use crate::core::action::Action;
-use eframe::egui::{Frame, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{Frame, Label, Margin, RichText, ScrollArea, Ui};
 use std::time::Instant;
 
 /// What the content area remembers between frames.
@@ -115,7 +115,7 @@ fn boot_page(ui: &mut Ui, view: &Snapshot, state: &mut State, palette: &Palette)
         }
         if let Phase::Refused(text) | Phase::Failed(text) = &*view.phase {
           ui.add_space(8.0);
-          ui.label(RichText::new(text).color(palette.text_2));
+          ui.add(Label::new(RichText::new(text).color(palette.text_2)).selectable(true));
         }
         onboarding(ui, &view.onboarding, palette, &mut commands);
         if *view.phase == Phase::Running {
@@ -298,7 +298,7 @@ fn transcript_line(ui: &mut Ui, palette: &Palette, line: &str) {
     for part in split_links(line) {
       match part {
         Part::Text(text) => {
-          ui.label(RichText::new(text).color(palette.text_2));
+          ui.add(Label::new(RichText::new(text).color(palette.text_2)).selectable(true));
         }
         Part::Link(url) => {
           let response = ui.link(url).on_hover_text("Open in the browser");

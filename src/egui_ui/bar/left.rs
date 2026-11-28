@@ -7,9 +7,10 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{quality_label, Snapshot};
 use crate::egui_ui::now::playing::{self, Out};
+use crate::egui_ui::now::words;
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::{cover, Icon, IconButton, Tone};
-use eframe::egui::{self, vec2, Id, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, vec2, Id, Layout, Rect, Sense, Ui};
 use std::time::Instant;
 
 const PAD_LEFT: f32 = 16.0;
@@ -58,7 +59,7 @@ pub fn show(
     thumb,
     view,
     palette,
-    true,
+    playing::Link::Album,
     Out {
       commands,
       opens: &mut state.opens,
@@ -66,7 +67,10 @@ pub fn show(
   );
   ui.add_space(THUMB_GAP);
   let heart_room = if fit.heart { HEART + HEART_GAP } else { 0.0 };
-  let text_width = (ui.available_width() - PAD_RIGHT - heart_room).max(0.0);
+  // The text block is as wide as its words (up to the room there is), so the heart follows the
+  // text and only reaches the cluster's right edge when the text is long.
+  let room = (ui.available_width() - PAD_RIGHT - heart_room).max(0.0);
+  let text_width = (natural_width(ui, view, BAR_TITLE) + 2.0).min(room);
   text(
     ui,
     view,
@@ -85,6 +89,7 @@ pub fn show(
 }
 
 /// The title and the artists with the codec text, in a block `width` wide (the mock's `.tt`).
+/// The click areas are the words' own rectangles: a click beside them is not a click on them.
 pub(super) fn text(
   ui: &mut Ui,
   view: &Snapshot,
@@ -94,53 +99,55 @@ pub(super) fn text(
   out: Out,
 ) {
   let (block, _) = ui.allocate_exact_size(vec2(width, TEXT_BLOCK), Sense::hover());
-  // The block is the cover's twin: a click opens the album, a right click the song menu.
-  let linked = playing::spot(
-    ui,
-    ui.scope_id().with("bar-title"),
-    block,
-    view,
-    palette,
-    true,
-    out,
-  )
-  .is_some_and(|(response, linked)| linked && response.hovered());
-  let mut inner = ui.new_child(
-    egui::UiBuilder::new()
-      .max_rect(block)
-      .layout(Layout::top_down(egui::Align::Min)),
+  let title_box = Rect::from_min_size(block.min + vec2(0.0, TEXT_TOP), vec2(width, TITLE_LINE));
+  let artist_box = Rect::from_min_size(
+    block.min + vec2(0.0, TEXT_TOP + TITLE_LINE),
+    vec2(width, ARTIST_LINE),
   );
-  inner.set_clip_rect(block.intersect(ui.clip_rect()));
-  inner.spacing_mut().item_spacing.y = 0.0;
-  inner.add_space(TEXT_TOP);
-  let ui = &mut inner;
   match view.playback.item.as_ref() {
     Some(item) => {
-      let artists = item.artists.join(", ");
-      let tip = format!("{}\n{artists}", item.title);
-      let mut title = RichText::new(&item.title)
-        .font(style::semibold(title_size))
-        .color(palette.text);
-      if linked {
-        title = title.underline();
-      }
-      line(ui, TITLE_LINE, |ui| {
-        ui.add(egui::Label::new(title).truncate().sense(Sense::hover()))
-          .on_hover_text(&tip);
-      });
+      let tip = format!("{}\n{}", item.title, item.artists.join(", "));
+      let id = ui.scope_id().with("bar-title");
+      words::title_line(
+        ui,
+        title_box,
+        id,
+        view,
+        palette,
+        &item.title,
+        &style::semibold(title_size),
+        &tip,
+        Out {
+          commands: &mut *out.commands,
+          opens: &mut *out.opens,
+        },
+      );
       let quality = quality_label(view.playback.quality.as_deref());
-      line(ui, ARTIST_LINE, |ui| {
-        artist_line(ui, palette, &artists, quality, &tip);
-      });
+      artist_row(
+        ui,
+        artist_box,
+        id.with("artists"),
+        view,
+        palette,
+        quality,
+        &tip,
+        out,
+      );
     }
     None => {
-      line(ui, TITLE_LINE, |ui| {
-        ui.label(
-          RichText::new("Nothing playing")
-            .font(style::regular(13.0))
-            .color(palette.text_3),
-        );
-      });
+      let galley = words::lay(
+        ui,
+        "Nothing playing",
+        &style::regular(13.0),
+        palette.text_3,
+        width,
+        false,
+      );
+      let at = egui::pos2(
+        title_box.left(),
+        title_box.center().y - galley.size().y / 2.0,
+      );
+      ui.painter().galley(at, galley, palette.text_3);
     }
   }
 }
@@ -196,15 +203,6 @@ pub(super) fn heart(
   }
 }
 
-/// One line box of exactly `height`, its text centred in it.
-fn line(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
-  ui.allocate_ui_with_layout(
-    vec2(ui.available_width(), height),
-    Layout::left_to_right(egui::Align::Center),
-    add,
-  );
-}
-
 /// The separator and codec text after the artists, as the web GUI words it: `Artist • FLAC 44.1`.
 pub fn quality_text(quality: &str) -> String {
   format!(" • {quality}")
@@ -215,67 +213,81 @@ pub fn artist_budget(available: f32, quality_width: f32) -> f32 {
   (available - quality_width).max(0.0)
 }
 
-/// The artists, ellipsised first, then the codec and quality (dimmer than the artists, never
-/// shortened). Returns the placed rectangles of both parts.
-fn artist_line(
-  ui: &mut Ui,
+/// The artists (each its own link), ellipsised first, then the codec and quality (dimmer than the
+/// artists, never shortened) right after them. Returns the rectangles of both parts.
+#[allow(clippy::too_many_arguments)]
+fn artist_row(
+  ui: &Ui,
+  rect: Rect,
+  id: Id,
+  view: &Snapshot,
   palette: &Palette,
-  artists: &str,
   quality: Option<&str>,
   tip: &str,
-) -> (egui::Rect, Option<egui::Rect>) {
-  ui.spacing_mut().item_spacing.x = 0.0;
+  out: Out,
+) -> (Rect, Option<Rect>) {
   let font = style::regular(12.9);
   let quality = quality.map(quality_text);
-  let quality_width = quality.as_ref().map_or(0.0, |text| {
-    ui.painter()
-      .layout_no_wrap(text.clone(), font.clone(), palette.text_3)
-      .size()
-      .x
-  });
+  let quality_galley = quality
+    .as_ref()
+    .map(|text| words::lay(ui, text, &font, palette.text_3, f32::INFINITY, false));
+  let quality_width = quality_galley
+    .as_ref()
+    .map_or(0.0, |galley| galley.size().x);
   // The codec part is never drawn in pieces: when even it alone does not fit, it is left out.
-  let fits = quality_width <= ui.available_width();
-  let (quality, quality_width) = if fits {
-    (quality, quality_width)
+  let (quality_galley, quality_width) = if quality_width <= rect.width() {
+    (quality_galley, quality_width)
   } else {
     (None, 0.0)
   };
-  let artist_width = artist_budget(ui.available_width(), quality_width);
-  let height = ui.available_height();
-  let artists = RichText::new(artists)
-    .font(font.clone())
-    .color(palette.text_2);
-  let artist_rect = ui
-    .allocate_ui_with_layout(
-      vec2(artist_width, height),
-      Layout::left_to_right(egui::Align::Center),
-      |ui| {
-        ui.add(egui::Label::new(artists).truncate().sense(Sense::hover()))
-          .on_hover_text(tip)
-          .rect
-      },
-    )
-    .inner;
-  let quality_rect = quality.map(|text| {
-    ui.add(
-      egui::Label::new(RichText::new(text).font(font).color(palette.text_3))
-        .wrap_mode(egui::TextWrapMode::Extend)
-        .sense(Sense::hover()),
-    )
-    .rect
+  let budget = artist_budget(rect.width(), quality_width);
+  let shown = view
+    .playback
+    .item
+    .as_ref()
+    .map(|item| item.artists.join(", "))
+    .unwrap_or_default();
+  let end = words::artists_line(
+    ui,
+    Rect::from_min_size(rect.min, vec2(budget, rect.height())),
+    id,
+    view,
+    palette,
+    &shown,
+    &font,
+    tip,
+    out,
+  );
+  let artist_rect = Rect::from_min_max(rect.min, egui::pos2(end, rect.max.y));
+  let quality_rect = quality_galley.map(|galley| {
+    let at = egui::pos2(end, rect.center().y - galley.size().y / 2.0);
+    let drawn = Rect::from_min_size(at, galley.size());
+    ui.painter().galley(at, galley, palette.text_3);
+    drawn
   });
   (artist_rect, quality_rect)
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
   use super::*;
-  use eframe::egui::{Context, Pos2, Rect, UiBuilder};
+  use eframe::egui::{Context, Pos2};
 
   /// Runs the artist line in a block `width` wide and returns the rectangles of its two parts.
   fn place(width: f32, artists: &str, quality: Option<&str>) -> (Rect, Option<Rect>) {
     let ctx = Context::default();
     style::install(&ctx);
+    let view = Snapshot {
+      playback: std::sync::Arc::new(crate::egui_ui::model::PlaybackView {
+        item: Some(crate::egui_ui::model::NowPlaying {
+          artists: vec![artists.to_owned()],
+          ..Default::default()
+        }),
+        ..Default::default()
+      }),
+      ..Snapshot::default()
+    };
     let mut out = None;
     for _ in 0..2 {
       let input = egui::RawInput {
@@ -284,18 +296,20 @@ mod tests {
       };
       let mut output = ctx.run_ui(input, |ui| {
         let block = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(width, ARTIST_LINE));
-        let mut child = ui.new_child(
-          UiBuilder::new()
-            .max_rect(block)
-            .layout(Layout::left_to_right(egui::Align::Center)),
-        );
-        child.set_clip_rect(block);
-        out = Some(artist_line(
-          &mut child,
+        let mut commands = Vec::new();
+        let mut opens = Vec::new();
+        out = Some(artist_row(
+          ui,
+          block,
+          Id::new("t"),
+          &view,
           &Palette::NEUTRAL,
-          artists,
           quality,
           "",
+          Out {
+            commands: &mut commands,
+            opens: &mut opens,
+          },
         ));
       });
       output.textures_delta.clear();

@@ -239,6 +239,16 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
   }
 }
 
+/// The cover that tints the content area for the open page: the page's own picture once the
+/// engine's content is there (an artist page opened by name has none until then), else the one
+/// the card that opened it carried. Home, Library and the other tabs have none.
+pub fn opened_cover(page: &Page, view: &Snapshot) -> Option<String> {
+  collection::content_of(page, view)
+    .view()
+    .and_then(|content| content.image_url.clone())
+    .or_else(|| page.cover_url().map(str::to_owned))
+}
+
 /// The command that makes a playlist named `name`; none for a blank name. The new playlist
 /// shows in the Library once the engine has reloaded the lists.
 pub fn create_playlist(name: &str) -> Option<Command> {
@@ -346,15 +356,21 @@ pub fn show(
   }
   match &current {
     Page::Home => home::show(ui, view, covers, palette, &mut picks),
-    Page::Library => library::show(
-      ui,
-      view,
-      &mut state.library,
-      covers,
-      palette,
-      &mut picks,
-      &mut out.commands,
-    ),
+    Page::Library => {
+      state.library.follow(state.nav.folders());
+      library::show(
+        ui,
+        view,
+        &mut state.library,
+        covers,
+        palette,
+        &mut picks,
+        &mut out.commands,
+      );
+      if let Some(folders) = state.library.changed() {
+        state.nav.push_folders(folders);
+      }
+    }
     Page::Lyrics => lyrics::show(
       ui,
       view,
@@ -410,7 +426,7 @@ pub fn show(
 
 /// What a card's play button sends. The liked songs have no context, so they play what the Liked
 /// page's own Play button plays (`collection::play_all`) and, until that page is loaded, `None`.
-fn play_pick(card: &Card, view: &Snapshot) -> Option<Vec<Command>> {
+pub(crate) fn play_pick(card: &Card, view: &Snapshot) -> Option<Vec<Command>> {
   if card.uri != library::LIKED_URI {
     return Some(vec![Command::act(Action::PlayContext {
       uri: card.uri.clone(),
@@ -643,5 +659,42 @@ mod tests {
     assert!(!is_busy(&Page::Lyrics, &view));
     assert!(!is_busy(&Page::Visualizer, &view));
     assert!(!is_busy(&Page::Party, &view));
+  }
+}
+
+#[cfg(test)]
+mod opened_cover_tests {
+  use super::*;
+  use crate::egui_ui::model::{CollectionView, Collections};
+  use crate::egui_ui::nav::Target;
+  use std::sync::Arc;
+
+  fn artist_page() -> Page {
+    Page::Artist(Target {
+      id: "ar1".into(),
+      title: "Band".into(),
+      sub: String::new(),
+      image_url: None,
+    })
+  }
+
+  #[test]
+  fn an_opened_artist_page_tints_from_the_artists_picture_once_the_engine_has_it() {
+    let mut view = Snapshot::default();
+    assert_eq!(opened_cover(&artist_page(), &view), None);
+    view.collections = Arc::new(Collections {
+      artist: Some(Arc::new(CollectionView {
+        kind: crate::egui_ui::model::Kind::Artist,
+        key: "ar1".into(),
+        image_url: Some("https://example.org/artist.jpg".into()),
+        ..CollectionView::default()
+      })),
+      ..Collections::default()
+    });
+    assert_eq!(
+      opened_cover(&artist_page(), &view).as_deref(),
+      Some("https://example.org/artist.jpg")
+    );
+    assert_eq!(opened_cover(&Page::Home, &view), None);
   }
 }

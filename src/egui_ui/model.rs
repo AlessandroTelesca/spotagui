@@ -37,6 +37,13 @@ pub struct NowPlaying {
   pub uri: Option<String>,
   pub is_playing: bool,
   pub is_live: bool,
+  /// The album's id, when the window's own lookup of the track has come back (the engine's
+  /// playback view carries names only). Absent in pages saved by older builds.
+  #[serde(default)]
+  pub album_id: Option<String>,
+  /// The credited artists with their ids, from the same lookup; empty until it came back.
+  #[serde(default)]
+  pub artist_refs: Vec<crate::core::plugin_api::ArtistRef>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -285,6 +292,28 @@ pub struct LibraryView {
 }
 
 impl LibraryView {
+  /// Every playlist card with the names of the folders it sits in, outermost first.
+  pub fn playlist_paths(&self) -> Vec<(&Card, Vec<&str>)> {
+    fn walk<'a>(
+      nodes: &'a [Node],
+      path: &mut Vec<&'a str>,
+      out: &mut Vec<(&'a Card, Vec<&'a str>)>,
+    ) {
+      for node in nodes {
+        if node.card.kind == CardKind::Folder {
+          path.push(&node.card.name);
+          walk(&node.children, path, out);
+          path.pop();
+        } else {
+          out.push((&node.card, path.clone()));
+        }
+      }
+    }
+    let mut out = Vec::new();
+    walk(&self.playlists, &mut Vec::new(), &mut out);
+    out
+  }
+
   /// Every playlist card, folders flattened (the Home shelf and the open-page lookup).
   pub fn playlist_cards(&self) -> Vec<&Card> {
     fn walk<'a>(nodes: &'a [Node], out: &mut Vec<&'a Card>) {

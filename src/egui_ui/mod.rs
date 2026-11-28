@@ -522,18 +522,11 @@ impl eframe::App for Window {
     let view = self.link.shared.snapshot();
     // The cover of the opened album, artist or playlist tints the page; Home and Library are no
     // collection, so they have none.
-    let opened = self
-      .shell
-      .content
-      .pages
-      .nav
-      .current()
-      .cover_url()
-      .map(str::to_owned);
+    let opened = pages::opened_cover(self.shell.content.pages.nav.current(), &view);
     let sources = theme::Sources {
       mode: self.settings.get().colouring,
       opened: opened.as_deref(),
-      context: view.playback.context_image_url.as_deref(),
+      context: now::playing::context_cover(&view),
       track: view
         .playback
         .item
