@@ -3,7 +3,7 @@
 //! `lyState` (the active line and the progress inside it), `animScroll` (the scroll's ease) and
 //! its `--ease` (the lines' fades).
 
-use crate::egui_ui::model::LyricLine;
+use crate::egui_ui::model::{LyricLine, LyricWord, LyricsView};
 
 /// The longest a line's sweep takes: the mock's `Math.min(8, gap)`.
 const SWEEP_MAX_MS: u64 = 8_000;
@@ -49,6 +49,76 @@ pub fn sweep_span_ms(lines: &[LyricLine], active: usize, duration_ms: u64) -> u6
     None => duration_ms
       .saturating_sub(line.at_ms)
       .clamp(LAST_SWEEP_MIN_MS, LAST_SWEEP_MAX_MS),
+  }
+}
+
+/// How long the last word of a line fills when the source gives it no end.
+const LAST_WORD_MS: u64 = 600;
+
+/// How much of a word-timed line is filled: the first `whole` words completely and the word at
+/// index `whole` by `part` (0 to 1). `whole == words.len()` is a finished line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WordFill {
+  pub whole: usize,
+  pub part: f32,
+}
+
+/// Which words of a line are sung at `time_ms`, and how far the current one is: a word fills
+/// from its `start_ms` to its end (its `end_ms`, else the next word's start, else
+/// [`LAST_WORD_MS`] later). Between two words (a gap) the earlier one stays full and the next
+/// one is empty; after the last word the whole line is full.
+pub fn word_fill(words: &[LyricWord], time_ms: i64) -> WordFill {
+  for (i, word) in words.iter().enumerate() {
+    let start = i64::try_from(word.start_ms).unwrap_or(i64::MAX);
+    let end = word
+      .end_ms
+      .or_else(|| words.get(i + 1).map(|next| next.start_ms))
+      .unwrap_or(word.start_ms + LAST_WORD_MS)
+      .max(word.start_ms);
+    let end = i64::try_from(end).unwrap_or(i64::MAX);
+    if time_ms < start {
+      return WordFill {
+        whole: i,
+        part: 0.0,
+      };
+    }
+    if time_ms < end {
+      return WordFill {
+        whole: i,
+        part: ((time_ms - start) as f32 / (end - start).max(1) as f32).clamp(0.0, 1.0),
+      };
+    }
+  }
+  WordFill {
+    whole: words.len(),
+    part: 0.0,
+  }
+}
+
+/// The share (0 to 1) of a line's text that `fill` covers, by character count: the edge of the
+/// sweep sits at that share of the line's width. Zero for a line without text.
+pub fn text_fraction(words: &[LyricWord], fill: WordFill) -> f32 {
+  let chars = |word: &LyricWord| word.text.chars().count() as f32;
+  let total: f32 = words.iter().map(chars).sum();
+  if total <= 0.0 {
+    return 0.0;
+  }
+  let done: f32 = words.iter().take(fill.whole).map(chars).sum();
+  let current = words.get(fill.whole).map_or(0.0, chars) * fill.part;
+  ((done + current) / total).clamp(0.0, 1.0)
+}
+
+/// How far along line `line` the sweep is: by its words when the line has word timing, else by
+/// time across the line (see [`progress`]). The flag says it came from words.
+pub fn line_progress(
+  lyrics: &LyricsView,
+  line: usize,
+  time_ms: i64,
+  duration_ms: u64,
+) -> (f32, bool) {
+  match lyrics.words.get(line).filter(|words| !words.is_empty()) {
+    Some(words) => (text_fraction(words, word_fill(words, time_ms)), true),
+    None => (progress(&lyrics.lines, line, time_ms, duration_ms), false),
   }
 }
 
@@ -216,6 +286,86 @@ mod tests {
     assert_eq!(offset_text(0), "0.0 s");
     assert_eq!(offset_text(500), "+0.5 s");
     assert_eq!(offset_text(-1500), "\u{2212}1.5 s");
+  }
+
+  fn word(start: u64, end: Option<u64>, text: &str) -> LyricWord {
+    LyricWord {
+      start_ms: start,
+      end_ms: end,
+      text: text.to_owned(),
+    }
+  }
+
+  fn three() -> Vec<LyricWord> {
+    vec![
+      word(1000, Some(1400), "one "),
+      word(1500, Some(2000), "two "),
+      word(2000, None, "three"),
+    ]
+  }
+
+  fn fill(whole: usize, part: f32) -> WordFill {
+    WordFill { whole, part }
+  }
+
+  #[test]
+  fn a_word_fills_smoothly_over_its_own_duration() {
+    let w = three();
+    assert_eq!(word_fill(&w, 500), fill(0, 0.0));
+    assert_eq!(word_fill(&w, 1000), fill(0, 0.0));
+    assert_eq!(word_fill(&w, 1200), fill(0, 0.5));
+    assert_eq!(word_fill(&w, 1750), fill(1, 0.5));
+  }
+
+  #[test]
+  fn in_a_gap_between_words_the_earlier_is_full_and_the_next_empty() {
+    let w = three();
+    assert_eq!(word_fill(&w, 1400), fill(1, 0.0));
+    assert_eq!(word_fill(&w, 1450), fill(1, 0.0));
+  }
+
+  #[test]
+  fn the_last_word_without_an_end_fills_in_600_ms_then_the_line_is_full() {
+    let w = three();
+    assert_eq!(word_fill(&w, 2000), fill(2, 0.0));
+    let half = word_fill(&w, 2300);
+    assert_eq!(half.whole, 2);
+    assert!((half.part - 0.5).abs() < 1e-6);
+    assert_eq!(word_fill(&w, 2600), fill(3, 0.0));
+    assert_eq!(word_fill(&w, 99_000), fill(3, 0.0));
+    assert_eq!(word_fill(&[], 5), fill(0, 0.0));
+  }
+
+  #[test]
+  fn a_word_without_an_end_ends_where_the_next_word_starts() {
+    let w = vec![word(0, None, "a "), word(1000, None, "b")];
+    assert_eq!(word_fill(&w, 500), fill(0, 0.5));
+  }
+
+  #[test]
+  fn the_text_fraction_counts_characters_of_whole_words_and_the_part_of_the_current() {
+    let w = three();
+    // "one " 4 + "two " 4 + "three" 5 = 13.
+    assert_eq!(text_fraction(&w, fill(0, 0.0)), 0.0);
+    assert!((text_fraction(&w, fill(1, 0.5)) - 6.0 / 13.0).abs() < 1e-6);
+    assert_eq!(text_fraction(&w, fill(3, 0.0)), 1.0);
+    assert_eq!(text_fraction(&[], fill(0, 0.0)), 0.0);
+  }
+
+  #[test]
+  fn a_line_without_words_sweeps_by_time_as_before() {
+    let view = LyricsView {
+      lines: lines(&[1000, 5000]),
+      ..LyricsView::default()
+    };
+    assert_eq!(line_progress(&view, 0, 3000, 60_000), (0.5, false));
+    let timed = LyricsView {
+      words: vec![three(), Vec::new()],
+      ..view
+    };
+    let (p, by_words) = line_progress(&timed, 0, 1750, 60_000);
+    assert!(by_words && (p - 6.0 / 13.0).abs() < 1e-6);
+    assert!(!line_progress(&timed, 1, 5500, 60_000).1);
   }
 
   #[test]

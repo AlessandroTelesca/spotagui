@@ -770,6 +770,16 @@ pub struct LyricLine {
   pub text: String,
 }
 
+/// One word of a line with its own timing (Spotify's word-synced lyrics). `text` keeps its
+/// trailing space; the times are track milliseconds, like a line's `at_ms`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LyricWord {
+  pub start_ms: u64,
+  /// Absent for the last word of a line when the source gives no end.
+  pub end_ms: Option<u64>,
+  pub text: String,
+}
+
 /// The engine's lyrics, tied to the track they were fetched for so the lines of the previous
 /// track never show under the new one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -782,6 +792,10 @@ pub struct LyricsView {
   /// made up.
   pub synced: bool,
   pub lines: Vec<LyricLine>,
+  /// The words of each line, parallel to `lines`; a line (or the whole track) without word
+  /// timing has an empty list, and then the line sweeps as a whole.
+  #[serde(default)]
+  pub words: Vec<Vec<LyricWord>>,
 }
 
 /// The playback position at the moment the engine read it. It is not part of the

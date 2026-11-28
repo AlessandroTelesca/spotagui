@@ -191,7 +191,41 @@ pub fn lyrics(synced: bool) -> LyricsView {
         text: (*text).to_owned(),
       })
       .collect(),
+    words: Vec::new(),
   }
+}
+
+/// The demo lyrics with invented word timing: each line's words share 80% of the time to the
+/// next line (at most four seconds).
+pub fn with_words(mut view: LyricsView) -> LyricsView {
+  view.words = view
+    .lines
+    .iter()
+    .enumerate()
+    .map(|(n, line)| {
+      let next = view
+        .lines
+        .get(n + 1)
+        .map_or(line.at_ms + 4_000, |l| l.at_ms);
+      let span = ((next - line.at_ms).min(4_000) as f64 * 0.8) as u64;
+      let words: Vec<&str> = line.text.split(' ').collect();
+      let step = span / words.len().max(1) as u64;
+      words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| crate::egui_ui::model::LyricWord {
+          start_ms: line.at_ms + i as u64 * step,
+          end_ms: (i + 1 < words.len()).then(|| line.at_ms + (i as u64 + 1) * step - 60),
+          text: if i + 1 < words.len() {
+            format!("{word} ")
+          } else {
+            (*word).to_owned()
+          },
+        })
+        .collect()
+    })
+    .collect();
+  view
 }
 
 /// Five items in the native queue and 25 in the Spotify queue.

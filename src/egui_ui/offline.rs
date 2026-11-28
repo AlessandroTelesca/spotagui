@@ -92,6 +92,9 @@ fn demo_party(scenario: &str) -> PartyView {
 fn seed_lyrics(snapshot: &mut Snapshot, flags: &[&str], now: Instant) {
   let has = |flag: &str| flags.contains(&flag);
   snapshot.lyrics = Arc::new(demo::lyrics(!has("unsynced")));
+  if has("words") {
+    snapshot.lyrics = Arc::new(demo::with_words(snapshot.lyrics.as_ref().clone()));
+  }
   let state = if has("none") {
     Some(LyricsState::NotFound)
   } else if has("loading") {

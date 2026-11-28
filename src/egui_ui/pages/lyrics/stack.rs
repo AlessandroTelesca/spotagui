@@ -12,7 +12,7 @@
 
 use super::layout::{Measure, Row};
 use super::timing;
-use crate::egui_ui::model::{LyricLine, Snapshot};
+use crate::egui_ui::model::{LyricsView, Snapshot};
 use crate::egui_ui::style;
 use eframe::egui::emath::TSTransform;
 use eframe::egui::epaint::TextShape;
@@ -71,11 +71,14 @@ pub struct Quad {
   pub dots: bool,
   /// How far along the current line the song is, 0 to 1.
   pub progress: f32,
+  /// The progress comes from the line's words (so the sweep's edge is sharper).
+  pub by_words: bool,
 }
 
 /// The mock's `lyState`: the current line from the playhead `time_ms` (offset already taken
 /// out), its neighbours, and whether a long pause shows the dots instead.
-pub fn quad(lines: &[LyricLine], time_ms: i64, duration_ms: u64) -> Quad {
+pub fn quad(lyrics: &LyricsView, time_ms: i64, duration_ms: u64) -> Quad {
+  let lines = &lyrics.lines;
   let Some(started) = timing::active_line(lines, time_ms) else {
     return Quad {
       cur: None,
@@ -83,10 +86,11 @@ pub fn quad(lines: &[LyricLine], time_ms: i64, duration_ms: u64) -> Quad {
       next: (!lines.is_empty()).then_some(0),
       dots: true,
       progress: 0.0,
+      by_words: false,
     };
   };
   let next = (started + 1 < lines.len()).then_some(started + 1);
-  let progress = timing::progress(lines, started, time_ms, duration_ms);
+  let (progress, by_words) = timing::line_progress(lyrics, started, time_ms, duration_ms);
   let begins = lines[started].at_ms;
   let gap = next.map_or(u64::MAX, |n| lines[n].at_ms.saturating_sub(begins));
   let sweep_ms = timing::sweep_span_ms(lines, started, duration_ms);
@@ -98,6 +102,7 @@ pub fn quad(lines: &[LyricLine], time_ms: i64, duration_ms: u64) -> Quad {
       next,
       dots: next.is_some(),
       progress: 1.0,
+      by_words: false,
     };
   }
   Quad {
@@ -106,6 +111,7 @@ pub fn quad(lines: &[LyricLine], time_ms: i64, duration_ms: u64) -> Quad {
     next,
     dots: false,
     progress,
+    by_words,
   }
 }
 
@@ -295,7 +301,11 @@ impl Stack {
       .item
       .as_ref()
       .map_or(0, |item| u64::from(item.duration_ms));
-    let q = quad(lines, timing::lyric_time(position_ms, offset_ms), duration);
+    let q = quad(
+      &view.lyrics,
+      timing::lyric_time(position_ms, offset_ms),
+      duration,
+    );
     let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
     let measure = Measure::new(&painter, style::serif(fs));
     // Everything the stack could draw this frame: the three lines and the ones still gliding.
@@ -371,7 +381,7 @@ impl Stack {
         fs,
         at,
         opacity,
-        (q.cur == Some(index)).then_some(q.progress),
+        (q.cur == Some(index)).then_some((q.progress, q.by_words)),
       );
     }
     self
@@ -407,7 +417,7 @@ fn paint_line(
   fs: f32,
   at: Pose,
   opacity: f32,
-  sweep: Option<f32>,
+  sweep: Option<(f32, bool)>,
 ) {
   let row_height = fs * LINE_HEIGHT;
   let height = rows.len() as f32 * row_height;
@@ -420,9 +430,15 @@ fn paint_line(
     let pos = pos2(middle.x - row.width / 2.0, top);
     let mut shape = TextShape::new(pos, Arc::clone(&row.galley), Color32::WHITE);
     match sweep {
-      Some(p) => {
+      Some((p, by_words)) => {
         let own = ((p * total - before) / row.width.max(1.0)).clamp(0.0, 1.0);
-        super::sweep_colours(&mut shape, own, row.width, opacity, fs);
+        super::sweep_colours(
+          &mut shape,
+          own,
+          row.width,
+          opacity,
+          super::sweep_font(fs, by_words),
+        );
       }
       None => shape.opacity_factor = opacity,
     }
@@ -438,15 +454,19 @@ fn paint_line(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::egui_ui::model::LyricLine;
 
-  fn lines(times: &[u64]) -> Vec<LyricLine> {
-    times
-      .iter()
-      .map(|at_ms| LyricLine {
-        at_ms: *at_ms,
-        text: format!("line {at_ms}"),
-      })
-      .collect()
+  fn lines(times: &[u64]) -> LyricsView {
+    LyricsView {
+      lines: times
+        .iter()
+        .map(|at_ms| LyricLine {
+          at_ms: *at_ms,
+          text: format!("line {at_ms}"),
+        })
+        .collect(),
+      ..LyricsView::default()
+    }
   }
 
   fn one_row(_: usize) -> usize {
@@ -463,7 +483,8 @@ mod tests {
         prev: None,
         next: Some(0),
         dots: true,
-        progress: 0.0
+        progress: 0.0,
+        by_words: false
       }
     );
   }

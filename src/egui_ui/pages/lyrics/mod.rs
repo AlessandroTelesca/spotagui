@@ -531,8 +531,7 @@ fn lines(
         ctx.set_cursor_icon(eframe::egui::CursorIcon::PointingHand);
       }
     }
-    let sweep =
-      (active == Some(k)).then(|| timing::progress(&lyrics.lines, k, lyric_time, duration));
+    let sweep = (active == Some(k)).then(|| timing::line_progress(lyrics, k, lyric_time, duration));
     let total: f32 = line.rows.iter().map(|row| row.width).sum::<f32>().max(1.0);
     let mut before = 0.0;
     for (r, row) in line.rows.iter().enumerate() {
@@ -542,9 +541,15 @@ fn lines(
       );
       let mut shape = TextShape::new(pos, Arc::clone(&row.galley), Color32::WHITE);
       match sweep {
-        Some(p) => {
+        Some((p, by_words)) => {
           let own = ((p * total - before) / row.width.max(1.0)).clamp(0.0, 1.0);
-          sweep_colours(&mut shape, own, row.width, opacity, layout::FONT);
+          sweep_colours(
+            &mut shape,
+            own,
+            row.width,
+            opacity,
+            sweep_font(layout::FONT, by_words),
+          );
         }
         None => shape.opacity_factor = opacity,
       }
@@ -569,6 +574,16 @@ fn lines(
 fn clipped_hit(hit: Rect, area: Rect) -> Option<Rect> {
   let inside = hit.intersect(area);
   (inside.width() > 0.0 && inside.height() > 0.0).then_some(inside)
+}
+
+/// The size the sweep's feather is taken from: a word-timed line's edge is sharper (a third of
+/// the line sweep's feather), so the words read as filled one by one.
+pub fn sweep_font(font: f32, by_words: bool) -> f32 {
+  if by_words {
+    font * 0.3 / layout::FEATHER
+  } else {
+    font
+  }
 }
 
 /// The soft sweep over a row: left of the edge the text is full white, right of it 58%, with a
@@ -666,6 +681,7 @@ mod tests {
           text: text.into(),
         })
         .collect(),
+      words: Vec::new(),
     })
   }
 

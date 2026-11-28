@@ -1107,6 +1107,23 @@ fn lyrics_view(app: &App) -> LyricsView {
         text: text.clone(),
       })
       .collect(),
+    words: if app.lyrics_have_word_timing() {
+      (0..app.lyrics().map_or(0, <[_]>::len))
+        .map(|line| {
+          app
+            .lyric_words(line)
+            .iter()
+            .map(|word| crate::egui_ui::model::LyricWord {
+              start_ms: word.start_ms,
+              end_ms: word.end_ms,
+              text: word.text.clone(),
+            })
+            .collect()
+        })
+        .collect()
+    } else {
+      Vec::new()
+    },
   }
 }
 
