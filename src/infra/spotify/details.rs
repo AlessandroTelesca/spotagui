@@ -176,7 +176,11 @@ fn audio_formats(track: &ProtoTrack) -> Vec<AudioFormat> {
       });
     }
   }
-  formats.sort_by(|a, b| b.bitrate_kbps.cmp(&a.bitrate_kbps).then(a.format.cmp(&b.format)));
+  formats.sort_by(|a, b| {
+    b.bitrate_kbps
+      .cmp(&a.bitrate_kbps)
+      .then(a.format.cmp(&b.format))
+  });
   formats
 }
 
@@ -348,9 +352,18 @@ mod tests {
 
   #[test]
   fn the_date_text_keeps_the_precision_spotify_gave() {
-    assert_eq!(date_text(&date(2001, Some(3), Some(12))), Some(("2001-03-12".into(), "day")));
-    assert_eq!(date_text(&date(2001, Some(3), None)), Some(("2001-03".into(), "month")));
-    assert_eq!(date_text(&date(2001, None, None)), Some(("2001".into(), "year")));
+    assert_eq!(
+      date_text(&date(2001, Some(3), Some(12))),
+      Some(("2001-03-12".into(), "day"))
+    );
+    assert_eq!(
+      date_text(&date(2001, Some(3), None)),
+      Some(("2001-03".into(), "month"))
+    );
+    assert_eq!(
+      date_text(&date(2001, None, None)),
+      Some(("2001".into(), "year"))
+    );
     assert_eq!(date_text(&date(0, None, None)), None);
   }
 
@@ -393,6 +406,9 @@ mod tests {
     assert_eq!(details.languages, vec!["en".to_string()]);
     assert_eq!(details.has_lyrics, Some(true));
     assert_eq!(details.has_preview, Some(false));
-    assert_eq!(details.album.as_ref().map(|a| a.name.as_str()), Some("Discovery"));
+    assert_eq!(
+      details.album.as_ref().map(|a| a.name.as_str()),
+      Some("Discovery")
+    );
   }
 }

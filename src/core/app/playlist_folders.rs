@@ -575,7 +575,8 @@ impl App {
     before_uri: Option<String>,
     into_folder: Option<String>,
   ) {
-    let is_entry = |uri: &str| uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:folder:");
+    let is_entry =
+      |uri: &str| uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:folder:");
     if !is_entry(&item_uri) || before_uri.as_deref().is_some_and(|uri| !is_entry(uri)) {
       return;
     }
@@ -603,7 +604,11 @@ impl App {
 mod tests {
   use super::*;
 
-  fn node(uri: &str, kind: PlaylistFolderNodeType, children: Vec<PlaylistFolderNode>) -> PlaylistFolderNode {
+  fn node(
+    uri: &str,
+    kind: PlaylistFolderNodeType,
+    children: Vec<PlaylistFolderNode>,
+  ) -> PlaylistFolderNode {
     PlaylistFolderNode {
       name: None,
       node_type: kind,
@@ -616,10 +621,14 @@ mod tests {
   fn folder_ids_follow_the_tree_depth_first_parent_before_children() {
     use PlaylistFolderNodeType::{Folder, Playlist};
     let nodes = vec![
-      node("spotify:folder:A", Folder, vec![
-        node("spotify:playlist:x", Playlist, vec![]),
-        node("spotify:folder:B", Folder, vec![]),
-      ]),
+      node(
+        "spotify:folder:A",
+        Folder,
+        vec![
+          node("spotify:playlist:x", Playlist, vec![]),
+          node("spotify:folder:B", Folder, vec![]),
+        ],
+      ),
       node("spotify:folder:C", Folder, vec![]),
     ];
     assert_eq!(
@@ -645,11 +654,20 @@ mod tests {
       current_id: 1,
       target_id: 0,
     });
-    assert_eq!(app.library_entry_uri(&forward).as_deref(), Some("spotify:folder:A"));
+    assert_eq!(
+      app.library_entry_uri(&forward).as_deref(),
+      Some("spotify:folder:A")
+    );
     assert_eq!(app.library_entry_uri(&back), None);
     let uri = app.all_playlists[0].uri.clone();
-    let entry = PlaylistFolderItem::Playlist { index: 0, current_id: 0 };
-    assert_eq!(app.library_entry_uri(&entry).is_some(), uri.starts_with("spotify:playlist:"));
+    let entry = PlaylistFolderItem::Playlist {
+      index: 0,
+      current_id: 0,
+    };
+    assert_eq!(
+      app.library_entry_uri(&entry).is_some(),
+      uri.starts_with("spotify:playlist:")
+    );
   }
 
   #[test]
@@ -657,12 +675,26 @@ mod tests {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
     app.move_library_item("spotify:track:x".into(), None, None);
-    app.move_library_item("spotify:playlist:a".into(), Some("spotify:track:x".into()), None);
-    app.move_library_item("spotify:playlist:a".into(), None, Some("spotify:playlist:f".into()));
+    app.move_library_item(
+      "spotify:playlist:a".into(),
+      Some("spotify:track:x".into()),
+      None,
+    );
+    app.move_library_item(
+      "spotify:playlist:a".into(),
+      None,
+      Some("spotify:playlist:f".into()),
+    );
     app.create_library_folder("  ".into());
     assert!(rx.try_recv().is_err());
-    app.move_library_item("spotify:playlist:a".into(), Some("spotify:folder:F".into()), None);
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::MoveLibraryItem(item, Some(before), None)) if item == "spotify:playlist:a" && before == "spotify:folder:F"));
+    app.move_library_item(
+      "spotify:playlist:a".into(),
+      Some("spotify:folder:F".into()),
+      None,
+    );
+    assert!(
+      matches!(rx.try_recv(), Ok(IoEvent::MoveLibraryItem(item, Some(before), None)) if item == "spotify:playlist:a" && before == "spotify:folder:F")
+    );
     app.create_library_folder(" Trips ".into());
     assert!(matches!(rx.try_recv(), Ok(IoEvent::CreateLibraryFolder(name)) if name == "Trips"));
   }

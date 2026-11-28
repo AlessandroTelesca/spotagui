@@ -835,8 +835,13 @@ fn library_move_error(error: LibraryMoveError) -> anyhow::Error {
         .playlist_changed
         .to_string()))
     }
-    LibraryMoveError::IntoItself => api_error(StatusCode::BAD_REQUEST, "A folder cannot go into itself"),
-    LibraryMoveError::WrongFolder => api_error(StatusCode::BAD_REQUEST, "The drop target is not in that folder"),
+    LibraryMoveError::IntoItself => {
+      api_error(StatusCode::BAD_REQUEST, "A folder cannot go into itself")
+    }
+    LibraryMoveError::WrongFolder => api_error(
+      StatusCode::BAD_REQUEST,
+      "The drop target is not in that folder",
+    ),
   }
 }
 
@@ -961,68 +966,162 @@ mod library_order_tests {
   #[test]
   fn a_playlist_moves_down_and_up_at_the_top_level() {
     let raw = list();
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p5"), None), mv(0, 1, 6));
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p5", Some("spotify:playlist:p2"), None), mv(6, 1, 1));
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p1",
+        Some("spotify:playlist:p5"),
+        None
+      ),
+      mv(0, 1, 6)
+    );
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p5",
+        Some("spotify:playlist:p2"),
+        None
+      ),
+      mv(6, 1, 1)
+    );
   }
 
   #[test]
   fn dropping_before_a_folder_lands_before_its_start_marker() {
     let raw = list();
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p5", Some("spotify:folder:A"), None), mv(6, 1, 2));
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p5", Some("spotify:folder:A"), None),
+      mv(6, 1, 2)
+    );
   }
 
   #[test]
   fn a_playlist_moves_into_a_folder_before_a_member_or_at_its_end() {
     let raw = list();
     assert_eq!(
-      resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p4"), Some("spotify:folder:A")),
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p1",
+        Some("spotify:playlist:p4"),
+        Some("spotify:folder:A")
+      ),
       mv(0, 1, 4)
     );
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", None, Some("spotify:folder:A")), mv(0, 1, 5));
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p1", None, Some("spotify:folder:A")),
+      mv(0, 1, 5)
+    );
   }
 
   #[test]
   fn a_playlist_moves_out_of_a_folder() {
     let raw = list();
     // To the very end of the top level, and between the end marker and the next playlist.
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p3", None, None), mv(3, 1, 7));
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p4", Some("spotify:playlist:p5"), None), mv(4, 1, 6));
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p3", None, None),
+      mv(3, 1, 7)
+    );
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p4",
+        Some("spotify:playlist:p5"),
+        None
+      ),
+      mv(4, 1, 6)
+    );
   }
 
   #[test]
   fn a_folder_block_moves_with_its_markers_and_contents() {
     let raw = list();
-    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p1"), None), mv(2, 4, 0));
-    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", None, None), mv(2, 4, 7));
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p1"), None),
+      mv(2, 4, 0)
+    );
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:folder:A", None, None),
+      mv(2, 4, 7)
+    );
   }
 
   #[test]
   fn a_folder_cannot_go_into_itself_but_can_go_into_another() {
     let raw = list();
-    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p3"), None), Err(LibraryMoveError::IntoItself));
-    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", None, Some("spotify:folder:A")), Err(LibraryMoveError::IntoItself));
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p3"), None),
+      Err(LibraryMoveError::IntoItself)
+    );
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:folder:A", None, Some("spotify:folder:A")),
+      Err(LibraryMoveError::IntoItself)
+    );
     let mut nested = list();
     nested.extend(["spotify:start-group:B:B", "spotify:end-group:B"].map(String::from));
-    assert_eq!(resolve_library_move(&nested, "spotify:folder:B", None, Some("spotify:folder:A")), mv(7, 2, 5));
+    assert_eq!(
+      resolve_library_move(&nested, "spotify:folder:B", None, Some("spotify:folder:A")),
+      mv(7, 2, 5)
+    );
   }
 
   #[test]
   fn gaps_at_the_edge_of_the_block_change_nothing() {
     let raw = list();
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p1"), None), Ok(None));
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p2"), None), Ok(None));
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p5", None, None), Ok(None));
-    assert_eq!(resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p5"), None), Ok(None));
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p1",
+        Some("spotify:playlist:p1"),
+        None
+      ),
+      Ok(None)
+    );
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p1",
+        Some("spotify:playlist:p2"),
+        None
+      ),
+      Ok(None)
+    );
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p5", None, None),
+      Ok(None)
+    );
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:folder:A", Some("spotify:playlist:p5"), None),
+      Ok(None)
+    );
   }
 
   #[test]
   fn unknown_items_and_mismatched_folders_are_refused() {
     let raw = list();
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:zz", None, None), Err(LibraryMoveError::ItemMissing));
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:zz"), None), Err(LibraryMoveError::TargetMissing));
-    assert_eq!(resolve_library_move(&raw, "spotify:playlist:p1", None, Some("spotify:folder:Z")), Err(LibraryMoveError::TargetMissing));
     assert_eq!(
-      resolve_library_move(&raw, "spotify:playlist:p1", Some("spotify:playlist:p2"), Some("spotify:folder:A")),
+      resolve_library_move(&raw, "spotify:playlist:zz", None, None),
+      Err(LibraryMoveError::ItemMissing)
+    );
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p1",
+        Some("spotify:playlist:zz"),
+        None
+      ),
+      Err(LibraryMoveError::TargetMissing)
+    );
+    assert_eq!(
+      resolve_library_move(&raw, "spotify:playlist:p1", None, Some("spotify:folder:Z")),
+      Err(LibraryMoveError::TargetMissing)
+    );
+    assert_eq!(
+      resolve_library_move(
+        &raw,
+        "spotify:playlist:p1",
+        Some("spotify:playlist:p2"),
+        Some("spotify:folder:A")
+      ),
       Err(LibraryMoveError::WrongFolder)
     );
   }

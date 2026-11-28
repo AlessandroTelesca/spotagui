@@ -77,8 +77,13 @@ impl App {
     let state = &mut self.track_info;
     if let Some(at) = state.details.iter().position(|(held, _)| held == uri) {
       let held = &state.details[at].1;
-      let retry = matches!(held.audio_status, crate::core::track_details::AudioStatus::Failed)
-        || matches!(held.metadata_status, crate::core::track_details::AudioStatus::Failed);
+      let retry = matches!(
+        held.audio_status,
+        crate::core::track_details::AudioStatus::Failed
+      ) || matches!(
+        held.metadata_status,
+        crate::core::track_details::AudioStatus::Failed
+      );
       // Most recently asked for goes last.
       if let Some(entry) = state.details.remove(at) {
         state.details.push_back(entry);
@@ -126,9 +131,16 @@ impl App {
   }
 
   /// Stores the metadata part of a details answer (keeps the audio part already there).
-  pub(crate) fn set_track_details(&mut self, mut details: crate::core::track_details::TrackDetails) {
+  pub(crate) fn set_track_details(
+    &mut self,
+    mut details: crate::core::track_details::TrackDetails,
+  ) {
     let state = &mut self.track_info;
-    if let Some((_, held)) = state.details.iter_mut().find(|(uri, _)| *uri == details.uri) {
+    if let Some((_, held)) = state
+      .details
+      .iter_mut()
+      .find(|(uri, _)| *uri == details.uri)
+    {
       details.audio = held.audio.take();
       details.audio_status = held.audio_status;
       details.metadata_status = crate::core::track_details::AudioStatus::Ready;
@@ -239,7 +251,10 @@ impl App {
 
   /// Seeds the cache from what a window persisted; never overwrites a fresher entry.
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
-  pub fn seed_track_features(&mut self, entries: Vec<(String, crate::core::smart_order::TrackFeatures)>) {
+  pub fn seed_track_features(
+    &mut self,
+    entries: Vec<(String, crate::core::smart_order::TrackFeatures)>,
+  ) {
     let cache = &mut self.track_info.features.entries;
     for (uri, features) in entries {
       cache.entry(uri).or_insert(FeatureEntry::Found(features));
@@ -309,7 +324,11 @@ impl App {
   /// when that playlist is not the last one read, the row is not loaded, or Spotify sent nothing
   /// (Spotify-made playlists carry no adder; very old items no date).
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
-  pub fn playlist_item_meta(&self, playlist_id: &str, position: usize) -> Option<&PlaylistItemMeta> {
+  pub fn playlist_item_meta(
+    &self,
+    playlist_id: &str,
+    position: usize,
+  ) -> Option<&PlaylistItemMeta> {
     let store = &self.track_info.playlist_meta;
     if store.playlist_id.as_deref() != Some(playlist_id) {
       return None;
@@ -376,8 +395,12 @@ mod tests {
     for i in 0..40 {
       app.request_track_details(&format!("spotify:track:{i:022}"));
     }
-    assert!(app.track_details(&format!("spotify:track:{:022}", 0)).is_none());
-    assert!(app.track_details(&format!("spotify:track:{:022}", 39)).is_some());
+    assert!(app
+      .track_details(&format!("spotify:track:{:022}", 0))
+      .is_none());
+    assert!(app
+      .track_details(&format!("spotify:track:{:022}", 39))
+      .is_some());
     assert_eq!(app.track_info.details.len(), TRACK_DETAILS_CAPACITY);
   }
 
@@ -407,13 +430,25 @@ mod tests {
     let Ok(IoEvent::GetTrackFeatures(_, generation)) = rx.try_recv() else {
       panic!();
     };
-    let found = FeatureEntry::Found(TrackFeatures { tempo: Some(120.0), ..Default::default() });
+    let found = FeatureEntry::Found(TrackFeatures {
+      tempo: Some(120.0),
+      ..Default::default()
+    });
     app.set_track_feature(generation, "spotify:track:a", Some(found));
     app.set_track_feature(generation, "spotify:track:b", None);
     let progress = app.track_features_progress();
-    assert_eq!((progress.requested, progress.done, progress.failed), (2, 2, 1));
-    assert_eq!(app.track_features("spotify:track:a").and_then(|f| f.tempo), Some(120.0));
-    assert!(!app.track_features_known("spotify:track:b"), "a failure is retried by a later run");
+    assert_eq!(
+      (progress.requested, progress.done, progress.failed),
+      (2, 2, 1)
+    );
+    assert_eq!(
+      app.track_features("spotify:track:a").and_then(|f| f.tempo),
+      Some(120.0)
+    );
+    assert!(
+      !app.track_features_known("spotify:track:b"),
+      "a failure is retried by a later run"
+    );
     app.finish_track_features_run(generation);
     assert!(!app.track_features_progress().running);
   }
@@ -421,12 +456,20 @@ mod tests {
   #[test]
   fn playlist_meta_is_kept_per_playlist_by_position() {
     let (mut app, _rx) = app_with_events();
-    let meta = PlaylistItemMeta { added_at: Some("2024-01-02T03:04:05+00:00".into()), added_by: Some("u1".into()), ..Default::default() };
+    let meta = PlaylistItemMeta {
+      added_at: Some("2024-01-02T03:04:05+00:00".into()),
+      added_by: Some("u1".into()),
+      ..Default::default()
+    };
     app.record_playlist_item_meta("pl1", vec![(3, meta.clone())]);
     assert_eq!(app.playlist_item_meta("pl1", 3), Some(&meta));
     assert_eq!(app.playlist_item_meta("pl1", 4), None);
     assert_eq!(app.playlist_item_meta("pl2", 3), None);
     app.record_playlist_item_meta("pl2", vec![(0, meta.clone())]);
-    assert_eq!(app.playlist_item_meta("pl1", 3), None, "another playlist replaces the store");
+    assert_eq!(
+      app.playlist_item_meta("pl1", 3),
+      None,
+      "another playlist replaces the store"
+    );
   }
 }

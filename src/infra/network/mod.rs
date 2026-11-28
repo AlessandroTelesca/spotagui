@@ -8,8 +8,8 @@ pub mod metadata;
 pub mod native_shuffle;
 pub mod playback;
 pub mod recommend;
-pub mod rootlist;
 pub mod requests;
+pub mod rootlist;
 pub mod search;
 pub mod sync;
 pub mod track_info;
@@ -2151,6 +2151,22 @@ mod tests {
     assert!(!Network::runs_on_service_lane(&event));
     assert!(!Network::event_bypasses_spotify_auth(&event));
     assert!(!Network::event_is_transport(&event));
+  }
+
+  #[test]
+  fn the_track_info_fetches_and_library_edits_run_on_the_pump_behind_the_auth_gate() {
+    let events = [
+      IoEvent::GetTrackDetails(String::new()),
+      IoEvent::GetTrackFeatures(Vec::new(), 0),
+      IoEvent::MoveLibraryItem(String::new(), None, None),
+      IoEvent::CreateLibraryFolder(String::new()),
+    ];
+    for event in events {
+      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::event_bypasses_spotify_auth(&event));
+      assert!(!Network::event_is_transport(&event));
+    }
   }
 
   #[test]

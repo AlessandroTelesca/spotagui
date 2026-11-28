@@ -35,7 +35,9 @@ pub(crate) enum FeatureFetch {
 }
 
 fn track_id(uri: &str) -> Option<&str> {
-  uri.strip_prefix("spotify:track:").filter(|id| !id.is_empty())
+  uri
+    .strip_prefix("spotify:track:")
+    .filter(|id| !id.is_empty())
 }
 
 /// Reads whether the audio-features endpoint is worth asking (it is switched off for the session
@@ -68,7 +70,9 @@ pub(crate) async fn fetch_features(id: &str) -> FeatureFetch {
     && features.mode.is_some()
     && features.loudness.is_some();
   if !complete {
-    match spotify_api_request_json_for(Method::GET, &format!("audio-analysis/{id}"), &[], None).await {
+    match spotify_api_request_json_for(Method::GET, &format!("audio-analysis/{id}"), &[], None)
+      .await
+    {
       Ok(analysis) => {
         if let Some(from_analysis) = features_from_analysis(&analysis) {
           features.tempo = features.tempo.or(from_analysis.tempo);
@@ -108,7 +112,8 @@ pub(super) async fn fetch_track_details(app: Arc<Mutex<App>>, uri: String) {
   let Some(id) = track_id(&uri).map(str::to_string) else {
     return;
   };
-  match spotify_api_request_json_for(Method::GET, &format!("tracks/{id}/details"), &[], None).await {
+  match spotify_api_request_json_for(Method::GET, &format!("tracks/{id}/details"), &[], None).await
+  {
     Ok(value) => match serde_json::from_value::<TrackDetails>(value) {
       Ok(details) => app.lock().await.set_track_details(details),
       Err(e) => log::warn!("unreadable track details for {uri}: {e}"),
@@ -198,7 +203,7 @@ pub(crate) fn playlist_item_metas(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use rspotify::model::{page::Page, playlist::PlaylistItem, user::PublicUser, idtypes::UserId};
+  use rspotify::model::{idtypes::UserId, page::Page, playlist::PlaylistItem, user::PublicUser};
 
   #[test]
   fn track_ids_come_from_spotify_track_uris_only() {
@@ -226,7 +231,11 @@ mod tests {
     };
     let page = Page {
       href: String::new(),
-      items: vec![item(Some("u1"), Some("2024-05-06T07:08:09Z")), item(None, None), item(None, Some("2020-01-01T00:00:00Z"))],
+      items: vec![
+        item(Some("u1"), Some("2024-05-06T07:08:09Z")),
+        item(None, None),
+        item(None, Some("2020-01-01T00:00:00Z")),
+      ],
       limit: 3,
       next: None,
       offset: 10,
@@ -237,8 +246,14 @@ mod tests {
     assert_eq!(metas.len(), 2, "an item with neither is left out");
     assert_eq!(metas[0].0, 10);
     assert_eq!(metas[0].1.added_by.as_deref(), Some("u1"));
-    assert_eq!(metas[0].1.added_by_name, None, "a name equal to the id is no name");
+    assert_eq!(
+      metas[0].1.added_by_name, None,
+      "a name equal to the id is no name"
+    );
     assert_eq!(metas[1].0, 12);
-    assert_eq!(metas[1].1.added_at.as_deref(), Some("2020-01-01T00:00:00+00:00"));
+    assert_eq!(
+      metas[1].1.added_at.as_deref(),
+      Some("2020-01-01T00:00:00+00:00")
+    );
   }
 }

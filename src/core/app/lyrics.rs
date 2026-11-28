@@ -142,7 +142,11 @@ impl App {
   /// Word timing of line `index` of `lyrics()`; empty when only the line is timed.
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   pub fn lyric_words(&self, index: usize) -> &[LyricWord] {
-    self.lyrics_extra.words.get(index).map_or(&[], Vec::as_slice)
+    self
+      .lyrics_extra
+      .words
+      .get(index)
+      .map_or(&[], Vec::as_slice)
   }
 
   /// True when at least one line of the current lyrics has word timing.

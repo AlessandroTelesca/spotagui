@@ -174,11 +174,11 @@ pub use plugins::*;
 pub use queue::*;
 pub use route::*;
 pub use scrollable_pages::*;
-pub use track_info::*;
 pub use seek::*;
 pub use session::*;
 pub use settings_schema::*;
 pub use status::*;
+pub use track_info::*;
 pub use view::*;
 
 /// What the Playback revision counts: snapshot without position, volume, device, liked, Qobuz quality, context name.

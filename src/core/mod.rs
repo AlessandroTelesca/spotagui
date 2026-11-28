@@ -60,10 +60,10 @@ pub mod source;
 pub mod state;
 #[cfg(test)]
 pub mod test_helpers;
-#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
-pub mod track_details;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod theme;
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+pub mod track_details;
 #[cfg(feature = "gui")]
 pub mod update;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]

@@ -134,7 +134,12 @@ pub fn format_bitrate_kbps(format: &str) -> Option<u32> {
 /// block is missing. Spotify codes an undetected key as -1 and an unknown mode as -1/absent.
 pub fn features_from_analysis(analysis: &serde_json::Value) -> Option<TrackFeatures> {
   let track = analysis.get("track")?.as_object()?;
-  let float = |name: &str| track.get(name).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+  let float = |name: &str| {
+    track
+      .get(name)
+      .and_then(serde_json::Value::as_f64)
+      .map(|v| v as f32)
+  };
   let small = |name: &str, max: i64| {
     track
       .get(name)
@@ -157,7 +162,12 @@ pub fn features_from_analysis(analysis: &serde_json::Value) -> Option<TrackFeatu
 /// Merges an audio-features answer (`energy`, `valence`, `danceability`, and the shared numbers)
 /// over `base`; fields the answer lacks stay as they were.
 pub fn merge_audio_features(base: &mut TrackFeatures, answer: &serde_json::Value) {
-  let float = |name: &str| answer.get(name).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+  let float = |name: &str| {
+    answer
+      .get(name)
+      .and_then(serde_json::Value::as_f64)
+      .map(|v| v as f32)
+  };
   base.energy = float("energy").or(base.energy);
   base.valence = float("valence").or(base.valence);
   base.danceability = float("danceability").or(base.danceability);
@@ -172,7 +182,9 @@ pub fn merge_audio_features(base: &mut TrackFeatures, answer: &serde_json::Value
   };
   base.key = small("key", 12).or(base.key);
   base.mode = small("mode", 2).or(base.mode);
-  base.time_signature = small("time_signature", 13).filter(|v| *v > 0).or(base.time_signature);
+  base.time_signature = small("time_signature", 13)
+    .filter(|v| *v > 0)
+    .or(base.time_signature);
 }
 
 #[cfg(test)]
@@ -195,14 +207,20 @@ mod tests {
     let answer = json!({"track": {"tempo": 123.4, "key": 7, "mode": 0, "loudness": -8.5, "time_signature": 4}});
     let f = features_from_analysis(&answer).unwrap();
     assert_eq!(f.tempo, Some(123.4));
-    assert_eq!((f.key, f.mode, f.time_signature), (Some(7), Some(0), Some(4)));
+    assert_eq!(
+      (f.key, f.mode, f.time_signature),
+      (Some(7), Some(0), Some(4))
+    );
     assert_eq!(f.loudness, Some(-8.5));
     assert_eq!(f.energy, None);
   }
 
   #[test]
   fn an_undetected_key_or_missing_block_stays_empty() {
-    let f = features_from_analysis(&json!({"track": {"tempo": 90.0, "key": -1, "mode": -1, "time_signature": 0}})).unwrap();
+    let f = features_from_analysis(
+      &json!({"track": {"tempo": 90.0, "key": -1, "mode": -1, "time_signature": 0}}),
+    )
+    .unwrap();
     assert_eq!((f.key, f.mode, f.time_signature), (None, None, None));
     assert!(features_from_analysis(&json!({"sections": []})).is_none());
     assert!(features_from_analysis(&json!({"track": {"tempo": 0.0}})).is_none());
@@ -210,9 +228,18 @@ mod tests {
 
   #[test]
   fn an_audio_features_answer_adds_energy_and_mood() {
-    let mut f = TrackFeatures { tempo: Some(100.0), ..TrackFeatures::default() };
-    merge_audio_features(&mut f, &json!({"energy": 0.8, "valence": 0.3, "danceability": 0.6, "key": 2}));
-    assert_eq!((f.energy, f.valence, f.danceability), (Some(0.8), Some(0.3), Some(0.6)));
+    let mut f = TrackFeatures {
+      tempo: Some(100.0),
+      ..TrackFeatures::default()
+    };
+    merge_audio_features(
+      &mut f,
+      &json!({"energy": 0.8, "valence": 0.3, "danceability": 0.6, "key": 2}),
+    );
+    assert_eq!(
+      (f.energy, f.valence, f.danceability),
+      (Some(0.8), Some(0.3), Some(0.6))
+    );
     assert_eq!((f.tempo, f.key), (Some(100.0), Some(2)));
   }
 }

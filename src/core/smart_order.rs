@@ -109,7 +109,8 @@ pub fn intensity(features: &TrackFeatures) -> Option<f32> {
   }
   match (features.loudness, features.tempo) {
     (Some(loudness), Some(tempo)) => Some(
-      (((loudness + 60.0) / 60.0).clamp(0.0, 1.0) * 0.7 + ((tempo - 60.0) / 120.0).clamp(0.0, 1.0) * 0.3)
+      (((loudness + 60.0) / 60.0).clamp(0.0, 1.0) * 0.7
+        + ((tempo - 60.0) / 120.0).clamp(0.0, 1.0) * 0.3)
         .clamp(0.0, 1.0),
     ),
     (Some(loudness), None) => Some(((loudness + 60.0) / 60.0).clamp(0.0, 1.0)),
@@ -187,7 +188,11 @@ pub fn smart_order<Id: Clone + PartialEq>(
     }
   }
 
-  let chain = chain_order(tracks, &mut rich, start_index.filter(|i| usable(*i).is_some()));
+  let chain = chain_order(
+    tracks,
+    &mut rich,
+    start_index.filter(|i| usable(*i).is_some()),
+  );
 
   // Merge: the plain tracks go to evenly spaced slots of the rest of the result.
   let offset = usize::from(head.is_some());
@@ -221,7 +226,9 @@ fn chain_order<Id>(
 ) -> Vec<usize> {
   let features = |index: usize| tracks[index].1.unwrap_or_default();
   let mut chain = Vec::with_capacity(rich.len());
-  let first = start.filter(|s| rich.contains(s)).or_else(|| rich.first().copied());
+  let first = start
+    .filter(|s| rich.contains(s))
+    .or_else(|| rich.first().copied());
   let Some(first) = first else {
     return chain;
   };
@@ -329,9 +336,22 @@ mod tests {
   #[test]
   fn the_same_input_gives_the_same_order() {
     let tracks: Vec<(u32, Option<TrackFeatures>)> = (0..40)
-      .map(|i| (i, f(80.0 + (i * 7 % 50) as f32, (i % 12) as u8, (i % 2) as u8, -20.0 + (i % 9) as f32)))
+      .map(|i| {
+        (
+          i,
+          f(
+            80.0 + (i * 7 % 50) as f32,
+            (i % 12) as u8,
+            (i % 2) as u8,
+            -20.0 + (i % 9) as f32,
+          ),
+        )
+      })
       .collect();
-    assert_eq!(smart_order(&tracks, Some(&5)), smart_order(&tracks, Some(&5)));
+    assert_eq!(
+      smart_order(&tracks, Some(&5)),
+      smart_order(&tracks, Some(&5))
+    );
   }
 
   #[test]
@@ -375,8 +395,9 @@ mod tests {
 
   #[test]
   fn tracks_without_features_are_spread_not_dumped_at_the_end() {
-    let mut tracks: Vec<(u32, Option<TrackFeatures>)> =
-      (0..9).map(|i| (i, f(100.0 + i as f32, 0, 1, -10.0))).collect();
+    let mut tracks: Vec<(u32, Option<TrackFeatures>)> = (0..9)
+      .map(|i| (i, f(100.0 + i as f32, 0, 1, -10.0)))
+      .collect();
     tracks.push((100, None));
     tracks.push((101, None));
     let order = smart_order(&tracks, Some(&0));

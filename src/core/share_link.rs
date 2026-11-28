@@ -25,8 +25,12 @@ pub fn share_link(uri: &str) -> Option<String> {
     [kind, id] => (*kind, *id),
     _ => return None,
   };
-  let valid_id = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
-  (KINDS.contains(&kind) && valid_id && kind != "local").then(|| format!("https://open.spotify.com/{kind}/{id}"))
+  let valid_id = !id.is_empty()
+    && id
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
+  (KINDS.contains(&kind) && valid_id && kind != "local")
+    .then(|| format!("https://open.spotify.com/{kind}/{id}"))
 }
 
 #[cfg(test)]

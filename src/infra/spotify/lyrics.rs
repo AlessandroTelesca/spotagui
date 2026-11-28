@@ -131,10 +131,7 @@ pub fn parse_lyrics(value: Value) -> Option<SpotifyLyrics> {
   let response = serde_json::from_value::<Response>(value).ok()?;
   let colors = response_colors(response.colors);
   let body = response.lyrics;
-  let synced = matches!(
-    body.sync_type.as_str(),
-    "LINE_SYNCED" | "SYLLABLE_SYNCED"
-  );
+  let synced = matches!(body.sync_type.as_str(), "LINE_SYNCED" | "SYLLABLE_SYNCED");
   let mut lines: Vec<(u128, String)> = Vec::new();
   let mut words: Vec<Vec<LyricWord>> = Vec::new();
   for line in body.lines {
