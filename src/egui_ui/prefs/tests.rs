@@ -1,7 +1,7 @@
 use super::*;
 use crate::egui_ui::model::{ChoiceOption, Phase};
 use crate::egui_ui::offline;
-use crate::egui_ui::settings::{Colouring, VizStyle};
+use crate::egui_ui::settings::{Colouring, VizSmoothing, VizStyle};
 use eframe::egui::epaint::Shape;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use std::sync::Arc;
@@ -26,9 +26,14 @@ struct Harness {
   colouring: Colouring,
   offset_ms: i64,
   viz_style: VizStyle,
+  smoothing: VizSmoothing,
   page: Page,
   resolved: Resolved,
   texts: Vec<(String, Rect)>,
+  /// Frames in which the sheet asked to be closed.
+  closes: u32,
+  /// Clicks that reached the 100 x 50 button drawn under the sheet at the window's top left.
+  under_clicks: u32,
   /// The clock the frames run on, so a slide can finish.
   time: f64,
 }
@@ -49,9 +54,12 @@ impl Harness {
       colouring: Colouring::PlaylistFirst,
       offset_ms: 0,
       viz_style: VizStyle::Bars,
+      smoothing: VizSmoothing::Medium,
       page: Page::Home,
       resolved: Resolved::default(),
       texts: Vec::new(),
+      closes: 0,
+      under_clicks: 0,
       time: 0.0,
     }
   }
@@ -65,11 +73,16 @@ impl Harness {
       ..Default::default()
     };
     let mut out = Out::default();
+    let mut under = 0;
     let mut output = self.ctx.run_ui(input, |ui| {
+      // What the sheet lies over: a button that must not see a click beside the sheet.
+      let button = Rect::from_min_size(Pos2::new(10.0, 10.0), egui::vec2(100.0, 50.0));
+      under += u32::from(ui.allocate_rect(button, Sense::click()).clicked());
       let env = Env {
         colouring: self.colouring,
         lyrics_offset_ms: self.offset_ms,
         viz_style: self.viz_style,
+        smoothing: self.smoothing,
         page: &self.page,
         resolved: self.resolved,
       };
@@ -81,6 +94,8 @@ impl Harness {
         &env,
       );
     });
+    self.under_clicks += under;
+    self.closes += u32::from(out.close);
     self.texts.clear();
     for clipped in &output.shapes {
       collect(&clipped.shape, &mut self.texts);
@@ -684,4 +699,124 @@ fn the_top_bitrate_segment_reads_kbps_like_the_mock() {
   h.settle();
   assert!(h.has("320 kbps"), "{:?}", h.texts);
   assert!(h.has("96") && h.has("160"));
+}
+
+const BESIDE: Pos2 = Pos2::new(300.0, 400.0);
+const GEAR: Pos2 = Pos2::new(60.0, 35.0);
+
+fn press(at: Pos2, pressed: bool) -> Event {
+  Event::PointerButton {
+    pos: at,
+    button: PointerButton::Primary,
+    pressed,
+    modifiers: Modifiers::NONE,
+  }
+}
+
+#[test]
+fn a_click_beside_the_sheet_closes_it_and_the_page_under_it_never_sees_the_click() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  assert_eq!(h.closes, 0);
+  h.click(BESIDE);
+  assert_eq!(h.closes, 1);
+  // The same click on a button under the sheet's scrim (the gear, a play button): only closes.
+  h.click(GEAR);
+  assert_eq!(h.closes, 2);
+  assert_eq!(h.under_clicks, 0);
+}
+
+#[test]
+fn a_click_on_the_sheet_itself_does_not_close_it() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let title = h.text("Preferences").unwrap().center();
+  h.click(title);
+  h.click(pos2(880.0, 1500.0));
+  assert_eq!(h.closes, 0);
+}
+
+#[test]
+fn a_closed_sheet_has_no_scrim_so_the_page_gets_its_clicks() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  h.state.close(&h.ctx);
+  h.settle();
+  h.settle();
+  h.click(GEAR);
+  assert_eq!((h.closes, h.under_clicks), (0, 1));
+}
+
+#[test]
+fn a_click_that_closes_a_dropdown_list_does_not_also_close_the_sheet() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let at = h.text("Playlist first").unwrap().center();
+  h.click(at);
+  assert!(h.has("Neutral dark, no cover colours."), "the list is open");
+  h.click(BESIDE);
+  assert_eq!(h.closes, 0);
+  assert!(!h.has("Neutral dark, no cover colours."), "the list closed");
+  h.click(BESIDE);
+  assert_eq!(h.closes, 1, "the next one is beside the sheet");
+}
+
+#[test]
+fn a_press_on_the_sheet_released_beside_it_closes_nothing_and_acts_on_nothing() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  let glow = h.text("Glow").unwrap().center();
+  let mut commands = Vec::new();
+  for events in [
+    vec![Event::PointerMoved(glow)],
+    vec![press(glow, true)],
+    vec![Event::PointerMoved(BESIDE)],
+    vec![press(BESIDE, false)],
+    vec![],
+  ] {
+    commands.extend(h.frame(events).commands);
+  }
+  assert_eq!(h.closes, 0);
+  assert!(commands.is_empty(), "{}", commands.len());
+  assert_eq!(h.under_clicks, 0);
+}
+
+#[test]
+fn while_the_key_field_is_edited_a_click_beside_the_sheet_only_leaves_the_field() {
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  h.frame(vec![Event::PointerMoved(BESIDE)]);
+  // The field has the focus when the press comes; the press takes it away.
+  h.state.soloist = soloist::State::editing_with("half-typed");
+  h.frame(vec![press(BESIDE, true)]);
+  h.frame(vec![press(BESIDE, false)]);
+  h.frame(vec![]);
+  assert_eq!(
+    h.closes, 0,
+    "the typed key is not thrown away by a stray click"
+  );
+  assert!(h.state.open && !h.state.soloist.is_empty());
+  // Once it is no longer edited, closing drops the typed key as the X always did.
+  h.state.soloist = soloist::State::typed("half-typed");
+  h.click(BESIDE);
+  assert_eq!(h.closes, 1);
+  h.state.close(&h.ctx);
+  assert!(h.state.soloist.is_empty());
+}
+
+#[test]
+fn a_click_on_a_smoothing_step_asks_for_it() {
+  use crate::egui_ui::settings::VizSmoothing;
+  let mut h = Harness::new(snapshot(&[]));
+  h.settle();
+  assert!(h.has("Visualizer smoothing"));
+  let low = h.text("Low").unwrap().center();
+  assert_eq!(h.click(low), vec![Command::VizSmoothing(VizSmoothing::Low)]);
+  h.smoothing = VizSmoothing::High;
+  h.settle();
+  let medium = h.text("Medium").unwrap().center();
+  assert_eq!(
+    h.click(medium),
+    vec![Command::VizSmoothing(VizSmoothing::Medium)]
+  );
 }

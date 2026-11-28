@@ -17,9 +17,11 @@ use super::lyrics::{situation, Env as LyricsEnv, Situation};
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::Snapshot;
-use crate::egui_ui::settings::VizStyle;
+use crate::egui_ui::settings::{VizSmoothing, VizStyle};
 use crate::egui_ui::style::{self, Palette};
-use crate::egui_ui::viz::{approach, Capture, Levels, Synthetic, VizSlot, BARS, STALE, TINT_TAU};
+use crate::egui_ui::viz::{
+  approach, Capture, Gain, Levels, Synthetic, VizSlot, BARS, STALE, TINT_TAU,
+};
 use crate::egui_ui::widgets::cover;
 use eframe::egui::{
   pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Painter, Rect, RichText, Sense, Stroke,
@@ -31,6 +33,8 @@ use std::time::{Duration, Instant};
 pub struct Env<'a> {
   pub slot: &'a VizSlot,
   pub style: VizStyle,
+  /// How calmly the bars and the glow follow the levels.
+  pub smoothing: VizSmoothing,
   /// `--offline`: levels from a synthetic source, since no capture runs.
   pub synthetic: Option<Synthetic>,
 }
@@ -73,6 +77,8 @@ fn along(stops: &Tint, t: f32) -> [f32; 3] {
 #[derive(Default)]
 pub struct State {
   levels: Levels,
+  /// Divides the playback volume out of the engine's levels.
+  gain: Gain,
   /// The bars' and the glow's colours as they are now, easing towards the palette's.
   tints: Option<(Tint, Tint)>,
   points: glow::Points,
@@ -102,18 +108,24 @@ impl State {
   }
 }
 
-/// What the bars and the glow should reach now: the engine's frame when sound plays and the frame
-/// is fresh, the synthetic source offline, and the idle look otherwise.
-fn targets(view: &Snapshot, env: &Env, time: f64, at: Instant) -> [f32; BARS] {
+/// What the bars and the glow should reach now, and whether it is real sound (to be gained): the
+/// engine's frame when sound plays and the frame is fresh, the synthetic source offline (scaled
+/// by the volume, as a capture after the player's volume would be), and the idle look otherwise.
+fn targets(view: &Snapshot, env: &Env, time: f64, at: Instant) -> ([f32; BARS], bool) {
+  let idle = (Levels::idle_targets(), false);
   if !view.is_playing() {
-    return Levels::idle_targets();
+    return idle;
   }
   if let Some(mode) = env.synthetic {
-    return mode.targets(time);
+    if mode == Synthetic::Silence {
+      return idle;
+    }
+    let volume = f32::from(view.playback.volume_percent) / 100.0;
+    return (mode.targets(time).map(|level| level * volume), true);
   }
   match env.slot.latest() {
-    Some((made, frame)) if at.saturating_duration_since(made) < STALE => frame,
-    _ => Levels::idle_targets(),
+    Some((made, frame)) if at.saturating_duration_since(made) < STALE => (frame, true),
+    _ => idle,
   }
 }
 
@@ -166,9 +178,16 @@ pub fn scene(
   let playing = view.is_playing();
 
   // The levels.
-  let wanted = targets(view, env, time, at);
+  let (raw, real) = targets(view, env, time, at);
+  state.gain.note_volume(view.playback.volume_percent);
+  let wanted = if real {
+    state.gain.apply(&raw, dt)
+  } else {
+    raw
+  };
   let before = state.levels.phi;
-  state.levels.step(&wanted, playing, dt);
+  let smoothing = env.smoothing.scale();
+  state.levels.step(&wanted, playing, dt, smoothing);
   let settled = state.levels.settled(&wanted);
   if settled {
     // Nothing to hear: the tints rest where they are.
@@ -178,6 +197,7 @@ pub fn scene(
     &state.levels.bands,
     state.levels.phi,
     dt.min(crate::egui_ui::viz::MAX_STEP),
+    smoothing,
   );
 
   // The colours ease towards the palette's.
@@ -577,9 +597,14 @@ mod tests {
         is_playing: playing,
         ..NowPlaying::default()
       }),
+      volume_percent: 100,
       ..PlaybackView::default()
     });
     view
+  }
+
+  fn frame_of(level: f32) -> [f32; BARS] {
+    [level; BARS]
   }
 
   #[test]
@@ -589,20 +614,24 @@ mod tests {
       slot: &slot,
       style: VizStyle::Bars,
       synthetic: None,
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
     let now = Instant::now();
     slot.publish(&[0.9; BARS], now);
-    assert_eq!(targets(&playing_view(true), &env, 0.0, now)[3], 0.9);
+    assert_eq!(
+      targets(&playing_view(true), &env, 0.0, now),
+      (frame_of(0.9), true)
+    );
     // A frame the capture stopped bringing is not heard any more.
     let late = now + STALE + Duration::from_millis(10);
     assert_eq!(
       targets(&playing_view(true), &env, 0.0, late),
-      Levels::idle_targets()
+      (Levels::idle_targets(), false)
     );
     // A paused player shows the idle look whatever the capture hears (it hears the whole computer).
     assert_eq!(
       targets(&playing_view(false), &env, 0.0, now),
-      Levels::idle_targets()
+      (Levels::idle_targets(), false)
     );
   }
 
@@ -613,11 +642,17 @@ mod tests {
       slot: &slot,
       style: VizStyle::Bars,
       synthetic: Some(Synthetic::Loud),
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
-    assert!(targets(&playing_view(true), &env, 1.0, Instant::now())[0] > 0.5);
+    let mut loud = playing_view(true);
+    Arc::make_mut(&mut loud.playback).volume_percent = 100;
+    assert!(targets(&loud, &env, 1.0, Instant::now()).0[0] > 0.5);
+    // The synthetic capture is after the volume, as the engine's is.
+    Arc::make_mut(&mut loud.playback).volume_percent = 10;
+    assert!(targets(&loud, &env, 1.0, Instant::now()).0[0] < 0.15);
     assert_eq!(
       targets(&playing_view(false), &env, 1.0, Instant::now()),
-      Levels::idle_targets()
+      (Levels::idle_targets(), false)
     );
   }
 
@@ -678,6 +713,7 @@ mod tests {
       slot: &slot,
       style: VizStyle::Bars,
       synthetic: None,
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
     let mut state = State::default();
     let paused = playing_view(false);
@@ -692,6 +728,7 @@ mod tests {
       slot: &slot,
       style: VizStyle::Bars,
       synthetic: Some(Synthetic::Beat),
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
     let (_, repaint) = frame(&ctx, &playing_view(true), &mut state, &synthetic, 2.0);
     assert!(repaint, "a playing page repaints");
@@ -706,6 +743,7 @@ mod tests {
       slot: &slot,
       style: VizStyle::Glow,
       synthetic: Some(Synthetic::Beat),
+      smoothing: crate::egui_ui::settings::VizSmoothing::Medium,
     };
     let mut state = State::default();
     assert!(!slot.watched(Instant::now()));

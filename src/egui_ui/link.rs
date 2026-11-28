@@ -32,6 +32,8 @@ pub enum Command {
   VizStyle(super::settings::VizStyle),
   /// The other visualizer style (the `V` key and the command).
   ToggleVizStyle,
+  /// How calmly the visualizer follows the music, spotagui's own setting.
+  VizSmoothing(super::settings::VizSmoothing),
   /// The name the guest joined a party with, remembered as spotagui's own setting.
   PartyName(String),
   /// Dismiss the engine's live error (a failed party start or join), through its own call.

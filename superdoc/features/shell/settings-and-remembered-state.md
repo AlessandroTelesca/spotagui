@@ -19,6 +19,7 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 | `keep_librespot` | false | the user chose the built-in player; the startup question is never asked again |
 | `lyrics_offset_ms` | 0 | lyrics timing nudge (positive shows lyrics later); the engine keeps a nudge of its own that this window never touches |
 | `viz_style` | `bars` | visualizer page style (`bars` or `glow`) |
+| `viz_smoothing` | `medium` | how calmly the visualizer follows the music: `off`, `low`, `medium` (the mock's constants), `high`; lenient (a damaged value reads as `medium`) |
 | `party_name` | empty | the name a guest joined a party with. *Why:* the engine has no display name of its own (its terminal and web frontends ask each time) |
 | `window_size` | none | inner size in points the last time the window was normal; no position, because Wayland has none |
 | `last_page` | none | the page open when the window last settled or closed |

@@ -423,6 +423,12 @@ impl Window {
           self.settings.update(|settings| settings.viz_style = style);
           ctx.request_repaint();
         }
+        Command::VizSmoothing(smoothing) => {
+          self
+            .settings
+            .update(|settings| settings.viz_smoothing = smoothing);
+          ctx.request_repaint();
+        }
         Command::ToggleVizStyle => {
           self
             .settings
@@ -520,6 +526,7 @@ impl eframe::App for Window {
     let viz = pages::VizEnv {
       slot: &self.link.shared.viz,
       style: settings.viz_style,
+      smoothing: settings.viz_smoothing,
       synthetic: self.offline.then(offline::viz_source),
     };
     let commands = shell::show(

@@ -274,7 +274,7 @@ pub fn decide(
     Source::Opened => opened,
     Source::Context => context,
     Source::Track => track,
-    Source::Neutral => None,
+    Source::Neutral | Source::Lyrics => None,
   };
   let (app, page) = choose(mode, opened.is_some(), context.is_some(), track.is_some());
   (pick(app).unwrap_or(Palette::NEUTRAL), page.and_then(pick))
@@ -291,6 +291,19 @@ pub enum Source {
   Track,
   /// No cover: the neutral dark theme.
   Neutral,
+  /// The Lyrics page's own dark backdrop tone (surfaces only; the accent stays the app's).
+  Lyrics,
+}
+
+/// The source of the surfaces round the page (the top strip, the left column, the bar): the
+/// Lyrics page's own tone while that page is the visible one and has a backdrop (a playing
+/// track's palette), else whatever colours the window.
+pub fn choose_surround(app: Source, lyrics_visible: bool, has_backdrop: bool) -> Source {
+  if lyrics_visible && has_backdrop {
+    Source::Lyrics
+  } else {
+    app
+  }
 }
 
 /// The rule behind [`decide`] and the Preferences status line, on which sources have a cover:
@@ -346,19 +359,30 @@ pub fn fade(from: &Palette, to: &Palette, t: f32) -> Palette {
   Palette::lerp(from, to, ease(t))
 }
 
-/// One palette that moves to its next target over a duration.
-struct Fader {
-  from: Palette,
-  to: Palette,
+/// What a [`Fader`] can move between: eased by the progress (0 to 1) of a fade.
+trait Blend: Copy + PartialEq {
+  fn blend(from: &Self, to: &Self, t: f32) -> Self;
+}
+
+impl Blend for Palette {
+  fn blend(from: &Palette, to: &Palette, t: f32) -> Palette {
+    fade(from, to, t)
+  }
+}
+
+/// One value that moves to its next target over a duration.
+struct Fader<T: Blend> {
+  from: T,
+  to: T,
   since: Instant,
   length: Duration,
 }
 
-impl Fader {
-  fn new(palette: Palette, now: Instant) -> Fader {
+impl<T: Blend> Fader<T> {
+  fn new(value: T, now: Instant) -> Fader<T> {
     Fader {
-      from: palette,
-      to: palette,
+      from: value,
+      to: value,
       since: now,
       length: Duration::ZERO,
     }
@@ -371,8 +395,14 @@ impl Fader {
     (now.saturating_duration_since(self.since).as_secs_f32() / self.length.as_secs_f32()).min(1.0)
   }
 
-  fn shown(&self, now: Instant) -> Palette {
-    fade(&self.from, &self.to, self.progress(now))
+  /// What is on screen: exactly the target once the fade is over.
+  fn shown(&self, now: Instant) -> T {
+    let progress = self.progress(now);
+    if progress >= 1.0 {
+      self.to
+    } else {
+      T::blend(&self.from, &self.to, progress)
+    }
   }
 
   fn running(&self, now: Instant) -> bool {
@@ -380,7 +410,7 @@ impl Fader {
   }
 
   /// A new target starts a fade from what is on screen now; the same one changes nothing.
-  fn retarget(&mut self, to: Palette, length: Duration, now: Instant) {
+  fn retarget(&mut self, to: T, length: Duration, now: Instant) {
     if to != self.to {
       self.from = self.shown(now);
       self.to = to;
@@ -456,8 +486,8 @@ struct Nav {
 
 /// Decides and fades the window's palettes, once per frame.
 pub struct Themer {
-  app: Fader,
-  page: Fader,
+  app: Fader<Palette>,
+  page: Fader<Palette>,
   opened: Held,
   context: Held,
   track: Held,
@@ -537,6 +567,140 @@ impl Themer {
         track: track.is_some(),
       },
     }
+  }
+}
+
+/// The black veil the Lyrics page lays over its backdrop (`backdrop::Look::LYRICS`): the share
+/// of black at the top, in the middle and at the bottom, as alphas.
+const LYRICS_VEIL: (u8, u8, u8) = (0xa6, 0xb3, 0xcc);
+
+/// The surfaces of a palette that the Lyrics page's tone replaces, and how far it does (0 to 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+  top: Color32,
+  bottom: Color32,
+  header: Color32,
+  card_left: Color32,
+  card_right: Color32,
+  weight: f32,
+}
+
+impl Tone {
+  /// No tone at all: what a window not on the Lyrics page has.
+  const NONE: Tone = Tone {
+    top: Color32::BLACK,
+    bottom: Color32::BLACK,
+    header: Color32::BLACK,
+    card_left: Color32::BLACK,
+    card_right: Color32::BLACK,
+    weight: 0.0,
+  };
+
+  /// What the Lyrics page shows of the track's palette: its gradient under the page's veil,
+  /// which is all that is left of it under the blurred, dimmed cover.
+  pub fn of_lyrics(track: &Palette) -> Tone {
+    let veil = |alpha: u8, colour: Color32| style::over(Color32::from_black_alpha(alpha), colour);
+    Tone {
+      top: veil(LYRICS_VEIL.0, track.window_top),
+      bottom: veil(LYRICS_VEIL.2, track.window_bottom),
+      header: veil(LYRICS_VEIL.2, track.header),
+      card_left: veil(LYRICS_VEIL.1, track.card_left),
+      card_right: veil(LYRICS_VEIL.1, track.card_right),
+      weight: 1.0,
+    }
+  }
+
+  /// `palette` with its surfaces moved `weight` of the way to the tone. The accent, the text and
+  /// the glyph colours are the palette's own.
+  pub fn apply(&self, palette: &Palette) -> Palette {
+    let w = self.weight;
+    if w <= 0.0 {
+      return *palette;
+    }
+    Palette {
+      window_top: mix(palette.window_top, self.top, w),
+      window_bottom: mix(palette.window_bottom, self.bottom, w),
+      header: mix(palette.header, self.header, w),
+      card_left: mix(palette.card_left, self.card_left, w),
+      card_right: mix(palette.card_right, self.card_right, w),
+      ..*palette
+    }
+  }
+}
+
+impl Blend for Tone {
+  fn blend(from: &Tone, to: &Tone, t: f32) -> Tone {
+    let e = ease(t);
+    Tone {
+      top: mix(from.top, to.top, e),
+      bottom: mix(from.bottom, to.bottom, e),
+      header: mix(from.header, to.header, e),
+      card_left: mix(from.card_left, to.card_left, e),
+      card_right: mix(from.card_right, to.card_right, e),
+      weight: from.weight + (to.weight - from.weight) * e,
+    }
+  }
+}
+
+/// The surround's own fade: the Lyrics tone comes in and goes out with the navigation fade, and
+/// follows a new track's palette with the playback one. Its target moves only when the page or
+/// the track's palette does, so it settles exactly and then asks for no frame.
+pub struct Surround {
+  tone: Fader<Tone>,
+  lyrics: bool,
+}
+
+impl Surround {
+  pub fn new(now: Instant) -> Surround {
+    Surround {
+      tone: Fader::new(Tone::NONE, now),
+      lyrics: false,
+    }
+  }
+
+  /// This frame's tone. `track` is the palette the Lyrics backdrop is made from (none when it
+  /// has no cover or the colouring is Off). Wakes the window while the fade runs.
+  pub fn frame(
+    &mut self,
+    ctx: &egui::Context,
+    lyrics_visible: bool,
+    track: Option<&Palette>,
+    now: Instant,
+  ) -> Tone {
+    let wanted = choose_surround(Source::Track, lyrics_visible, track.is_some()) == Source::Lyrics;
+    let target = match (wanted, track) {
+      (true, Some(track)) => Tone::of_lyrics(track),
+      // Leaving keeps the colours and only lets go of them, so they do not move on the way out.
+      _ => Tone {
+        weight: 0.0,
+        ..self.tone.to
+      },
+    };
+    let length = if wanted != self.lyrics {
+      NAVIGATION_FADE
+    } else {
+      PLAYBACK_FADE
+    };
+    self.lyrics = wanted;
+    // Coming in for the first time from nothing: the colours of the tone it fades in from are
+    // the ones it fades to, so only the weight moves.
+    if wanted && self.tone.to.weight == 0.0 && self.tone.to == Tone::NONE {
+      self.tone.from = Tone {
+        weight: 0.0,
+        ..target
+      };
+      self.tone.to = self.tone.from;
+    }
+    self.tone.retarget(target, length, now);
+    if self.tone.running(now) {
+      ctx.request_repaint();
+    }
+    self.tone.shown(now)
+  }
+
+  #[cfg(test)]
+  fn running(&self, now: Instant) -> bool {
+    self.tone.running(now)
   }
 }
 
@@ -858,5 +1022,146 @@ mod tests {
       [None, None, Some(other_track)],
     );
     assert_eq!(themer.app.length, PLAYBACK_FADE);
+  }
+
+  fn lum(c: Color32) -> u32 {
+    u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b())
+  }
+
+  #[test]
+  fn the_lyrics_tone_is_the_surround_source_only_while_lyrics_is_visible_and_has_a_backdrop() {
+    for app in [
+      Source::Opened,
+      Source::Context,
+      Source::Track,
+      Source::Neutral,
+    ] {
+      assert_eq!(choose_surround(app, true, true), Source::Lyrics);
+      assert_eq!(
+        choose_surround(app, false, true),
+        app,
+        "leaving restores it"
+      );
+      assert_eq!(
+        choose_surround(app, true, false),
+        app,
+        "no backdrop, no tone"
+      );
+    }
+  }
+
+  #[test]
+  fn on_lyrics_the_surfaces_are_the_dark_backdrop_tone_and_the_accent_stays() {
+    let green = palette_of(&flat(40, 160, 90));
+    let t0 = Instant::now();
+    let ctx = egui::Context::default();
+    let mut surround = Surround::new(t0);
+    let off = surround.frame(&ctx, false, Some(&green), t0);
+    assert_eq!(off.apply(&green), green);
+    let settled = t0 + Duration::from_secs(1);
+    surround.frame(&ctx, true, Some(&green), t0);
+    let on = surround
+      .frame(&ctx, true, Some(&green), settled)
+      .apply(&green);
+    assert!(
+      lum(on.window_top) < lum(green.window_top) / 2,
+      "{:?}",
+      on.window_top
+    );
+    assert!(lum(on.window_bottom) < lum(green.window_bottom));
+    assert!(
+      lum(on.window_top) < 3 * 24,
+      "almost black: {:?}",
+      on.window_top
+    );
+    // A faint tint of the cover, not a hard-coded black.
+    assert!(on.window_top.g() > on.window_top.r());
+    assert_eq!(Tone::of_lyrics(&green).apply(&green), on);
+    assert_eq!(
+      (on.accent, on.highlight, on.text),
+      (green.accent, green.highlight, green.text)
+    );
+    assert_legible(&on, "lyrics surround");
+  }
+
+  #[test]
+  fn a_brighter_cover_palette_gives_a_brighter_tone() {
+    let dim = palette_of(&flat(20, 60, 35));
+    let bright = palette_of(&flat(120, 255, 170));
+    assert!(lum(Tone::of_lyrics(&bright).top) >= lum(Tone::of_lyrics(&dim).top));
+  }
+
+  #[test]
+  fn the_tone_fades_in_and_out_with_the_navigation_fade_and_ends_exactly_at_its_target() {
+    let green = palette_of(&flat(40, 160, 90));
+    let t0 = Instant::now();
+    let ctx = egui::Context::default();
+    let mut surround = Surround::new(t0);
+    surround.frame(&ctx, false, Some(&green), t0);
+    surround.frame(&ctx, true, Some(&green), t0);
+    assert!(surround.running(t0));
+    let mid = surround
+      .frame(&ctx, true, Some(&green), t0 + NAVIGATION_FADE / 2)
+      .apply(&green);
+    assert!(
+      mid.window_top != green.window_top
+        && mid.window_top != Tone::of_lyrics(&green).apply(&green).window_top
+    );
+    let end = t0 + NAVIGATION_FADE;
+    assert!(
+      !surround.running(end),
+      "no repaint is asked for once it arrived"
+    );
+    assert_eq!(
+      surround.frame(&ctx, true, Some(&green), end).apply(&green),
+      Tone::of_lyrics(&green).apply(&green)
+    );
+    // Leaving restores the previous colours exactly.
+    surround.frame(&ctx, false, Some(&green), end);
+    assert!(surround.running(end));
+    let back = end + NAVIGATION_FADE;
+    assert!(!surround.running(back));
+    assert_eq!(
+      surround
+        .frame(&ctx, false, Some(&green), back)
+        .apply(&green),
+      green
+    );
+  }
+
+  #[test]
+  fn a_new_track_on_lyrics_fades_the_tone_with_the_playback_fade_and_settles() {
+    let (a, b) = (
+      palette_of(&flat(40, 160, 90)),
+      palette_of(&flat(200, 60, 40)),
+    );
+    let t0 = Instant::now();
+    let ctx = egui::Context::default();
+    let mut surround = Surround::new(t0);
+    surround.frame(&ctx, true, Some(&a), t0);
+    let t1 = t0 + NAVIGATION_FADE;
+    surround.frame(&ctx, true, Some(&a), t1);
+    assert!(!surround.running(t1));
+    surround.frame(&ctx, true, Some(&b), t1);
+    assert!(surround.running(t1 + Duration::from_millis(1999)));
+    assert!(!surround.running(t1 + PLAYBACK_FADE));
+    let done = surround
+      .frame(&ctx, true, Some(&b), t1 + PLAYBACK_FADE)
+      .apply(&b);
+    assert_eq!(done, Tone::of_lyrics(&b).apply(&b));
+  }
+
+  #[test]
+  fn a_page_without_a_backdrop_or_never_visited_lyrics_changes_nothing_and_never_wakes_the_window()
+  {
+    let p = palette_of(&flat(40, 160, 90));
+    let t0 = Instant::now();
+    let ctx = egui::Context::default();
+    let mut surround = Surround::new(t0);
+    for ms in [0, 100, 5000] {
+      let tone = surround.frame(&ctx, true, None, t0 + Duration::from_millis(ms));
+      assert_eq!(tone.apply(&p), p);
+      assert!(!surround.running(t0 + Duration::from_millis(ms)));
+    }
   }
 }
