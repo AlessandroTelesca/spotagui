@@ -1114,8 +1114,13 @@ fn queue_view(app: &App) -> QueueView {
 
 fn status_view(app: &App) -> StatusView {
   let loading = !app.status_message_is_error() && app.status_message().is_some_and(is_loading);
+  let infra = &app.strings().status.infra;
+  let notices = [infra.soloist_streams, infra.soloist_lossy_hint];
   StatusView {
-    message: app.status_message().filter(|_| !loading).map(str::to_owned),
+    message: app
+      .status_message()
+      .filter(|message| !loading && !is_quality_notice(message, &notices))
+      .map(str::to_owned),
     loading,
     is_error: app.status_message_is_error(),
     api_error: app.api_error().to_owned(),
@@ -1127,6 +1132,18 @@ fn status_view(app: &App) -> StatusView {
 /// Whether a status message only says something is loading ("Loading <playlist>…").
 fn is_loading(message: &str) -> bool {
   message.starts_with("Loading")
+}
+
+/// Whether a status message is the engine's "Soloist streams <quality>" start-up notice (the plain
+/// one or the lossless hint). `templates` are the engine's texts with their `{quality}`
+/// placeholder; a message is the notice when it begins with the text before the placeholder. The
+/// window does not toast it; "Soloist dropped to ..."
+/// stays, because that one reports a change.
+fn is_quality_notice(message: &str, templates: &[&str]) -> bool {
+  templates.iter().any(|template| {
+    let head = template.split("{quality}").next().unwrap_or("");
+    !head.is_empty() && message.starts_with(head)
+  })
 }
 
 /// The party as the engine holds it. A failure to start or join has no field of its own: the
@@ -1179,6 +1196,20 @@ fn connection_view(app: &App) -> ConnectionView {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_soloist_start_up_quality_notice_is_not_a_toast_but_a_drop_is() {
+    let infra = &crate::core::i18n::status_infra::EN;
+    let notices = [infra.soloist_streams, infra.soloist_lossy_hint];
+    assert!(is_quality_notice("Soloist streams FLAC 44.1.", &notices));
+    assert!(is_quality_notice(
+      "Soloist streams OGG 320. For lossless, pick the app.",
+      &notices
+    ));
+    assert!(!is_quality_notice("Soloist dropped to OGG 320.", &notices));
+    assert!(!is_quality_notice("Added to Mix", &notices));
+    assert!(!is_quality_notice("anything", &["{quality}"]));
+  }
 
   #[test]
   fn the_playing_contexts_cover_is_the_playlists_own_or_the_albums_track_cover() {

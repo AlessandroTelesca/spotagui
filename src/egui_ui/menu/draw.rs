@@ -307,10 +307,21 @@ fn body(
   if let Some(chosen) = act.as_ref() {
     let ctrl = ui.input(|input| input.modifiers.command);
     if keeps_open(chosen, ctrl) {
-      if let Act::AddTo(playlist) = chosen {
-        ui.data_mut(|data| {
-          note_added(data.get_temp_mut_or_default(added_id(id)), playlist);
-        });
+      match chosen {
+        Act::AddTo(playlist) => {
+          ui.data_mut(|data| {
+            note_added(data.get_temp_mut_or_default(added_id(id)), playlist);
+          });
+        }
+        // The picker's own "added" note would keep the mark on after the removal.
+        Act::RemoveFrom { playlist, .. } => {
+          ui.data_mut(|data| {
+            data
+              .get_temp_mut_or_default::<Vec<String>>(added_id(id))
+              .retain(|held| held != playlist);
+          });
+        }
+        _ => {}
       }
     } else if *chosen != Act::CopyLink {
       ui.close();
@@ -416,7 +427,6 @@ fn entry_ui(
     }),
     Entry::Like { .. } => response.clicked().then_some(Act::Like),
     Entry::AddToQueue => response.clicked().then_some(Act::Queue),
-    Entry::PlayNext => response.clicked().then_some(Act::PlayNext),
     Entry::RemoveFromPlaylist => response.clicked().then_some(Act::RemoveFromPlaylist),
     Entry::RemoveFromQueue => response.clicked().then_some(Act::RemoveFromQueue),
     Entry::GoToArtist(artists) if artists.len() == 1 => {

@@ -7,7 +7,7 @@ use super::cover::cover;
 use super::icons::Icon;
 use crate::core::action::Action;
 use crate::egui_ui::cache::{Covers, Size};
-use crate::egui_ui::link::{Call, Command};
+use crate::egui_ui::link::Command;
 use crate::egui_ui::model::TrackRow;
 use crate::egui_ui::style::{self, Palette};
 use eframe::egui::{self, vec2, Id, Layout, Response, RichText, Sense, Ui, UiBuilder};
@@ -48,15 +48,6 @@ pub fn middle_click_command(row: &TrackRow) -> Option<Command> {
     (Some(track), Some(_)) => Some(Command::act(Action::QueueTrack(track.clone()))),
     (None, Some(uri)) => Some(Command::act(Action::AddToQueue(uri.clone()))),
     _ => None,
-  }
-}
-
-/// What a Ctrl+middle click on `row` asks for: the whole track at the front of the queue. A row
-/// that is no whole track (an episode) queues at the end like a plain middle click.
-pub fn play_next_command(row: &TrackRow) -> Option<Command> {
-  match &row.track {
-    Some(track) => Some(Command::Call(Call::QueueNext(vec![track.clone()]))),
-    None => middle_click_command(row),
   }
 }
 

@@ -10,7 +10,7 @@ use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::reorder;
 use crate::egui_ui::widgets::select::{self, Mode};
 use crate::egui_ui::widgets::{
-  dnd, middle_click_command, play_next_command, track_row, RowOut, Trailing, ROW_HEIGHT,
+  dnd, middle_click_command, track_row, RowOut, Trailing, ROW_HEIGHT,
 };
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{self, vec2, Id, Margin, RichText, ScrollArea, Sense, Ui, UiBuilder};
@@ -580,8 +580,13 @@ pub fn history(
       if matches!(rows.clicked(ui, i, &result), Click::Play) {
         out.extend(play_history_item(&row));
       }
-      if result.middle_clicked && ui.input(|input| input.modifiers.command) {
-        out.extend(play_next_command(&row));
+      if result.middle_clicked && rows.multi {
+        // The whole selection when the row is part of one, else the row alone.
+        let targets = select::middle_targets(&rows.selected(ui.ctx()), i);
+        for at in targets {
+          let target = if at == i { Some(row.clone()) } else { history.row(at) };
+          out.extend(target.and_then(|row| middle_click_command(&row)));
+        }
       } else if result.middle_clicked || result.trailing_clicked {
         out.extend(middle_click_command(&row));
       }

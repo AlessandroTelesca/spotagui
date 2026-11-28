@@ -152,6 +152,16 @@ impl Selection {
   }
 }
 
+/// The rows a middle click on row `index` queues: all `selected` rows when the clicked row is one
+/// of several selected, else just that row.
+pub fn middle_targets(selected: &[usize], index: usize) -> Vec<usize> {
+  if selected.len() > 1 && selected.contains(&index) {
+    selected.to_vec()
+  } else {
+    vec![index]
+  }
+}
+
 /// Reads or changes the window's one selection.
 pub fn with<R>(ctx: &Context, change: impl FnOnce(&mut Selection) -> R) -> R {
   ctx.data_mut(|data| {
@@ -194,6 +204,14 @@ pub fn select_all_pressed(ctx: &Context, hot: bool) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_middle_click_takes_the_whole_selection_only_when_it_lands_inside_it() {
+    assert_eq!(middle_targets(&[1, 3, 4], 3), vec![1, 3, 4]);
+    assert_eq!(middle_targets(&[1, 3, 4], 2), vec![2]);
+    assert_eq!(middle_targets(&[3], 3), vec![3]);
+    assert_eq!(middle_targets(&[], 5), vec![5]);
+  }
 
   fn id(name: &str) -> Id {
     Id::unique(name)

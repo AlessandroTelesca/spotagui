@@ -3,8 +3,10 @@
 //! request is on its way. The engine's own reload replaces them. The same edits are the offline
 //! echo. Pure functions on the model, tested without a window.
 
-use super::link::Call;
+use super::cache::Membership;
+use super::link::{Call, Command};
 use super::model::{CollectionView, Kind, Node, Snapshot};
+use crate::core::action::Action;
 use crate::core::plugin_api::TrackInfo;
 use std::sync::Arc;
 
@@ -110,12 +112,47 @@ pub fn optimistic(
         *positions = (0..view.tracks.len()).collect();
       }
     }),
-    Call::QueueNext(tracks) => {
-      let queue = Arc::make_mut(&mut snapshot.queue);
-      for track in tracks.iter().rev() {
-        queue.native.insert(0, track.clone());
-      }
+  }
+}
+
+/// Tells the membership record (the "Add to playlist" check marks) about an add or a removal the
+/// moment the window sends it, so the mark changes at once and is right when the engine confirms.
+/// Every route counts: the picker's check mark, a drop, the collection page's remove action.
+/// `playlist` is the engine's open playlist view: a removal by position takes only one copy of a
+/// track, so the mark stays while the page still shows another copy.
+pub fn note_membership(record: &Membership, playlist: Option<&CollectionView>, command: &Command) {
+  match command {
+    Command::Call(Call::RemoveFromPlaylist { playlist, uris, .. }) => {
+      record.removed(playlist, uris.iter().map(String::as_str));
     }
+    Command::Call(Call::AddTracksAt { playlist, uris, .. }) => {
+      record.added(playlist, uris.iter().map(String::as_str));
+    }
+    Command::Act(action) => match &**action {
+      Action::AddTrackToPlaylist { playlist, track } => {
+        record.added(playlist, std::iter::once(track.as_str()));
+      }
+      Action::RemoveTrackFromPlaylist {
+        playlist: key,
+        track,
+        ..
+      } => {
+        let copies = playlist
+          .filter(|view| &view.key == key)
+          .map_or(1, |view| {
+            view
+              .tracks
+              .iter()
+              .filter(|held| held.uri.as_deref() == Some(track.as_str()))
+              .count()
+          });
+        if copies <= 1 {
+          record.removed(key, std::iter::once(track.as_str()));
+        }
+      }
+      _ => {}
+    },
+    _ => {}
   }
 }
 
@@ -159,6 +196,69 @@ mod tests {
     move_block(&mut list, 0, 1, 9);
     move_block(&mut list, 0, 0, 2);
     assert_eq!(list, names(&["a", "b", "c"]));
+  }
+
+  fn holding(playlist: &str, uris: &[&str]) -> Membership {
+    let record = Membership::default();
+    record.set(playlist, uris.iter().copied());
+    record
+  }
+
+  #[test]
+  fn a_removal_by_any_route_drops_the_track_from_the_record_at_once() {
+    let record = holding("p", &["t1", "t2"]);
+    let call = Command::Call(Call::RemoveFromPlaylist {
+      playlist: "p".into(),
+      name: "P".into(),
+      uris: vec!["t1".into()],
+    });
+    note_membership(&record, None, &call);
+    assert_eq!(record.contains("p", "t1"), Some(false));
+    assert_eq!(record.contains("p", "t2"), Some(true));
+    let by_position = Command::act(Action::RemoveTrackFromPlaylist {
+      playlist: "p".into(),
+      track: "t2".into(),
+      position: 1,
+    });
+    note_membership(&record, None, &by_position);
+    assert_eq!(record.contains("p", "t2"), Some(false));
+  }
+
+  #[test]
+  fn a_removal_by_position_keeps_the_mark_while_the_page_shows_another_copy() {
+    let record = holding("p", &["a"]);
+    let view = CollectionView {
+      kind: Kind::Playlist,
+      key: "p".into(),
+      tracks: vec![
+        crate::egui_ui::demo::track("a", "x", 1),
+        crate::egui_ui::demo::track("a", "x", 1),
+      ],
+      ..CollectionView::default()
+    };
+    let uri = view.tracks[0].uri.clone().unwrap();
+    let record = {
+      record.set("p", [uri.as_str()]);
+      record
+    };
+    let command = Command::act(Action::RemoveTrackFromPlaylist {
+      playlist: "p".into(),
+      track: uri.clone(),
+      position: 0,
+    });
+    note_membership(&record, Some(&view), &command);
+    assert_eq!(record.contains("p", &uri), Some(true));
+  }
+
+  #[test]
+  fn an_add_marks_the_playlist_at_once() {
+    let record = holding("p", &[]);
+    let command = Command::act(Action::AddTrackToPlaylist {
+      playlist: "p".into(),
+      track: "t9".into(),
+    });
+    note_membership(&record, None, &command);
+    assert_eq!(record.contains("p", "t9"), Some(true));
   }
 
   #[test]

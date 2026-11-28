@@ -68,7 +68,6 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
-      "Play next",
       "Remove from this playlist",
       "Go to artist",
       "Go to album",
@@ -112,7 +111,6 @@ fn a_row_without_an_album_target_or_artist_ids_hides_those_lines() {
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
-      "Play next",
       "Share"
     ]
   );
@@ -149,7 +147,6 @@ fn a_history_row_has_no_removal_at_all() {
       "Add to playlist",
       "Remove from Liked Songs",
       "Add to queue",
-      "Play next",
       "Go to artist",
       "Go to album",
       "Share"
@@ -371,7 +368,6 @@ fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
-      "Play next",
       "Remove from this playlist"
     ]
   );
@@ -382,7 +378,6 @@ fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
       "Add to playlist",
       "Add to Liked Songs",
       "Add to queue",
-      "Play next"
     ]
   );
   assert_eq!(group(&[false], &[0]).heading(), None);

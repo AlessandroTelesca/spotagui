@@ -178,20 +178,10 @@ pub fn queue(view: &CollectionView, index: usize) -> Option<Command> {
   middle_click_command(&TrackRow::of_track(view.tracks.get(index)?))
 }
 
-/// Ctrl+middle click: these rows (ascending) go to the front of the queue, in order. An episode
-/// has no whole track and goes to the end like a plain middle click.
-pub fn play_next(view: &CollectionView, rows: &[usize]) -> Vec<Command> {
-  if view.kind == Kind::Podcast {
-    return rows.iter().filter_map(|&row| queue(view, row)).collect();
-  }
-  let tracks: Vec<_> = rows
-    .iter()
-    .filter_map(|&row| view.tracks.get(row).cloned())
-    .collect();
-  match tracks.is_empty() {
-    true => Vec::new(),
-    false => vec![Command::Call(crate::egui_ui::link::Call::QueueNext(tracks))],
-  }
+/// A middle click on a selected row: every selected row is queued, in list order (an episode by
+/// its URI, a track whole).
+pub fn queue_rows(view: &CollectionView, rows: &[usize]) -> Vec<Command> {
+  rows.iter().filter_map(|&row| queue(view, row)).collect()
 }
 
 /// The heart: saves the track to the liked songs, or takes it out.
@@ -919,18 +909,9 @@ fn row(
     *selected = Some(index);
   }
   if response.middle_clicked() {
-    if ui.input(|input| input.modifiers.command) {
-      // Ctrl+middle: the front of the queue; the whole selection when the row is part of one.
-      let rows = selected_rows(ui, props);
-      let rows = if rows.len() > 1 && rows.contains(&index) {
-        rows
-      } else {
-        vec![index]
-      };
-      out.commands.extend(play_next(view, &rows));
-    } else {
-      out.commands.extend(queue(view, index));
-    }
+    // The whole selection when the row is part of one, else the row alone.
+    let rows = select::middle_targets(&selected_rows(ui, props), index);
+    out.commands.extend(queue_rows(view, &rows));
   }
   let env = menu::Env {
     palette,
@@ -1536,17 +1517,17 @@ mod tests {
   }
 
   #[test]
-  fn ctrl_middle_click_puts_the_rows_at_the_front_of_the_queue_in_order() {
+  fn a_middle_click_on_selected_rows_queues_all_of_them_in_order() {
     let view = sample();
-    let command = play_next(&view, &[0, 2]);
+    let command = queue_rows(&view, &[0, 2]);
     assert_eq!(
       command,
-      vec![Command::Call(crate::egui_ui::link::Call::QueueNext(vec![
-        view.tracks[0].clone(),
-        view.tracks[2].clone()
-      ]))]
+      vec![
+        queue(&view, 0).unwrap(),
+        queue(&view, 2).unwrap()
+      ]
     );
-    assert!(play_next(&view, &[]).is_empty());
+    assert!(queue_rows(&view, &[]).is_empty());
   }
 
   #[test]
