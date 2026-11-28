@@ -427,6 +427,9 @@ pub struct Theme {
   pub app: Palette,
   /// The open collection page: its own palette in Playlist + Track mode, else the app's.
   pub page: Palette,
+  /// The playing track's palette, faded like the others whatever the colour source is: the
+  /// fullscreen view's player bar always uses it.
+  pub fullscreen: Palette,
   /// The playing track's palette, whatever the mode but Off: what the lyrics and the visualizer
   /// backgrounds use. Not faded.
   pub track: Option<Palette>,
@@ -491,6 +494,8 @@ struct Nav {
 pub struct Themer {
   app: Fader<Palette>,
   page: Fader<Palette>,
+  /// The playing track's colours for the fullscreen bar, whatever the source says.
+  fullscreen: Fader<Palette>,
   opened: Held,
   context: Held,
   track: Held,
@@ -506,6 +511,7 @@ impl Themer {
     Themer {
       app: Fader::new(Palette::NEUTRAL, now),
       page: Fader::new(Palette::NEUTRAL, now),
+      fullscreen: Fader::new(Palette::NEUTRAL, now),
       opened: Held::default(),
       context: Held::default(),
       track: Held::default(),
@@ -561,12 +567,16 @@ impl Themer {
     };
     self.app.retarget(app, length, now);
     self.page.retarget(page.unwrap_or(app), length, now);
-    if self.app.running(now) || self.page.running(now) {
+    self
+      .fullscreen
+      .retarget(track.unwrap_or(Palette::NEUTRAL), length, now);
+    if self.app.running(now) || self.page.running(now) || self.fullscreen.running(now) {
       ctx.request_repaint();
     }
     Theme {
       app: self.app.shown(now),
       page: self.page.shown(now),
+      fullscreen: self.fullscreen.shown(now),
       track: (mode != Colouring::Off).then_some(track).flatten(),
       resolved: Resolved {
         opened: opened.is_some(),

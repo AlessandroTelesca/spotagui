@@ -6,7 +6,7 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::model::{Card, Snapshot};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::cover_swapping;
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Layout, Rect, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Id, Layout, Rect, Sense, Ui};
 use eframe::epaint::text::{LayoutJob, TextFormat};
 
 const TITLE_HEIGHT: f32 = 44.0;
@@ -162,10 +162,21 @@ pub fn playing_from(ui: &mut Ui, view: &Snapshot, palette: &Palette, opens: &mut
   let Some(from) = playing::playing_from(view) else {
     return;
   };
+  // The underline follows the hover of the last frame (the link's rectangle is only known once
+  // the text is laid out).
+  let hover_id = Id::unique("playing-from-hover");
+  let hot = ui
+    .data(|data| data.get_temp::<bool>(hover_id))
+    .unwrap_or(false);
   let mut job = LayoutJob::default();
   let faint = |colour| TextFormat {
     font_id: style::regular(12.5),
     color: colour,
+    underline: if hot {
+      egui::Stroke::new(1.0, colour)
+    } else {
+      egui::Stroke::NONE
+    },
     ..Default::default()
   };
   job.append("Playing from ", 0.0, faint(palette.text_3));
@@ -179,6 +190,10 @@ pub fn playing_from(ui: &mut Ui, view: &Snapshot, palette: &Palette, opens: &mut
     .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
     .on_hover_text(format!("Playing from {}", from.name));
+  if response.hovered() != hot {
+    ui.data_mut(|data| data.insert_temp(hover_id, response.hovered()));
+    ui.ctx().request_repaint();
+  }
   if response.clicked() {
     opens.push(from.card);
   }

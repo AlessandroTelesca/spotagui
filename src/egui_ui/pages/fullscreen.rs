@@ -54,6 +54,8 @@ pub struct Fullscreen {
   pointer: Option<Pos2>,
   /// The controls and the pointer are hidden this frame.
   idle: bool,
+  /// The pointer was in the window and is gone (not merely never seen).
+  left: bool,
   /// The player bar asks to stay (the pointer is over it, a slider is held, a menu is open).
   hold: bool,
   /// How far the controls (and the player bar over the scene) are shown, 0 to 1.
@@ -176,12 +178,18 @@ impl Fullscreen {
     let pointer = ui.input(|input| input.pointer.latest_pos());
     let moved = pointer != self.pointer
       || ui.input(|input| input.pointer.any_pressed() || input.pointer.any_click());
+    // The pointer left the window (it was seen, now it is gone): no waiting, the hide starts now.
+    self.left = match (pointer, self.pointer) {
+      (Some(_), _) => false,
+      (None, Some(_)) => true,
+      (None, None) => self.left,
+    };
     self.pointer = pointer;
     if moved || self.woke.is_none() {
       self.woke = Some(time);
     }
     let woke = self.woke.unwrap_or(time);
-    self.idle = is_idle(woke, time) && !self.hold;
+    self.idle = hidden(woke, time, self.left, self.hold);
     if self.idle {
       ctx.set_cursor_icon(CursorIcon::None);
     } else if !self.hold {
@@ -450,6 +458,12 @@ fn pill(ui: &mut Ui, palette: &Palette, label: &str, on: bool, ring: bool, id: &
   ui.painter()
     .text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
   response.clicked()
+}
+
+/// Whether the controls are hidden: never while held, at once when the pointer has left the
+/// window, else after the idle time.
+fn hidden(woke: f64, now: f64, left: bool, hold: bool) -> bool {
+  !hold && (left || is_idle(woke, now))
 }
 
 /// The pointer has rested for the mock's idle time.
@@ -724,6 +738,48 @@ mod tests {
       }],
     );
     assert!(!view.idle(), "a click wakes it too");
+  }
+
+  #[test]
+  fn the_controls_hide_at_once_when_the_pointer_leaves_the_window_and_wait_while_it_is_inside() {
+    // The decision: inside and recently moved, shown; outside, hiding immediately; held, shown.
+    assert!(!hidden(10.0, 10.5, false, false));
+    assert!(hidden(10.0, 10.5, true, false));
+    assert!(!hidden(10.0, 10.5, true, true));
+    assert!(hidden(10.0, 12.5, false, false));
+    let ctx = Context::default();
+    style::install(&ctx);
+    let slot = VizSlot::default();
+    let mut view = Fullscreen::default();
+    view.enter(&ctx);
+    let snapshot = playing(false);
+    frame(
+      &ctx,
+      &mut view,
+      &snapshot,
+      &slot,
+      1.0,
+      vec![Event::PointerMoved(pos2(100.0, 100.0))],
+    );
+    assert!(!view.idle(), "the pointer is in: shown");
+    frame(
+      &ctx,
+      &mut view,
+      &snapshot,
+      &slot,
+      1.2,
+      vec![Event::PointerGone],
+    );
+    assert!(view.idle(), "the pointer left: hidden in that very frame");
+    frame(
+      &ctx,
+      &mut view,
+      &snapshot,
+      &slot,
+      1.4,
+      vec![Event::PointerMoved(pos2(120.0, 100.0))],
+    );
+    assert!(!view.idle(), "back inside: shown again");
   }
 
   #[test]

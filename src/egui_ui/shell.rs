@@ -478,6 +478,7 @@ pub fn show(
   let themed = Theme {
     app: tone.apply(&theme::subtle(&theme.app, subtle)),
     page: tone.apply(&theme::subtle(&theme.page, subtle)),
+    fullscreen: theme::subtle(&theme.fullscreen, subtle),
     ..*theme
   };
   let theme = &themed;
@@ -504,7 +505,16 @@ pub fn show(
     };
     state.fullscreen.show(ui, view, covers, &lyrics, viz, at);
     if state.fullscreen.is_on() {
-      fullscreen_bar(ui, view, state, covers, palette, at, &mut commands);
+      // The bar over the scene always wears the playing track's colours, whatever the source is.
+      fullscreen_bar(
+        ui,
+        view,
+        state,
+        covers,
+        &theme.fullscreen,
+        at,
+        &mut commands,
+      );
       // Above the progress line, and above the bar while it is shown.
       let lift = 30.0 + (BAR_HEIGHT + toast::BAR_GAP - 30.0) * state.fullscreen.controls_amount();
       state.show_toast(ui.ctx(), palette, view, 0.0, lift, &mut commands);
@@ -1076,6 +1086,7 @@ mod tests {
     let theme = Theme {
       app: Palette::NEUTRAL,
       page: Palette::NEUTRAL,
+      fullscreen: Palette::NEUTRAL,
       track: None,
       resolved: Default::default(),
       amount: Default::default(),
@@ -1151,6 +1162,7 @@ mod tests {
     let theme = Theme {
       app: Palette::NEUTRAL,
       page: Palette::NEUTRAL,
+      fullscreen: Palette::NEUTRAL,
       track: None,
       resolved: Default::default(),
       amount: Default::default(),
@@ -1367,6 +1379,7 @@ mod tests {
       let theme = Theme {
         app: crate::egui_ui::style::Palette::NEUTRAL,
         page: crate::egui_ui::style::Palette::NEUTRAL,
+        fullscreen: crate::egui_ui::style::Palette::NEUTRAL,
         track: None,
         resolved: Default::default(),
         amount: Default::default(),
