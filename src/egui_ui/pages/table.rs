@@ -12,7 +12,7 @@ use crate::egui_ui::menu::{self, Place, Subject};
 use crate::egui_ui::model::TrackRow;
 use crate::egui_ui::model::{Card, CollectionView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
-use crate::egui_ui::widgets::{middle_click_command, paint_cover, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{dnd, middle_click_command, paint_cover, Icon, IconButton, Tone};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
   self, pos2, vec2, Align, Color32, CornerRadius, FontId, Id, Layout, Rect, Sense, Stroke, Ui,
@@ -451,7 +451,11 @@ fn row(
   let index = props.shown[at];
   let Some(line) = view.line(index) else { return };
   let id = props.id.with(("row", index));
-  let response = ui.interact(rect, id, Sense::click());
+  let response = ui.interact(rect, id, Sense::click_and_drag());
+  dnd::drag_source(&response, || {
+    let uri = line.uri.filter(|uri| uri.starts_with("spotify:track:"))?;
+    Some(dnd::Tracks::one(uri, line.title, line.image_url))
+  });
   let pointer = ui.input(|input| input.pointer.hover_pos());
   // Half open, so a pointer exactly on the line between two rows belongs to the lower one.
   let hovered = props.keep == Some(index)

@@ -12,8 +12,8 @@ use crate::egui_ui::cache::Covers;
 use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{Card, CardKind, LibraryView, Node, Snapshot};
 use crate::egui_ui::style::Palette;
-use crate::egui_ui::widgets::prefs;
 use crate::egui_ui::widgets::Icon;
+use crate::egui_ui::widgets::{dnd, prefs};
 use eframe::egui::{self, Align, Id, Layout, Margin, RichText, ScrollArea, Ui};
 use std::collections::HashSet;
 
@@ -352,7 +352,14 @@ pub fn show(
         for row in range.clone() {
           grid.row(ui, row, cards.len(), |ui, index| {
             let card = cards[index];
-            let out = card::tile(ui, palette, covers, card, grid.width, Tile::Grid);
+            let takes =
+              card.kind == CardKind::Playlist && dnd::accepts(&library.editable, &card.uri);
+            let out = card::tile(ui, palette, covers, card, grid.width, Tile::Grid, takes);
+            if out.dropped {
+              if let Some(tracks) = dnd::payload(ui.ctx()) {
+                commands.extend(dnd::add_commands(&tracks, &card.uri));
+              }
+            }
             if card.kind == CardKind::Folder && out.open {
               opened_folder = Some(card.uri.clone());
             } else {

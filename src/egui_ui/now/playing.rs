@@ -9,6 +9,7 @@ use crate::egui_ui::menu::{self, Act, Place, Subject};
 use crate::egui_ui::model::{Card, CardKind, NowPlaying, Snapshot};
 use crate::egui_ui::pages::LIKED_URI;
 use crate::egui_ui::style::Palette;
+use crate::egui_ui::widgets::dnd;
 use eframe::egui::{CursorIcon, Id, Rect, Response, Sense, Ui};
 
 /// The playing item as a track the menu can work with. The engine's playback view carries no
@@ -88,6 +89,21 @@ fn of_item(item: &NowPlaying) -> TrackInfo {
     image_url: item.image_url.clone(),
     release_date: None,
   }
+}
+
+/// What dragging the cover or the title carries: the playing track (a Spotify track: an episode
+/// cannot go into a playlist).
+pub fn tracks(view: &Snapshot) -> Option<dnd::Tracks> {
+  let item = view.playback.item.as_ref()?;
+  let uri = item
+    .uri
+    .as_deref()
+    .filter(|uri| uri.starts_with("spotify:track:"))?;
+  Some(dnd::Tracks::one(
+    uri,
+    &item.title,
+    item.image_url.as_deref(),
+  ))
 }
 
 /// What the song menu is for: the playing track.
@@ -185,6 +201,7 @@ pub fn spot(
 ) -> Option<(Response, bool)> {
   view.playback.item.as_ref()?;
   let response = ui.interact(rect, id, Sense::click_and_drag());
+  dnd::drag_source(&response, || tracks(view));
   let mut linked = false;
   if click_opens && (response.hovered() || response.clicked()) {
     let album = album_card(view);
@@ -290,6 +307,24 @@ mod tests {
       info("spotify:track:t1", Some("alb9")),
     ]);
     assert_eq!(track(&view).unwrap().album_id.as_deref(), Some("alb9"));
+  }
+
+  #[test]
+  fn dragging_the_playing_track_carries_its_uri_title_and_cover() {
+    let mut view = playing(None, None);
+    Arc::make_mut(&mut view.playback)
+      .item
+      .as_mut()
+      .unwrap()
+      .image_url = Some("https://example.org/c.jpg".into());
+    let carried = tracks(&view).unwrap();
+    assert_eq!(carried.uris, ["spotify:track:t1"]);
+    assert_eq!(carried.ghost_text(), "Song");
+    assert_eq!(
+      carried.image_url.as_deref(),
+      Some("https://example.org/c.jpg")
+    );
+    assert!(tracks(&Snapshot::default()).is_none());
   }
 
   #[test]

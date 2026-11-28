@@ -168,6 +168,7 @@ pub fn queue_and_history(
       }),
       &mut state.folders,
       &mut state.opens,
+      commands,
     ),
     Tab::Queue => lists::queue(
       ui,

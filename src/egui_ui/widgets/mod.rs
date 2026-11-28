@@ -3,6 +3,7 @@
 
 mod button;
 mod cover;
+pub mod dnd;
 pub mod icons;
 mod kbd;
 pub mod prefs;

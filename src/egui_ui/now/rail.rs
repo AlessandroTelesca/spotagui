@@ -6,11 +6,12 @@
 
 use super::lists;
 use crate::egui_ui::cache::{Covers, Size};
+use crate::egui_ui::link::Command;
 use crate::egui_ui::model::{Card, CardKind, LibraryView, Node, Snapshot};
 use crate::egui_ui::pages::{arrange, Order, LIKED_URI};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{
-  image_menu, menu_took_click, paint_cover, Icon, ROW_HEIGHT as HEIGHT,
+  dnd, image_menu, menu_took_click, paint_cover, Icon, ROW_HEIGHT as HEIGHT,
 };
 use eframe::egui::{self, pos2, vec2, Color32, Id, Rect, Sense, Ui};
 use std::collections::HashSet;
@@ -108,7 +109,9 @@ pub fn is_playing(row: &Row, context: Option<&str>) -> bool {
   }
 }
 
-/// Draws the tab. Folder clicks change `open`; a playlist's click pushes its card to `opens`.
+/// Draws the tab. Folder clicks change `open`; a playlist's click pushes its card to `opens`;
+/// tracks dropped on a playlist the user can edit become `commands`.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
   ui: &mut Ui,
   view: &Snapshot,
@@ -117,6 +120,7 @@ pub fn show(
   order: Order,
   open: &mut HashSet<String>,
   opens: &mut Vec<Card>,
+  commands: &mut Vec<Command>,
 ) {
   let rows = rows(&view.library, open, order);
   let context = view.playback.context_uri.as_deref();
@@ -130,9 +134,12 @@ pub fn show(
     |ui, i| {
       let Some(row) = rows.get(i) else { return };
       let playing = is_playing(row, context);
-      match line(ui, palette, covers, row, playing) {
+      let takes =
+        matches!(row, Row::Playlist { .. }) && dnd::accepts(&view.library.editable, row.uri());
+      match line(ui, palette, covers, row, (playing, takes)) {
         Click::Open(card) => opens.push(card),
         Click::Toggle(uri) => toggled = Some(uri),
+        Click::Added(sent) => commands.extend(sent),
         Click::None => {}
       }
     },
@@ -146,11 +153,19 @@ pub fn show(
 
 enum Click {
   None,
+  /// Tracks were dropped on the row: what adds them.
+  Added(Vec<Command>),
   Open(Card),
   Toggle(String),
 }
 
-fn line(ui: &mut Ui, palette: &Palette, covers: &Covers, row: &Row, playing: bool) -> Click {
+fn line(
+  ui: &mut Ui,
+  palette: &Palette,
+  covers: &Covers,
+  row: &Row,
+  (playing, takes): (bool, bool),
+) -> Click {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
   let id = Id::unique(("now-playlist-row", row.uri()));
   let response = ui.interact(rect, id, Sense::click());
@@ -248,6 +263,19 @@ fn line(ui: &mut Ui, palette: &Palette, covers: &Covers, row: &Row, playing: boo
       vec2(14.0, 14.0),
     );
     icon.paint(ui.painter(), glyph, palette.text_2);
+  }
+  // Tracks dragged over: an editable playlist lights up and takes the drop; a collapsed folder
+  // under the drag opens after a moment.
+  if let Row::Folder {
+    card, open: false, ..
+  } = row
+  {
+    if dnd::dwell(ui.ctx(), &response) {
+      return Click::Toggle(card.uri.clone());
+    }
+  }
+  if let dnd::Over::Drop(tracks) = dnd::over(ui, &response, rect, 10.0, palette, takes) {
+    return Click::Added(dnd::add_commands(&tracks, row.uri()));
   }
   if !response.clicked() || menu_took_click(ui.ctx()) {
     return Click::None;

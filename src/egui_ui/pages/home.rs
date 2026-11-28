@@ -82,7 +82,7 @@ fn tiles(
     grid.row(ui, row, cards.len(), |ui, index| {
       let card = &cards[index];
       push_pick(
-        card::tile(ui, palette, covers, card, grid.width, look),
+        card::tile(ui, palette, covers, card, grid.width, look, false),
         card,
         picks,
       );
@@ -157,6 +157,7 @@ mod tests {
       card::Out {
         open: true,
         play: true,
+        dropped: false,
       },
       &card,
       &mut picks,

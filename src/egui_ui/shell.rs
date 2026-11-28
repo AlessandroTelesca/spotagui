@@ -530,6 +530,8 @@ pub fn show(
   if state.cheat && cheat::show(ui.ctx(), palette) {
     state.cheat = false;
   }
+  // The ghost of dragged tracks follows the pointer over everything but the big image.
+  super::widgets::dnd::ghost(ui.ctx(), covers, palette);
   // The big image view goes over everything else.
   super::widgets::image_viewer(ui.ctx(), palette, covers);
   state.typing = ui.ctx().text_edit_focused();
@@ -563,7 +565,7 @@ fn fullscreen_bar(
       eframe::egui::pos2(screen.left(), screen.bottom() - BAR_HEIGHT),
       size,
     );
-    Area::new(Id::new("fullscreen-bar"))
+    Area::new(Id::unique("fullscreen-bar"))
       .order(Order::Foreground)
       .fixed_pos(at_rest.min + vec2(0.0, rise))
       .constrain(false)

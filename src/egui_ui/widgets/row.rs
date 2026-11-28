@@ -60,7 +60,18 @@ pub fn track_row(
   tip: &str,
 ) -> RowOut {
   let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-  let response = ui.interact(rect, id, Sense::click());
+  let response = ui.interact(rect, id, Sense::click_and_drag());
+  super::dnd::drag_source(&response, || {
+    let uri = row
+      .uri
+      .as_deref()
+      .filter(|uri| uri.starts_with("spotify:track:"))?;
+    Some(super::dnd::Tracks::one(
+      uri,
+      &row.title,
+      row.image_url.as_deref(),
+    ))
+  });
   // A row stays marked while its menu is open.
   let hovered = ui.rect_contains_pointer(rect) || crate::egui_ui::menu::is_open(&response);
   let t = ui

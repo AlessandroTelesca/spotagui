@@ -5,7 +5,9 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::glyphs::readable;
 use crate::egui_ui::model::{Card, CardKind};
 use crate::egui_ui::style::{self, mix, Palette};
-use crate::egui_ui::widgets::{image_menu, menu_took_click, paint_cover, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{
+  dnd, image_menu, menu_took_click, paint_cover, Icon, IconButton, Tone,
+};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
   self, pos2, vec2, Color32, Id, Label, Layout, Rect, RichText, Sense, Shape, Ui, UiBuilder,
@@ -16,6 +18,8 @@ use eframe::egui::{
 pub struct Out {
   pub open: bool,
   pub play: bool,
+  /// Tracks were dropped on the card (the card accepted them: see `tile`'s `takes_tracks`).
+  pub dropped: bool,
 }
 
 /// The tile's own look: the `.row6` tiles on Home are smaller than the grid's.
@@ -105,7 +109,9 @@ impl Grid {
   }
 }
 
-/// A tile: cover, name and the quiet line. `round` is the artist's circle.
+/// A tile: cover, name and the quiet line. `round` is the artist's circle. `takes_tracks` makes
+/// the tile a drop target for dragged tracks (a playlist the user can edit); a folder tile opens
+/// when a drag rests on it.
 pub fn tile(
   ui: &mut Ui,
   palette: &Palette,
@@ -113,6 +119,7 @@ pub fn tile(
   card: &Card,
   width: f32,
   look: Tile,
+  takes_tracks: bool,
 ) -> Out {
   let (rect, _) = ui.allocate_exact_size(vec2(width, look.height(width)), Sense::hover());
   if !ui.is_rect_visible(rect) {
@@ -157,7 +164,15 @@ pub fn tile(
   let mut out = Out {
     open: response.clicked() && !menu_took_click(ui.ctx()),
     play: false,
+    dropped: false,
   };
+  if card.kind == CardKind::Folder {
+    out.open |= dnd::dwell(ui.ctx(), &response);
+  }
+  out.dropped = matches!(
+    dnd::over(ui, &response, resting, radius, palette, takes_tracks),
+    dnd::Over::Drop(_)
+  );
   if card.kind != CardKind::Folder && button_t > 0.01 {
     let (right, bottom) = if round {
       (width * 0.15, width * 0.15)
@@ -416,6 +431,7 @@ pub fn wide(
   let mut out = Out {
     open: response.clicked() && !menu_took_click(ui.ctx()),
     play: false,
+    dropped: false,
   };
   let button = Rect::from_center_size(
     pos2(rect.right() - 12.0 - 19.0, rect.center().y),

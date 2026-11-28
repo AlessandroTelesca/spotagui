@@ -177,7 +177,7 @@ pub fn sections(
           tile.sub = release_line(card, kind_of(view, card));
         }
         push_pick(
-          card::tile(ui, palette, covers, &tile, grid.width, Tile::Grid),
+          card::tile(ui, palette, covers, &tile, grid.width, Tile::Grid, false),
           card,
           picks,
         );

@@ -20,7 +20,7 @@ use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, CollectionView, Kind, Snapshot};
 use crate::egui_ui::nav::Page;
 use crate::egui_ui::style::{self, mix, Palette};
-use crate::egui_ui::widgets::{cover, image_menu, prefs, Icon, IconButton, Tone};
+use crate::egui_ui::widgets::{cover, dnd, image_menu, prefs, Icon, IconButton, Tone};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
   self, pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order,
@@ -440,8 +440,19 @@ pub fn show(
         id: Id::unique(("collection-table", &key)),
         menu_key,
       };
+      let table_top = ui.cursor().top();
       let out = table::show(ui, palette, covers, &props, &mut state.selected);
       commands.extend(out.commands);
+      // An own playlist takes tracks dropped anywhere on its table (appended).
+      if view.kind == Kind::Playlist && view.editable {
+        let area =
+          egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), table_top..=ui.cursor().top())
+            .intersect(ui.clip_rect());
+        let inside = ui.rect_contains_pointer(area);
+        if let dnd::Over::Drop(tracks) = dnd::zone(ui, inside, area, 10.0, palette, true) {
+          commands.extend(dnd::add_commands(&tracks, &view.key));
+        }
+      }
       picks.extend(out.open.into_iter().map(Pick::Open));
       if let Some(column) = out.sort {
         state.sort = state.sort.clicked(column);
