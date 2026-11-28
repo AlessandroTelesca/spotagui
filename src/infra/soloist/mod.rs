@@ -12,6 +12,7 @@ pub mod prefs;
 pub mod process;
 pub mod protocol;
 pub mod startup;
+pub mod stream_gain;
 pub mod supervisor;
 
 use std::path::PathBuf;

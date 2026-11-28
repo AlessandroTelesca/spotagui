@@ -1,0 +1,409 @@
+//! The maximum-volume setting under Soloist, applied to Soloist's own audio stream.
+//!
+//! Soloist has no gain setting, so the window lowers the volume of the sink-input(s) the audio
+//! server (PipeWire through its Pulse layer, or PulseAudio) made for Soloist's process, and leaves
+//! Soloist's own volume equal to the slider. Soloist is identified by pid: spotatui spawns it and
+//! every Pulse/PipeWire playback stream carries `application.process.id`; Soloist's descendants
+//! count too, in case it forks its audio into a child.
+//!
+//! The tools are the ones installed (no crate): `pactl` first, `pw-dump` + `wpctl` second. The
+//! parsing, the pid match, the command lines and the "when to apply" decision are pure and tested;
+//! the commands run on a tokio task with a 2 s timeout and never block a frame.
+//!
+//! *Volume mapping:* `pactl set-sink-input-volume N P%` and `wpctl set-volume ID V` both take a
+//! cubic-scaled number (a stream at P % has the amplitude `(P/100)^3`, on PulseAudio and on
+//! PipeWire alike; the JSON shows `value_percent` that way). The window hands over the linear
+//! amplitude it wants (librespot's own curve at the cap, so a 40 % cap sounds like the old slider
+//! at 40), and [`volume_for`] takes the cube root.
+
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+/// While playing with a cap below 100, the stream is checked again this often.
+pub const RECHECK: Duration = Duration::from_secs(5);
+/// While the stream has not been found yet, a try is made this often.
+const RETRY: Duration = Duration::from_millis(500);
+/// This many misses in a row while playing: the stream method is given up for the scaled one.
+const MISSES_BEFORE_FALLBACK: u8 = 10;
+
+/// How the cap is applied under Soloist right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+  /// Nothing tried yet, or the last try found the stream: the stream method is in force.
+  Stream,
+  /// No tool, or no stream found after playback started: the window scales the volume instead.
+  Unavailable,
+}
+
+static STATUS: AtomicU8 = AtomicU8::new(0);
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// The last run's result, consumed by [`Controller::due`]: 0 none, 1 applied, 2 no stream, 3 no tool.
+static RESULT: AtomicU8 = AtomicU8::new(0);
+
+pub fn status() -> Status {
+  if STATUS.load(Ordering::Relaxed) == 2 {
+    Status::Unavailable
+  } else {
+    Status::Stream
+  }
+}
+
+/// The number the tools take for the wanted linear amplitude `factor` (0.0..1.0): its cube root,
+/// as a percent.
+pub fn volume_for(factor: f32) -> u8 {
+  let factor = if factor.is_nan() {
+    1.0
+  } else {
+    factor.clamp(0.0, 1.0)
+  };
+  (f64::from(factor).cbrt() * 100.0).round() as u8
+}
+
+fn pid_of(value: &Value) -> Option<u32> {
+  match value {
+    Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+    Value::String(s) => s.trim().parse().ok(),
+    _ => None,
+  }
+}
+
+/// The `index` of every sink-input in `pactl -f json list sink-inputs` whose
+/// `application.process.id` is one of `pids`.
+pub fn pactl_matches(json: &str, pids: &[u32]) -> Vec<u32> {
+  let Ok(Value::Array(inputs)) = serde_json::from_str::<Value>(json) else {
+    return Vec::new();
+  };
+  inputs
+    .iter()
+    .filter(|input| {
+      input
+        .pointer("/properties/application.process.id")
+        .and_then(pid_of)
+        .is_some_and(|pid| pids.contains(&pid))
+    })
+    .filter_map(|input| input.get("index").and_then(|i| i.as_u64()))
+    .filter_map(|i| u32::try_from(i).ok())
+    .collect()
+}
+
+/// The `id` of every playback-stream node in `pw-dump` whose `application.process.id` is one of
+/// `pids`.
+pub fn pw_dump_matches(json: &str, pids: &[u32]) -> Vec<u32> {
+  let Ok(Value::Array(objects)) = serde_json::from_str::<Value>(json) else {
+    return Vec::new();
+  };
+  objects
+    .iter()
+    .filter(|object| object.get("type").and_then(|t| t.as_str()) == Some("PipeWire:Interface:Node"))
+    .filter(|node| {
+      let props = node.pointer("/info/props");
+      props
+        .and_then(|p| p.get("media.class"))
+        .and_then(|c| c.as_str())
+        == Some("Stream/Output/Audio")
+        && props
+          .and_then(|p| p.get("application.process.id"))
+          .and_then(pid_of)
+          .is_some_and(|pid| pids.contains(&pid))
+    })
+    .filter_map(|node| node.get("id").and_then(|i| i.as_u64()))
+    .filter_map(|i| u32::try_from(i).ok())
+    .collect()
+}
+
+/// `pactl`'s arguments to set sink-input `index` to `percent`.
+pub fn pactl_set_args(index: u32, percent: u8) -> Vec<String> {
+  vec![
+    "set-sink-input-volume".into(),
+    index.to_string(),
+    format!("{percent}%"),
+  ]
+}
+
+/// `wpctl`'s arguments to set node `id` to `percent`.
+pub fn wpctl_set_args(id: u32, percent: u8) -> Vec<String> {
+  vec![
+    "set-volume".into(),
+    id.to_string(),
+    format!("{:.2}", f64::from(percent) / 100.0),
+  ]
+}
+
+/// `pid` and its descendants (Linux: `/proc/<pid>/task/*/children`, a few levels deep).
+pub fn family(pid: u32) -> Vec<u32> {
+  let mut all = vec![pid];
+  let mut next = 0;
+  while next < all.len() && all.len() < 64 {
+    let parent = all[next];
+    next += 1;
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{parent}/task")) {
+      for task in tasks.flatten() {
+        let children = std::fs::read_to_string(task.path().join("children")).unwrap_or_default();
+        all.extend(
+          children
+            .split_whitespace()
+            .filter_map(|c| c.parse::<u32>().ok()),
+        );
+      }
+    }
+  }
+  all.dedup();
+  all
+}
+
+enum Run {
+  Applied,
+  NoStream,
+  NoTool,
+}
+
+async fn output(program: &str, args: &[String]) -> Result<String, std::io::ErrorKind> {
+  let mut command = tokio::process::Command::new(program);
+  command
+    .args(args)
+    .stdin(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true);
+  match tokio::time::timeout(TIMEOUT, command.output()).await {
+    Ok(Ok(out)) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+    Ok(Ok(_)) => Err(std::io::ErrorKind::Other),
+    Ok(Err(e)) => Err(e.kind()),
+    Err(_) => Err(std::io::ErrorKind::TimedOut),
+  }
+}
+
+async fn run(pid: u32, percent: u8) -> Run {
+  let pids = family(pid);
+  let list = ["-f", "json", "list", "sink-inputs"].map(String::from);
+  let mut tool_seen = false;
+  match output("pactl", &list).await {
+    Ok(json) => {
+      tool_seen = true;
+      let found = pactl_matches(&json, &pids);
+      for index in &found {
+        let _ = output("pactl", &pactl_set_args(*index, percent)).await;
+      }
+      if !found.is_empty() {
+        return Run::Applied;
+      }
+    }
+    Err(kind) => log::debug!("soloist stream volume: pactl failed: {kind:?}"),
+  }
+  match output("pw-dump", &[]).await {
+    Ok(json) => {
+      tool_seen = true;
+      let found = pw_dump_matches(&json, &pids);
+      for id in &found {
+        let _ = output("wpctl", &wpctl_set_args(*id, percent)).await;
+      }
+      if !found.is_empty() {
+        return Run::Applied;
+      }
+    }
+    Err(kind) => log::debug!("soloist stream volume: pw-dump failed: {kind:?}"),
+  }
+  if tool_seen {
+    Run::NoStream
+  } else {
+    Run::NoTool
+  }
+}
+
+/// Sets Soloist's stream to the linear amplitude `factor` on a background task. One run at a time;
+/// a call while one is running is dropped (the controller asks again). The result lands in
+/// [`status`] and the controller.
+pub fn apply(pid: u32, factor: f32) {
+  let Ok(handle) = tokio::runtime::Handle::try_current() else {
+    return;
+  };
+  if BUSY.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  let percent = volume_for(factor);
+  handle.spawn(async move {
+    let code = match run(pid, percent).await {
+      Run::Applied => 1,
+      Run::NoStream => 2,
+      Run::NoTool => 3,
+    };
+    RESULT.store(code, Ordering::SeqCst);
+    BUSY.store(false, Ordering::SeqCst);
+  });
+}
+
+/// Decides when [`apply`] runs: when the cap changes, when playback starts or the track changes,
+/// while the stream is not found yet, and from a slow re-check while playing below 100.
+#[derive(Debug, Default)]
+pub struct Controller {
+  /// The cap and track the stream was last set for (None until a run found the stream).
+  applied: Option<(u8, Option<String>)>,
+  last_try: Option<Instant>,
+  misses: u8,
+  was_playing: bool,
+  /// The cap and track of the run in flight, taken as applied when it succeeds.
+  pending: Option<(u8, Option<String>)>,
+}
+
+impl Controller {
+  /// Whether to run now, given the cap (10..100), whether Soloist is the engine and playing, and
+  /// the playing item. Takes the last run's result first.
+  pub fn due(
+    &mut self,
+    now: Instant,
+    soloist: bool,
+    playing: bool,
+    cap: u8,
+    track: Option<&str>,
+  ) -> bool {
+    match RESULT.swap(0, Ordering::SeqCst) {
+      1 => {
+        self.misses = 0;
+        STATUS.store(1, Ordering::Relaxed);
+        self.applied = self.pending.take();
+      }
+      2 => {
+        self.misses = self.misses.saturating_add(1);
+        if self.misses >= MISSES_BEFORE_FALLBACK {
+          STATUS.store(2, Ordering::Relaxed);
+        }
+      }
+      3 => STATUS.store(2, Ordering::Relaxed),
+      _ => {}
+    }
+    let started = playing && !self.was_playing;
+    self.was_playing = playing;
+    if !soloist || !playing {
+      return false;
+    }
+    let since = self
+      .last_try
+      .map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+    let want = (cap, track.map(str::to_owned));
+    let changed = self.applied.as_ref() != Some(&want);
+    let go = if status() == Status::Unavailable {
+      // No tool or no stream: look again now and then, only where a cap is in force.
+      cap < 100 && since >= RECHECK
+    } else if changed || started {
+      since
+        >= if self.misses > 0 {
+          RETRY
+        } else {
+          Duration::ZERO
+        }
+    } else {
+      cap < 100 && since >= RECHECK
+    };
+    if go && !BUSY.load(Ordering::SeqCst) {
+      self.last_try = Some(now);
+      self.pending = Some(want);
+      return true;
+    }
+    false
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const PACTL: &str = r#"[
+    {"index":11,"properties":{"application.name":"player-a","application.process.id":"4242"}},
+    {"index":12,"properties":{"application.name":"player-b","application.process.id":4300}},
+    {"index":13,"properties":{"application.name":"no-pid"}}
+  ]"#;
+
+  #[test]
+  fn pactl_matches_a_pid_given_as_a_string() {
+    assert_eq!(pactl_matches(PACTL, &[4242]), vec![11]);
+  }
+
+  #[test]
+  fn pactl_matches_a_pid_given_as_a_number() {
+    assert_eq!(pactl_matches(PACTL, &[4300]), vec![12]);
+  }
+
+  #[test]
+  fn pactl_matches_every_pid_of_the_family_and_skips_streams_without_the_property() {
+    assert_eq!(pactl_matches(PACTL, &[4242, 4300]), vec![11, 12]);
+  }
+
+  #[test]
+  fn pactl_finds_nothing_for_an_unknown_pid_or_bad_json() {
+    assert!(pactl_matches(PACTL, &[1]).is_empty());
+    assert!(pactl_matches("not json", &[4242]).is_empty());
+    assert!(pactl_matches("{}", &[4242]).is_empty());
+  }
+
+  #[test]
+  fn pw_dump_matches_only_playback_stream_nodes_with_the_pid() {
+    let dump = r#"[
+      {"id":50,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","application.process.id":4242}}},
+      {"id":51,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","application.process.id":"4242"}}},
+      {"id":52,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio"}}},
+      {"id":53,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.id":4242}}}
+    ]"#;
+    assert_eq!(pw_dump_matches(dump, &[4242]), vec![50]);
+  }
+
+  #[test]
+  fn the_command_lines_carry_the_index_and_the_percent() {
+    assert_eq!(
+      pactl_set_args(11, 25),
+      ["set-sink-input-volume", "11", "25%"]
+    );
+    assert_eq!(wpctl_set_args(50, 25), ["set-volume", "50", "0.25"]);
+  }
+
+  #[test]
+  fn the_tools_volume_is_the_cube_root_of_the_amplitude() {
+    assert_eq!(volume_for(1.0), 100);
+    assert_eq!(volume_for(0.125), 50);
+    assert_eq!(volume_for(0.0), 0);
+    assert_eq!(volume_for(f32::NAN), 100);
+  }
+
+  #[test]
+  fn the_family_includes_the_pid_itself() {
+    assert_eq!(family(u32::MAX), vec![u32::MAX]);
+  }
+
+  /// The statics are shared, so the controller's decisions are tested in one sequence.
+  #[test]
+  fn the_controller_applies_on_change_and_rechecks_slowly() {
+    RESULT.store(0, Ordering::SeqCst);
+    STATUS.store(0, Ordering::Relaxed);
+    BUSY.store(false, Ordering::SeqCst);
+    let t0 = Instant::now();
+    let s = Duration::from_secs;
+    let mut c = Controller::default();
+    // Not Soloist, or not playing: nothing.
+    assert!(!c.due(t0, false, true, 40, Some("a")));
+    assert!(!c.due(t0, true, false, 40, Some("a")));
+    // Playback starts: apply at once.
+    assert!(c.due(t0, true, true, 40, Some("a")));
+    RESULT.store(1, Ordering::SeqCst);
+    // Applied, nothing changed, inside the re-check window: quiet.
+    assert!(!c.due(t0 + s(1), true, true, 40, Some("a")));
+    // The slow re-check at 5 s.
+    assert!(c.due(t0 + s(5), true, true, 40, Some("a")));
+    RESULT.store(1, Ordering::SeqCst);
+    // A track change applies at once.
+    assert!(c.due(t0 + s(6), true, true, 40, Some("b")));
+    RESULT.store(1, Ordering::SeqCst);
+    // A cap change applies at once, also back up to 100 (the restore).
+    assert!(c.due(t0 + s(7), true, true, 100, Some("b")));
+    RESULT.store(1, Ordering::SeqCst);
+    // At cap 100, applied: no more work.
+    assert!(!c.due(t0 + s(30), true, true, 100, Some("b")));
+    // Misses retry fast and end in the fallback.
+    assert!(c.due(t0 + s(31), true, true, 50, Some("b")));
+    for i in 0..u64::from(MISSES_BEFORE_FALLBACK) {
+      RESULT.store(2, Ordering::SeqCst);
+      let _ = c.due(t0 + s(32 + i), true, true, 50, Some("b"));
+    }
+    assert_eq!(status(), Status::Unavailable);
+    STATUS.store(0, Ordering::Relaxed);
+  }
+}

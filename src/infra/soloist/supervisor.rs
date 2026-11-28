@@ -53,6 +53,17 @@ fn shared() -> &'static Arc<Shared> {
 }
 
 /// Soloist's pid as spotatui spawned it, to tell an orphan from a Soloist the user runs.
+static CHILD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The pid of the Soloist child spotatui started, while one runs (the window finds its audio
+/// stream by it: `stream_gain`).
+pub fn child_pid() -> Option<u32> {
+  match CHILD.load(Ordering::Relaxed) {
+    0 => None,
+    pid => Some(pid),
+  }
+}
+
 const CHILD_PID: &str = ".spotatui-child.pid";
 const STALE_FILES: [&str; 3] = ["ws.addr", "ws.port", "soloist.pid"];
 const START_BUDGET: Duration = Duration::from_secs(20);
@@ -145,7 +156,9 @@ async fn supervise(app: &Arc<Mutex<App>>, config: &Config, shared: &Shared) {
     if shared.shutting_down.load(Ordering::SeqCst) {
       break;
     }
-    match run_once(app, config, shared, reactivate, &mut first_login).await {
+    let outcome = run_once(app, config, shared, reactivate, &mut first_login).await;
+    CHILD.store(0, Ordering::Relaxed);
+    match outcome {
       Outcome::Restart { reactivate: again } => reactivate = again,
       Outcome::Fatal(notice) => {
         app.lock().await.soloist_failed(Some(notice));
@@ -191,12 +204,37 @@ async fn supervise(app: &Arc<Mutex<App>>, config: &Config, shared: &Shared) {
   }
 }
 
-fn spawn(config: &Config) -> std::io::Result<Child> {
+/// Gives Soloist the API key through its `setup-api-key` command (the key goes to its stdin), so
+/// the run needs no `-k` and the key never shows in the process list. False when that fails (an
+/// older build without the command, a timeout): the run then passes `-k` as before.
+async fn store_key(config: &Config) -> bool {
+  use tokio::io::AsyncWriteExt;
+  let mut command = quiet_command(&config.path);
+  command
+    .args(process::setup_args(&config.data_dir))
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null());
+  let Ok(mut child) = command.spawn() else {
+    return false;
+  };
+  if let Some(mut stdin) = child.stdin.take() {
+    let line = format!("{}\n", config.key.expose());
+    if stdin.write_all(line.as_bytes()).await.is_err() {
+      return false;
+    }
+  }
+  match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+    Ok(Ok(status)) => status.success(),
+    _ => false,
+  }
+}
+
+fn spawn(config: &Config, key_stored: bool) -> std::io::Result<Child> {
   let mut command = quiet_command(&config.path);
   command
     .args(process::args(&SpawnPlan {
       device_name: &config.device_name,
-      key: &config.key,
+      key: (!key_stored).then_some(&config.key),
       data_dir: &config.data_dir,
       cache_dir: &config.cache_dir,
       initial_volume: config.initial_volume,
@@ -494,13 +532,20 @@ async fn run_once(
   let users_before = prefs::user_dirs(&config.data_dir);
   let _ = prefs::mark_seeded(&config.data_dir, &users_before);
 
-  let mut child = match spawn(config) {
+  let key_stored = store_key(config).await;
+  if !key_stored {
+    warn!(
+      "soloist: could not store the API key with setup-api-key; passing it on the command line"
+    );
+  }
+  let mut child = match spawn(config, key_stored) {
     Ok(child) => child,
     Err(error) => return Outcome::Fatal(spawn_notice(config, &error)),
   };
   #[cfg(windows)]
   let _job = job::Job::contain(&child);
   let pid = child.id();
+  CHILD.store(pid.unwrap_or(0), Ordering::Relaxed);
   if let Some(pid) = pid {
     let _ = std::fs::write(config.data_dir.join(CHILD_PID), pid.to_string());
   }

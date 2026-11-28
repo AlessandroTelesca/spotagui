@@ -8,7 +8,9 @@ use super::auth::ApiKey;
 
 pub struct SpawnPlan<'a> {
   pub device_name: &'a str,
-  pub key: &'a ApiKey,
+  /// The key for `-k`; `None` when Soloist has the key stored (`setup_args`), which keeps it off
+  /// the command line.
+  pub key: Option<&'a ApiKey>,
   pub data_dir: &'a Path,
   pub cache_dir: &'a Path,
   pub initial_volume: u8,
@@ -19,11 +21,12 @@ const CACHE_MB: u32 = 2048;
 
 /// Never log this: it holds the API key.
 pub fn args(plan: &SpawnPlan) -> Vec<OsString> {
-  vec![
-    "-n".into(),
-    plan.device_name.into(),
-    "-k".into(),
-    plan.key.expose().into(),
+  let mut out: Vec<OsString> = vec!["-n".into(), plan.device_name.into()];
+  if let Some(key) = plan.key {
+    out.push("-k".into());
+    out.push(key.expose().into());
+  }
+  out.extend([
     "-D".into(),
     plan.data_dir.into(),
     "-C".into(),
@@ -35,7 +38,15 @@ pub fn args(plan: &SpawnPlan) -> Vec<OsString> {
     "-w".into(),
     "127.0.0.1:0".into(),
     "-v".into(),
-  ]
+  ]);
+  out
+}
+
+/// The arguments of `soloist setup-api-key`: it reads the key from its stdin, stores it in the
+/// data directory and exits, so the run itself needs no `-k` (a command line is readable by every
+/// process of the user).
+pub fn setup_args(data_dir: &Path) -> Vec<OsString> {
+  vec!["setup-api-key".into(), "--data-dir".into(), data_dir.into()]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +132,7 @@ mod tests {
     let key = key();
     let args = args(&SpawnPlan {
       device_name: "spotatui",
-      key: &key,
+      key: Some(&key),
       data_dir: Path::new("data"),
       cache_dir: Path::new("cache"),
       initial_volume: 140,
@@ -138,6 +149,32 @@ mod tests {
     assert_eq!(after("-z"), "2048");
     assert_eq!(after("-i"), "100");
     assert!(args.contains(&"-v".to_string()));
+  }
+
+  #[test]
+  fn a_stored_key_keeps_the_key_off_the_argument_list() {
+    let key = key();
+    let plan = |key| SpawnPlan {
+      device_name: "spotatui",
+      key,
+      data_dir: Path::new("data"),
+      cache_dir: Path::new("cache"),
+      initial_volume: 50,
+    };
+    let text = |args: Vec<OsString>| {
+      args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+    };
+    let stored = text(args(&plan(None)));
+    assert!(!stored.iter().any(|a| a == "-k" || a == "secret"));
+    let passed = text(args(&plan(Some(&key))));
+    assert!(passed.iter().any(|a| a == "secret"));
+    assert_eq!(
+      text(setup_args(Path::new("data"))),
+      ["setup-api-key", "--data-dir", "data"]
+    );
   }
 
   #[test]

@@ -754,19 +754,26 @@ fn percent_row(
 /// the volume everyone sees stays the slider's; Soloist has no gain setting, so there the slider's
 /// 100 % sends this share of the volume (see `volume.rs`).
 fn max_volume_row(ui: &mut Ui, palette: &Palette, soloist: bool, commands: &mut Vec<Command>) {
-  let (description, note) = if super::volume::uses_internal_gain(soloist) {
-    (
+  use super::volume::Method;
+  let (description, note) = match super::volume::method(soloist) {
+    Method::Gain => (
       "Lowers the real output. Spotify, other apps and the media keys still see 100 % at the top of the slider.",
       None,
-    )
-  } else {
-    (
-      "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
+    ),
+    Method::Stream => (
+      "Lowers the real output. Spotify and the media keys still see 100 % at the top of the slider.",
       Some(Note::new(
-        "Applied by scaling the reported volume: Soloist has no gain control, so other apps see the lower number.",
+        "Applied to Soloist's audio stream; other apps still see the slider's value.",
         Tone::Quiet,
       )),
-    )
+    ),
+    Method::Scaled => (
+      "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
+      Some(Note::new(
+        "Applied by scaling the reported volume: no control of Soloist's audio stream was found, so other apps see the lower number.",
+        Tone::Quiet,
+      )),
+    ),
   };
   percent_row(
     ui,

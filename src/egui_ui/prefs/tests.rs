@@ -1005,7 +1005,7 @@ fn the_maximum_volume_row_says_how_the_cap_is_applied_per_engine() {
   assert!(h
     .texts
     .iter()
-    .any(|(t, _)| t.starts_with("Applied by scaling the reported volume")));
+    .any(|(t, _)| t.starts_with("Applied to Soloist's audio stream")));
 }
 
 #[test]

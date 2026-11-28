@@ -27,10 +27,16 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   connect-state with `device_id=<soloist id>`, because WS `play` takes no offset;
   they pay one round trip on the serial pump. WS transports skip the 429 hold
   only while Soloist is the target (`soloist_ws_transport`).
+- `stream_gain.rs` applies the Preferences maximum volume to Soloist's own sink-input
+  (found by `supervisor::child_pid` and its descendants; `pactl`, else `pw-dump` + `wpctl`),
+  because Soloist has no gain. The tools take cubic-scaled volumes: `volume_for` is the
+  cube root of the wanted amplitude. No stream found: the window scales the volume instead.
 - State comes from WebSocket events, never from `command_result`, which only
   means "dispatched".
-- The API key goes on Soloist's argv (no other input exists), so other local
-  programs can read it. Never log the argv, the key, or the account name:
+- The key reaches Soloist through `soloist setup-api-key` (stdin; it stores the key in
+  the data dir) before each start, so it is not on argv (`supervisor::store_key`). Only if
+  that fails does `-k` carry it, and then other local programs can read it from the
+  process list. Never log the argv, the key, or the account name:
   `logline::redact` runs on every stdout line before it reaches the log.
 - The playback keys in `settings/Users/*/prefs` (quality,
   `audio.normalize_v2` from `behavior.normalize_volume`) are undocumented internal

@@ -5,8 +5,10 @@
 //!   Spotify Connect, MPRIS and `playerctl` see 100 % at the top, and the cap becomes an output
 //!   gain inside the player ([`cap_gain`], pushed to `infra::player::gain` and the decoded
 //!   sources' sink). [`cap`] is then 100 and the mapping below is the identity.
-//! - **By scaling the volume** (Soloist, which has no gain setting): the slider's 0..100 maps
-//!   onto 0..cap of the engine volume, as before.
+//! - **On Soloist's audio stream** (Soloist has no gain setting): the cap lowers the volume of
+//!   Soloist's own sink-input (`infra::soloist::stream_gain`), and the mapping is the identity too.
+//! - **By scaling the volume** (Soloist, when no stream control is found): the slider's 0..100
+//!   maps onto 0..cap of the engine volume.
 //!
 //! Pure functions, no `egui` and no engine in them apart from the two gain setters, shared by the
 //! bar (what it shows) and the runtime (what the engine is sent).
@@ -53,15 +55,45 @@ pub(super) fn set_cap(percent: u8) {
 /// its volume is a number inside its own process (`set_volume` over its socket) and it has no
 /// gain setting, so the cap can only be applied by scaling the volume it is sent.
 pub fn set_soloist(soloist: bool) {
-  if INTERNAL.swap(uses_internal_gain(soloist), Ordering::Relaxed) != uses_internal_gain(soloist) {
+  let internal = uses_internal_gain(soloist);
+  if INTERNAL.swap(internal, Ordering::Relaxed) != internal {
     push_gain();
   }
 }
 
-/// The per-engine decision: librespot and the decoded sources apply the cap as an output gain;
-/// Soloist keeps the scaled volume.
+/// How the cap is applied, for the Preferences row's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+  /// Inside the player (librespot, the decoded sources).
+  Gain,
+  /// Soloist: the volume of its audio stream (`infra::soloist::stream_gain`).
+  Stream,
+  /// Soloist, no stream control found: the slider is scaled onto 0..cap of the engine volume.
+  Scaled,
+}
+
+pub fn method(soloist: bool) -> Method {
+  match (soloist, stream_status()) {
+    (false, _) => Method::Gain,
+    (true, crate::infra::soloist::stream_gain::Status::Stream) => Method::Stream,
+    (true, _) => Method::Scaled,
+  }
+}
+
+fn stream_status() -> crate::infra::soloist::stream_gain::Status {
+  crate::infra::soloist::stream_gain::status()
+}
+
+/// The linear amplitude the Soloist stream should have for the user's cap.
+pub fn stream_factor() -> f32 {
+  cap_gain(user_cap())
+}
+
+/// The per-engine decision: librespot and the decoded sources apply the cap as an output gain,
+/// and so does Soloist while its audio stream can be controlled; otherwise Soloist keeps the
+/// scaled volume.
 pub fn uses_internal_gain(soloist: bool) -> bool {
-  !soloist
+  method(soloist) != Method::Scaled
 }
 
 /// The linear output factor for a cap: librespot's own volume curve (`1000^(p/100 - 1)`, the
@@ -191,9 +223,10 @@ mod tests {
   }
 
   #[test]
-  fn only_soloist_keeps_the_scaled_volume() {
-    assert!(uses_internal_gain(false));
-    assert!(!uses_internal_gain(true));
+  fn soloist_uses_its_stream_volume_until_no_stream_can_be_controlled() {
+    assert_eq!(method(false), Method::Gain);
+    assert_eq!(method(true), Method::Stream);
+    assert!(uses_internal_gain(true));
   }
 
   #[test]

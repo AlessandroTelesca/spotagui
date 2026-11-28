@@ -415,6 +415,7 @@ async fn serve_until_quit(
   crate::infra::audio::normalise_input(true);
   let mut feed = Feed::default();
   let mut volume_watch = egui_ui::volume::Watch::default();
+  let mut stream_gain = crate::infra::soloist::stream_gain::Controller::default();
   let mut frames = tokio::time::interval(VIZ_FRAME);
   frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   // Never completes when the handler cannot register: a completed future must not be polled again.
@@ -443,7 +444,7 @@ async fn serve_until_quit(
         );
         let need = feed.wants_capture(available, now).then_some(VizNeed::Samples);
         driver.tick(&mut app, now - last_tick, tick_env(now, need));
-        sync_volume(&mut app, &mut volume_watch);
+        sync_volume(&mut app, &mut volume_watch, &mut stream_gain, now);
         shared.viz.set_capture(feed.status(available, now));
         if !app.audio_capture_active {
           shared.viz.clear();
@@ -794,9 +795,34 @@ const VIZ_FRAME: Duration = Duration::from_millis(33);
 /// the volume. The engine publishes the Volume property only when a librespot mixer or the
 /// native fast path changes it, never at start and never under Soloist, where the volume goes
 /// through the Web API path: `playerctl volume` therefore read the property's default, 1.0.
-fn sync_volume(app: &mut App, watch: &mut egui_ui::volume::Watch) {
-  // Soloist keeps the scaled volume; every other engine applies the cap inside the player.
-  egui_ui::volume::set_soloist(app.soloist_engine_selected());
+fn sync_volume(
+  app: &mut App,
+  watch: &mut egui_ui::volume::Watch,
+  stream_gain: &mut crate::infra::soloist::stream_gain::Controller,
+  now: Instant,
+) {
+  // Soloist's cap goes onto its audio stream (or, with no stream control, scales the volume);
+  // every other engine applies the cap inside the player.
+  let soloist = app.soloist_engine_selected();
+  let (playing, track) = {
+    let snapshot = app.playback_view().0.as_ref();
+    (
+      snapshot.is_some_and(|s| s.is_playing),
+      snapshot.and_then(|s| s.item_uri.clone()),
+    )
+  };
+  if stream_gain.due(
+    now,
+    soloist,
+    playing,
+    egui_ui::volume::user_cap(),
+    track.as_deref(),
+  ) {
+    if let Some(pid) = crate::infra::soloist::supervisor::child_pid() {
+      crate::infra::soloist::stream_gain::apply(pid, egui_ui::volume::stream_factor());
+    }
+  }
+  egui_ui::volume::set_soloist(soloist);
   let engine = app.desired_volume().min(100) as u8;
   if let Some(resend) = watch.resend(engine, egui_ui::volume::cap()) {
     app.set_volume_percent(resend);
