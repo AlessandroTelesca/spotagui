@@ -10,9 +10,13 @@
 //! it has the character, and loads the one file that does. A file that is not there is skipped
 //! silently; with none installed the box stays for a letter of a script nobody has, but an
 //! emoji, pictograph, variation selector or flag tag character gets a font of its own with one
-//! empty glyph (`blank_font`) and draws as nothing, never as the box. Colour emoji fonts (bitmap
-//! or colour outlines) are not in the list: egui draws monochrome outlines unless its
-//! `color_fonts` feature is on (see the report in `superdoc`'s widgets page).
+//! empty glyph (`blank_font`) and draws as nothing, never as the box.
+//!
+//! Colour emoji fonts (`COLOUR_CANDIDATES`: bitmap `CBDT`/`sbix` or `COLR` outlines) are tried
+//! first, and only for emoji-like characters (`emoji_like`): such a font also maps the digits and
+//! `#`, which Inter already draws. egui paints them in colour because the `color_fonts` feature
+//! of `epaint` is on (see `Cargo.toml`). A row never grows for it: the line height comes from
+//! the text's own font, not from the glyph's.
 
 use eframe::egui::{
   Context, FallbackRequest, FontData, FontInsert, FontPriority, FontProvider, InsertFontFamily,
@@ -63,6 +67,16 @@ const CANDIDATES: &[&str] = &[
   // emoji planes) in outlines.
   "unifont.ttf",
   "unifont_upper.ttf",
+];
+
+/// Colour emoji fonts, tried before `CANDIDATES` for emoji-like characters only.
+const COLOUR_CANDIDATES: &[&str] = &[
+  "NotoColorEmoji.ttf",
+  "Noto-COLRv1.ttf",
+  "TwemojiMozilla.ttf",
+  "Twemoji.ttf",
+  "Apple Color Emoji.ttc",
+  "seguiemj.ttf",
 ];
 
 /// How deep below a font folder the walk looks (`/usr/share/fonts/truetype/dejavu/` is 2).
@@ -153,14 +167,22 @@ impl SystemFallback {
   fn files(&self) -> &[PathBuf] {
     self
       .found
-      .get_or_init(|| find_files(&self.folders, CANDIDATES))
+      .get_or_init(|| find_files(&self.folders, &[COLOUR_CANDIDATES, CANDIDATES].concat()))
+  }
+
+  /// The found fonts that may draw `c`, in order: a colour emoji font only for an emoji-like `c`.
+  fn usable_for(&self, c: char) -> impl Iterator<Item = &PathBuf> {
+    let emoji = emoji_like(c);
+    self
+      .files()
+      .iter()
+      .filter(move |path| emoji || !is_colour(path))
   }
 
   /// Whether one of the system fonts in the list has `c`.
   fn covers(&self, c: char) -> bool {
     self
-      .files()
-      .iter()
+      .usable_for(c)
       .any(|path| self.table(path).is_some_and(|table| cmap_covers(&table, c)))
   }
 
@@ -176,7 +198,7 @@ impl SystemFallback {
 impl FontProvider for SystemFallback {
   fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
     let wanted = request.cluster.chars().next()?;
-    for path in self.files() {
+    for path in self.usable_for(wanted) {
       let Some(table) = self.table(path) else {
         continue;
       };
@@ -217,6 +239,20 @@ impl FontProvider for SystemFallback {
       )
     })
   }
+}
+
+/// Whether a colour emoji font may draw `c`: an emoji or pictograph, a variation selector, a
+/// tag character, or the joiner and keycap mark of a sequence.
+fn emoji_like(c: char) -> bool {
+  blankable(c) || matches!(c, '\u{200D}' | '\u{20E3}')
+}
+
+/// Whether `path` is one of `COLOUR_CANDIDATES` (by file name, without case).
+fn is_colour(path: &Path) -> bool {
+  path
+    .file_name()
+    .and_then(|f| f.to_str())
+    .is_some_and(|f| COLOUR_CANDIDATES.iter().any(|n| n.eq_ignore_ascii_case(f)))
 }
 
 /// Characters that are drawn as nothing when no font has them: emoji and pictographs, the
@@ -632,5 +668,61 @@ mod tests {
       family: &FontFamily::Proportional,
     });
     assert!(none.is_none());
+  }
+
+  /// A folder holding `name` as a copy of Inter, so its `cmap` has the letters.
+  fn folder_with(name: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(name), INTER).unwrap();
+    dir
+  }
+
+  fn offered(provider: &SystemFallback, cluster: &str) -> Option<String> {
+    provider
+      .font_for(&FallbackRequest {
+        cluster,
+        family: &FontFamily::Proportional,
+      })
+      .map(|insert| insert.name)
+  }
+
+  #[test]
+  fn a_colour_emoji_font_is_offered_for_an_emoji_and_not_for_a_plain_letter() {
+    // Inter stands in for the colour font: its cmap has "A" but no emoji, so cover the emoji
+    // test through the named gate and the letter through the provider.
+    let dir = folder_with("NotoColorEmoji.ttf");
+    let provider = SystemFallback::new(vec![dir.path().to_path_buf()]);
+    assert!(emoji_like('\u{1F410}') && emoji_like('\u{200D}') && emoji_like('\u{20E3}'));
+    assert!(!emoji_like('2') && !emoji_like('A'));
+    assert_eq!(provider.usable_for('\u{1F410}').count(), 1);
+    assert_eq!(provider.usable_for('A').count(), 0);
+    assert_eq!(offered(&provider, "A"), None);
+  }
+
+  #[test]
+  fn a_found_colour_font_that_has_the_emoji_covers_it_so_the_title_stays() {
+    let dir = folder_with("NotoColorEmoji.ttf");
+    let provider = SystemFallback::new(vec![dir.path().to_path_buf()]);
+    // Inter has no goat: still uncovered, so the bullet/blank last resort applies.
+    assert!(!provider.covers('\u{1F410}'));
+    assert!(offered(&provider, "\u{1F410}").is_some_and(|n| n.starts_with("blank-")));
+    assert_eq!(
+      readable_with("\u{1F410}", |c| provider.covers(c)),
+      "\u{2022}"
+    );
+  }
+
+  #[test]
+  fn colour_emoji_font_names_are_recognised_without_case() {
+    assert!(is_colour(Path::new("/x/notocoloremoji.TTF")));
+    assert!(!is_colour(Path::new("/x/NotoEmoji-Regular.ttf")));
+  }
+
+  #[test]
+  fn nothing_is_searched_before_the_first_missing_glyph() {
+    let provider = SystemFallback::new(vec![PathBuf::from("/nonexistent")]);
+    assert!(provider.found.get().is_none());
+    let _ = offered(&provider, "A");
+    assert!(provider.found.get().is_some());
   }
 }

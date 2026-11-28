@@ -30,7 +30,7 @@
 
 Add the variant to `Icon` and to `ALL` (the count `[Icon; 34]` must match) and give it `Part`s in `Icon::parts` (`line`, `solid`, `dot` helpers). The viewBox test then checks it. Path data comes from `design/mockup.html`.
 
-## More options dots and colour emoji
+## More options dots
 
 - `Icon::More` is generated (`icons.rs:more_paths`: three 48-point circles, equal size and gap,
   centred; test pins it), not a copied path, but it is painted as three discs on the pixel grid
@@ -41,11 +41,7 @@ Add the variant to `Icon` and to `ALL` (the count `[Icon; 34]` must match) and g
   changed the id mid-click and closed the menu before the click reached its line).
 - The one-line image menu ("Open image" / "Download image", `cover.rs:one_line_menu`) is set to
   `MENU_WIDTH`; with only a minimum it stretched over the window.
-- Colour emoji: egui 0.37 renders only outline glyphs, and a colour-only font gives a white
-  block. `glyphs.rs:blank_font` offers a zero-width blank glyph for emoji-range characters no
-  system font covers, so no box shows; `CANDIDATES` also lists NotoEmoji (mono), Symbola,
-  OpenMoji-black, unifont. Real colour emoji needs epaint's `color_fonts` feature
-  (Cargo.toml, outside this frontend's files) plus a colour font (COLR/CBDT): not built.
+- Colour emoji: see "Colour emoji" under Missing glyphs below.
 
 ## Related
 
@@ -57,7 +53,9 @@ Inter has no block elements, CJK or emoji; Instrument Serif (the lyrics) has no 
 
 - Nothing is read at startup. The first miss walks the standard font folders (`/usr/share/fonts`, `/usr/local/share/fonts`, the user's `fonts` folder and `~/.fonts` on Linux; the system and user folders on macOS; `%WINDIR%\Fonts` on Windows, depth 4) for a short list of well-known file names (`CANDIDATES`: Noto Sans Symbols/Symbols 2, Noto Music, Noto Sans Math, DejaVu Sans, Noto Emoji, Segoe UI Symbol, Apple Symbols, the Noto Sans CJK/JP collection and other CJK fallbacks, Noto Sans and a few scripts), reads only the `cmap` table of each candidate (format 4 and 12) and loads the one file that covers the character. A missing file is skipped silently; with none installed the box stays as it did.
 - `glyphs::readable(title)` is what titles are drawn through (cards, track rows, the hero): a title made only of emoji that no font here has would be empty, so it shows "•"; a title with other text keeps its text and the emoji vanish. *Why:* an empty line is worse than a placeholder mark. It asks the installed provider whether a system font covers the character (`SystemFallback::covers`).
-- Colour emoji fonts (Noto Color Emoji) are not in the list: egui draws monochrome outlines only; emoji come from egui's bundled monochrome one or a Noto Emoji file when present.
-- No new asset, no new dependency (the `system_fonts` feature of `eframe` is not enabled in `Cargo.toml`; this is its small stand-in).
+- Colour emoji are drawn in colour from a **system** colour font. `COLOUR_CANDIDATES` (Noto Color Emoji, Noto COLRv1, Twemoji Mozilla, Apple Color Emoji, Segoe UI Emoji) are searched with the same lazy walk, tried before `CANDIDATES`, and only for emoji-like characters (`emoji_like`: the `blankable` ranges plus the joiner and keycap mark): such a font also maps digits and `#`, which Inter draws. egui paints them because `Cargo.toml` enables `epaint`'s `color_fonts` (bitmap `CBDT`/`sbix` and `COLR` outlines; an optional dependency of the `spotagui` feature, there only to switch the feature on through unification). No emoji font is bundled and none is read until an emoji is first drawn. *Why this rung:* egui's bundled emoji fonts are not in the build (`default_fonts` leaves them to `monochrome_emoji_fonts`, ~0.7 MB of monochrome glyphs), and the machines this app targets already ship a colour font, so colour costs ~0.3 MB of binary instead of a bundled font. A row never grows for an emoji: the line height comes from the text's own font, not the glyph's.
+- Sequences: ZWJ families, skin tones and subdivision flags are shaped by the colour font into one glyph; regional-indicator flags render as flags; a keycap "2️⃣" draws as the plain digit (the variation selector and keycap mark are invisible). A plain "❤" or "☀" that Inter itself has stays Inter's monochrome glyph; the variation selector does not switch it to colour.
+- With no emoji font installed at all, `blank_font` and the "•" rule above apply as before: emoji vanish, an emoji-only title shows "•".
+- No new asset (the `system_fonts` feature of `eframe` is not enabled in `Cargo.toml`; this is its small stand-in).
 
 Tests: the `cmap` reader against the embedded fonts (Inter has the note, Instrument Serif lacks it, neither has block elements or CJK), a format 12 group, the walk finds names in list order and skips missing ones, no system font offers nothing, a found font is offered as the last fallback for both the proportional and the serif family and not for a character it lacks.
