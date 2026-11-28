@@ -97,6 +97,8 @@ Preferences) and `SPOTAGUI_TRACE_STARTUP` are read only by the offline window an
 trace. They are listed with their values in [offline-demo.md](../features/shell/offline-demo.md),
 which owns them.
 
+`SPOTAGUI_TRACE_REPAINT` (frames a second and their causes) and `SPOTAGUI_TRACE_VIZ=<file>` (one visualizer line a second, see [visualizer.md](../features/pages/visualizer.md)) work in the real window too.
+
 ## Known limits
 
 - No workflow in `.github/workflows/` builds the `spotagui` feature: the local commands above are

@@ -16,6 +16,8 @@ Top to bottom, in a column at most 480 wide: the Search pill and Browse button (
 
 `notice_of(status)`: the engine's message, else its error (red); Soloist's offer/pairing cards are not shown here, they stay on the Content screen.
 
+The Player screen's tab switch has Playlists, Queue and History (`bar/small.rs`); the old notice line is gone, notices appear as the toast (`toast.rs`).
+
 ## Moving between screens (`shell.rs`)
 
 - Search pill: `Cmd::FocusSearch` into `bar.asked`, which takes the Content screen and focuses the omnibox. Browse: `Pick::Browse` -> Content.

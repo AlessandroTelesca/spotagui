@@ -5,21 +5,23 @@ the window stays a thin layer over the engine. Process and data flow are in
 [overview.md](overview.md); how to build and run safely is in
 [building-and-testing.md](building-and-testing.md).
 
-## 1. No engine edits and no new `Action` or `IoEvent` variants for frontend features
+## 1. Engine edits are allowed, but additive only
 
-A spotagui feature uses the `Action` vocabulary (`src/core/action/`) and the `IoEvent`s
-(`src/infra/network/`) that already exist. Do not add a variant, and do not edit engine code to
-make a window feature work. `src/tui`, `src/gui`, `gui/` and `desktop/` stay untouched; any
-other upstream file may be edited only when there is no alternative, and then as little as
-possible. At the time of writing the fork's edits to upstream files are: `Cargo.toml`/`Cargo.lock`
-(feature, dependency, `[[bin]]`), `src/lib.rs` and `src/runtime/mod.rs` (the module and export
-behind `feature = "spotagui"`), `src/runtime/logging.rs` (one log target name). To check: `git diff
-<upstream merge-base> HEAD --stat` outside `src/egui_ui/` and `src/runtime/egui.rs`.
+A window feature may change engine code when the window needs it, but only additively: new
+functions, routes, fields and settings next to the existing ones. No refactors, renames, moves or
+deletions of upstream code. `src/tui`, `src/gui`, `gui/` and `desktop/` get only the lines a build
+needs (a match arm, regenerated bindings), never behaviour changes. Keep the `src/gates.rs`
+traps in mind (rule 2): an additive edit that moves a coupling counter is still a failed gate. Read
+the folder's `AGENTS.md` (`src/core/action/`, `src/infra/network/`, `src/infra/audio/`, ...) first.
+Engine-side edits so far: `Cargo.toml`/`Cargo.lock`, `src/lib.rs`, `src/runtime/mod.rs`,
+`src/runtime/logging.rs`, and `src/infra/audio/analyzer.rs` (the opt-in input levelling,
+`normalise_input`, set only by `src/runtime/egui.rs`; the terminal's analyzer is unchanged).
+To check: `git diff <upstream merge-base> HEAD --stat` outside `src/egui_ui/`.
 
-**Why:** the repo must stay mergeable with upstream spotatui; every engine edit is a future merge
-conflict. A window feature that seems to need an engine change is first a question of which
-existing `Action` or `IoEvent` already does it. Read the folder's `AGENTS.md` before changing an
-engine area: `src/core/action/AGENTS.md` for `Action`, `src/infra/network/AGENTS.md` for `IoEvent`.
+**Why:** the user, 2026-11-28: "Honestly, we could just modify the original and make it fully
+custom, if that earns us more and better control." Additive-only because upstream ships fixes when
+Spotify's internal API changes; a diverged engine would have to redo each of them by hand, while
+additions merge cleanly.
 
 ## 2. The ratchets in `src/gates.rs` that spotagui files trip
 
