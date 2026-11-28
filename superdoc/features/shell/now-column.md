@@ -19,9 +19,9 @@ The left column of the normal layout (`src/egui_ui/now/`): the big cover of the 
 
 | Gesture | Queue row | History row |
 | --- | --- | --- |
-| Click | `Action::PlayQueueItem { uri, position }` (`play_queue_item`) | `Action::PlayUris { uris: [uri], offset: None }` (`play_history_item`) |
+| Click (double click; one tap in the small layout) | `Action::PlayQueueItem { uri, position }` (`play_queue_item`); a plain click only selects, see [selection](selection.md) | `Action::PlayUris { uris: [uri], offset: None }` (`play_history_item`) |
 | Trailing button | `Action::RemoveFromQueue { uri, position }` (`remove_queue_item`), a close icon, shown on hover (always shown in the small layout: `Trailing::RemoveShown`), only on a row the app queued itself; the other rows keep the empty slot (`Trailing::Blank`, `queue_trailing`) so nothing shifts | add to queue (`middle_click_command`), shown on hover |
-| Middle click | none | `Action::QueueTrack(track)` when the row has a track, else `Action::AddToQueue(uri)` |
+| Middle click | none | `Action::QueueTrack(track)` when the row has a track, else `Action::AddToQueue(uri)`; with Ctrl: `Call::QueueNext` (`play_next_command`, the front of the app's own queue) |
 | Secondary click | the track context menu, `Place::Queue { position, removable: i < queue.native.len() }` | the same menu with `Place::History` |
 
 A row without a URI sends nothing. *Why* only native rows are `removable` in the menu: "only what the app queued can be taken out (the engine's own queue is Spotify's)" (comment in `lists::queue`). The hover X follows the same check, so the button and the menu agree. The menu itself, and "Go to artist / album" (which asks the shell to open a page via `State.opens`), is described in [context-menu.md](../pages/context-menu.md).
@@ -31,6 +31,10 @@ A row without a URI sends nothing. *Why* only native rows are `removable` in the
 ## Tests that pin it
 
 `now/mod.rs`: `cover_edge` in tall, short and very short windows and the 160 floor. `now/playing.rs`: the album from the history, a copy with an album id wins, the menu entries, the "Playing from" text for each context kind, the dragged payload. `now/lists.rs`: queue click and remove name the position, a click selects and Ctrl / Shift extend (no play), a queue drag carries rows with their origin and a drop sends moves, `move_commands`, a history click plays that one track, a secondary click opens the menu on every queue row, `only_a_row_the_app_queued_offers_the_remove_button_and_the_others_keep_its_slot`. Row-level behaviour (middle click, URI-less rows) is tested in `widgets/row.rs`.
+
+## Queue groups
+
+The Queue list has two groups (`lists::queue`, `Slot`): "Next in queue" (rows queued by hand: the app's own queue, then Spotify's entries queued by hand; `QueueView::manual`, `context_start`) and, under a hairline separator, "Next from <context>" (or "Next up") with the context's own upcoming tracks. Each heading takes a row-high slot (`lists.rs:heading`). The engine side and "Play next" are in [playlist-editing](../pages/playlist-editing.md).
 
 ## Known limits
 
