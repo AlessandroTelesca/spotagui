@@ -7,7 +7,8 @@ egui smooths a mouse-wheel notch over several frames: the notch goes into a pool
 ## The rule
 
 - A wheel event belongs to the *region* the pointer was in when it arrived: the left column, the content area, or a layer above the panels (a menu, the Preferences modal): `scroll::region_of(x, left_edge, over_panels)`. In the small layout there is no left column.
-- While the pointer is in another region, the delta egui releases is zeroed (`ctx.input_mut(|i| i.smooth_scroll_delta = ZERO)`): the leftover is dropped, not handed on. Back in the original region it continues. A new wheel event starts a new scroll with the region it arrives in; a frame with no scrolling forgets the owner (`Gate::allow`, the pure part).
+- While the pointer is in another region, the delta egui releases is zeroed (`ctx.input_mut(|i| i.smooth_scroll_delta = ZERO)`): the leftover is dropped, not handed on. The first refused frame (another region, or outside the window) kills that scroll: `Gate.dead` stays set, so every later frame of it is refused too, even back in the owner region. A new wheel event starts a new scroll with the region it arrives in (allowed, `dead` cleared); a frame with no scrolling forgets owner and `dead` (`Gate::allow`, the pure part).
+- *Why dead and not "resume at home":* a scroll that resumes after the pointer wandered off and came back moves the list at a moment the user did not ask for (owner report: "when i go back, the scrolling continues on the first scrolled pane").
 - *Why drop, not follow the original area:* that area is no longer under the pointer; a scroll that moves something the user is not looking at is worse than one that stops a few frames early. *Why zero the delta and not empty the pool:* the pool is egui's private state (`WheelState` is not reachable), and it drains harmlessly into nothing.
 - Granularity is the region, not the individual `ScrollArea`: two scroll areas inside the content area (a page and a list in a card) still share a notch. Not needed for the reported case, which was the column against the content area.
 
@@ -22,7 +23,7 @@ Code: `src/egui_ui/pagescroll.rs`. The wheel gate above is untouched; these ride
 
 ## Tests
 
-`scroll.rs`: a scroll belongs to the region it started in, a new notch starts a new scroll in its region, an idle frame forgets the owner, the regions split at the column's edge and a layer above is its own.
+`scroll.rs`: a scroll belongs to the region it started in, a new notch starts a new scroll in its region, an idle frame forgets the owner, a refused scroll stays refused on return (also after leaving the window) until a fresh notch or the end of the scroll, the regions split at the column's edge and a layer above is its own.
 
 `pagescroll.rs`: one step up from a clamped bottom lands on a row boundary, an aligned offset stays aligned, the top and the bottom stay reachable; a grid with a phase; a page key is 90 % of the view and lands on the grid, Home and End; the guard (typing, menu, modal); which area owns a key; the table-aware grid.
 

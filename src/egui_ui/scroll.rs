@@ -38,10 +38,12 @@ pub fn region_of(x: f32, left_edge: f32, over_panels: bool) -> Region {
   }
 }
 
-/// Remembers the region the running scroll belongs to.
+/// Remembers the region the running scroll belongs to, and whether it has been refused once
+/// (then it stays refused until a new wheel event or the end of the scroll).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Gate {
   owner: Option<Region>,
+  dead: bool,
 }
 
 impl Gate {
@@ -50,14 +52,28 @@ impl Gate {
   /// whether the released delta may reach the scroll areas this frame.
   pub fn allow(&mut self, fresh: bool, scrolling: bool, region: Option<Region>) -> bool {
     if !scrolling && !fresh {
-      self.owner = None;
+      *self = Self::default();
       return true;
     }
-    if fresh || self.owner.is_none() {
+    if fresh {
+      *self = Self {
+        owner: region,
+        dead: false,
+      };
+      return true;
+    }
+    if self.owner.is_none() {
       self.owner = region;
       return true;
     }
-    self.owner == region
+    if self.dead {
+      return false;
+    }
+    if self.owner == region {
+      return true;
+    }
+    self.dead = true;
+    false
   }
 }
 
@@ -98,8 +114,38 @@ mod tests {
     // The pointer moves to the content area: the leftover is dropped, not applied there.
     assert!(!gate.allow(false, true, Some(CONTENT)));
     assert!(!gate.allow(false, true, Some(CONTENT)));
-    // Back in the original region it continues.
+    // Back in the original region it stays dead.
+    assert!(!gate.allow(false, true, Some(COLUMN)));
+  }
+
+  #[test]
+  fn a_refused_scroll_stays_refused_until_a_fresh_notch() {
+    let mut gate = Gate::default();
+    assert!(gate.allow(true, true, Some(COLUMN)));
+    assert!(!gate.allow(false, true, Some(CONTENT)));
+    assert!(!gate.allow(false, true, Some(COLUMN)));
+    assert!(!gate.allow(false, true, Some(COLUMN)));
+    assert!(gate.allow(true, true, Some(COLUMN)));
     assert!(gate.allow(false, true, Some(COLUMN)));
+  }
+
+  #[test]
+  fn the_next_scroll_starts_clean_after_the_old_one_ended() {
+    let mut gate = Gate::default();
+    assert!(gate.allow(true, true, Some(COLUMN)));
+    assert!(!gate.allow(false, true, Some(CONTENT)));
+    assert!(gate.allow(false, false, Some(COLUMN)));
+    assert_eq!(gate, Gate::default());
+    assert!(gate.allow(true, true, Some(COLUMN)));
+    assert!(gate.allow(false, true, Some(COLUMN)));
+  }
+
+  #[test]
+  fn leaving_the_window_and_coming_back_does_not_resume_the_scroll() {
+    let mut gate = Gate::default();
+    assert!(gate.allow(true, true, Some(COLUMN)));
+    assert!(!gate.allow(false, true, None));
+    assert!(!gate.allow(false, true, Some(COLUMN)));
   }
 
   #[test]
