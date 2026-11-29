@@ -237,7 +237,7 @@ fn spawn(config: &Config, key_stored: bool) -> std::io::Result<Child> {
       key: (!key_stored).then_some(&config.key),
       data_dir: &config.data_dir,
       cache_dir: &config.cache_dir,
-      initial_volume: config.initial_volume,
+      initial_volume: super::stream_gain::start_volume(config.initial_volume),
     }))
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());

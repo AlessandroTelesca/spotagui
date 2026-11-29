@@ -144,7 +144,12 @@ impl Volume {
   /// The level to draw before the slider has been asked: what the user chose until the engine
   /// echoes it, else the engine's volume as the user's own scale shows it ([`user_volume`]).
   pub fn shown(&self, actual: u8, now: Instant) -> u8 {
-    self.shown_with(actual, volume::cap(), now)
+    match (self.held, volume::slider()) {
+      // Soloist: the runtime's remembered slider, never one read off a (possibly stale) echo.
+      (Some(held), _) if now < held.until => held.value,
+      (_, Some(slider)) => slider,
+      _ => self.shown_with(actual, volume::cap(), now),
+    }
   }
 
   /// [`Volume::shown`] under the maximum volume `cap`.

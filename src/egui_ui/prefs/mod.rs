@@ -833,7 +833,7 @@ fn max_volume_row(ui: &mut Ui, palette: &Palette, soloist: bool, commands: &mut 
     Method::Scaled => (
       "The volume slider, the wheel and the volume keys reach at most this share of the player's volume.",
       Some(Note::new(
-        "Applied by scaling the reported volume: no control of Soloist's audio stream was found, so other apps see the lower number.",
+        "Applied by scaling the reported volume: Soloist has no gain setting, so other apps see the lower number.",
         Tone::Quiet,
       )),
     ),

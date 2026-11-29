@@ -594,11 +594,15 @@ async fn serve_until_quit(
           }
           // The maximum volume: the window sends the slider's own value, the engine gets the
           // capped one (`egui_ui::volume`).
-          let action = egui_ui::volume::capped(
+          let engine = app.desired_volume().min(100) as u8;
+          let step = app.user_config.behavior.volume_increment;
+          let cap = egui_ui::volume::cap();
+          volume_watch.note_action(&action, engine, step, cap, Instant::now());
+          let action = egui_ui::volume::capped_with(
             *action,
-            app.desired_volume().min(100) as u8,
-            app.user_config.behavior.volume_increment,
-            egui_ui::volume::cap(),
+            volume_watch.slider_or(engine, cap),
+            step,
+            cap,
           );
           let edits_queue = matches!(
             action,
@@ -911,21 +915,27 @@ fn sync_volume(
   // A new Soloist process (start, restart) is unconfirmed: the volume stays scaled until a run
   // has set the stream's volume.
   let pid = crate::infra::soloist::supervisor::child_pid().filter(|_| soloist);
-  stream_gain.process(pid);
-  if stream_gain.due(
-    now,
-    soloist,
-    playing,
-    egui_ui::volume::user_cap(),
-    track.as_deref(),
-  ) {
+  // The stream method is off (`egui_ui::volume::STREAM_METHOD`): the engine volume is always the
+  // slider scaled onto the cap, so the controller and the audio tools are never run.
+  if egui_ui::volume::STREAM_METHOD {
+    stream_gain.process(pid);
+  }
+  if egui_ui::volume::STREAM_METHOD
+    && stream_gain.due(
+      now,
+      soloist,
+      playing,
+      egui_ui::volume::user_cap(),
+      track.as_deref(),
+    )
+  {
     if let Some(pid) = crate::infra::soloist::supervisor::child_pid() {
       crate::infra::soloist::stream_gain::apply(pid, egui_ui::volume::stream_factor());
     }
   }
   egui_ui::volume::set_soloist(soloist);
   let engine = app.desired_volume().min(100) as u8;
-  if let Some(resend) = watch.resend(engine, egui_ui::volume::cap()) {
+  if let Some(resend) = watch.resend(engine, egui_ui::volume::cap(), now) {
     app.set_volume_percent(resend);
   }
   #[cfg(all(feature = "mpris", target_os = "linux"))]
