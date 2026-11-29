@@ -683,7 +683,8 @@ fn the_dropdown_opens_on_arrow_down_moves_with_the_arrows_and_picks_with_enter()
 }
 
 #[test]
-fn the_colour_amount_row_sits_beside_the_colouring_and_picking_subtle_sends_it() {
+fn the_colour_amount_row_sits_beside_the_colouring_is_subtle_by_default_and_picking_colorful_sends_it(
+) {
   use crate::egui_ui::settings::ColourAmount;
   let mut h = Harness::new(snapshot(&[]));
   h.settle();
@@ -695,12 +696,15 @@ fn the_colour_amount_row_sits_beside_the_colouring_and_picking_subtle_sends_it()
     amount.top() > colouring.top(),
     "the amount row follows the colouring"
   );
-  let shown = h.text("Colorful").unwrap().center();
+  let shown = h.text("Subtle").unwrap().center();
   h.click(shown);
-  let subtle = h.text("Subtle").expect("the list offers Subtle").center();
-  let commands = h.click(subtle);
+  let colorful = h
+    .text("Colorful")
+    .expect("the list offers Colorful")
+    .center();
+  let commands = h.click(colorful);
   assert!(
-    commands.contains(&Command::ColourAmount(ColourAmount::Subtle)),
+    commands.contains(&Command::ColourAmount(ColourAmount::Colorful)),
     "{commands:?}"
   );
 }
@@ -1056,7 +1060,7 @@ fn the_maximum_volume_row_says_how_the_cap_is_applied_per_engine() {
   assert!(h
     .texts
     .iter()
-    .any(|(t, _)| t.starts_with("Applied to Soloist's audio stream")));
+    .any(|(t, _)| t.starts_with("Applied by scaling the reported volume")));
 }
 
 #[test]

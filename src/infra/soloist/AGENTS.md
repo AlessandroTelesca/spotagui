@@ -27,14 +27,20 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   connect-state with `device_id=<soloist id>`, because WS `play` takes no offset;
   they pay one round trip on the serial pump. WS transports skip the 429 hold
   only while Soloist is the target (`soloist_ws_transport`).
-- `stream_gain.rs` applies the Preferences maximum volume to Soloist's own sink-input
-  (found by `supervisor::child_pid` and its descendants; `pactl`, else `pw-dump` + `wpctl`),
-  because Soloist has no gain. The tools take cubic-scaled volumes: `volume_for` is the
-  cube root of the wanted amplitude. No stream found: the window scales the volume instead.
-  The stream method counts only once a run's `pactl`/`wpctl` set exited successfully
-  (`Status::Stream`); until then, for a new Soloist pid (`Controller::process`) and after a
-  lost stream, the status is `Pending` and the window keeps the scaled volume, so the first
-  half-second of playback is never louder than the cap.
+- The Preferences maximum volume under Soloist is applied by scaling the engine volume
+  (slider x cap, `egui_ui/volume.rs`), always: `volume::STREAM_METHOD` is `false`, and the
+  runtime never runs the stream controller. `supervisor::spawn` starts Soloist at no more than
+  the cap (`stream_gain::start_volume`).
+- `stream_gain.rs` (switched off, kept compiled) applies the cap to Soloist's own sink-input
+  instead, because Soloist has no gain. It finds the stream in tiers, the first that finds
+  anything wins: the node's own `application.process.id` (`supervisor::child_pid` and its
+  descendants, `pactl` first, else `pw-dump` + `wpctl`); the owning PipeWire client's
+  `application.process.id` / `pipewire.sec.pid` (Soloist's node carries no pid itself); a single
+  stream naming Soloist. A result made for an old Soloist pid is dropped (`RESULT_PID`). The
+  tools take cubic-scaled volumes: `volume_for` is the cube root of the wanted amplitude.
+  `Status::Stream` only means a set exited successfully for the pid, not that the node playing
+  now is that one; Soloist re-creates its stream at 100 %, which made the cap vanish while the
+  engine volume was the unscaled slider. Do not turn it on without proving the stream per node.
 - State comes from WebSocket events, never from `command_result`, which only
   means "dispatched".
 - The key reaches Soloist through `soloist setup-api-key` (stdin; it stores the key in

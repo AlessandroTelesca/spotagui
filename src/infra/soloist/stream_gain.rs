@@ -45,6 +45,26 @@ pub enum Status {
   Unavailable,
 }
 
+/// The user's maximum volume (10..100) as the window last told it. A starting Soloist is given at
+/// most this as its own volume (`supervisor::spawn`): the saved volume may be an unscaled slider
+/// value from an older session, and a Soloist that starts at 100 plays its first sample at full
+/// loudness before any later volume command reaches it.
+static START_CAP: AtomicU8 = AtomicU8::new(100);
+
+pub fn set_start_cap(cap: u8) {
+  START_CAP.store(cap.clamp(1, 100), Ordering::Relaxed);
+}
+
+/// The volume Soloist is started with for the saved volume `saved`: never above the cap.
+pub fn start_volume(saved: u8) -> u8 {
+  start_volume_with(saved, START_CAP.load(Ordering::Relaxed))
+}
+
+/// [`start_volume`] with the cap given. Pure.
+pub fn start_volume_with(saved: u8, cap: u8) -> u8 {
+  saved.min(100).min(cap.clamp(1, 100))
+}
+
 static STATUS: AtomicU8 = AtomicU8::new(0);
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// The last run's result, consumed by [`Controller::due`]: 0 none, 1 applied, 2 no stream, 3 no tool.

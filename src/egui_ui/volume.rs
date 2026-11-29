@@ -20,6 +20,17 @@
 
 use crate::core::action::Action;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+/// Whether Soloist's cap may go onto its audio stream (`infra::soloist::stream_gain`). **Off.**
+/// *Why:* the stream method needs `Status::Stream` to mean "the stream that plays right now carries
+/// our volume", and nothing can prove that per PipeWire node: Soloist re-creates its stream (pause,
+/// track change, device change) at 100 %, and until the next set the engine volume (the unscaled
+/// slider) times a full stream is full loudness. Reported on a real machine as "the volume keeps
+/// going to 100 %" and "the maximum volume does not work". Under Soloist the engine volume is
+/// therefore always the slider scaled onto 0..cap ([`Method::Scaled`]), safe at every instant.
+/// The stream code stays, switched off here.
+pub const STREAM_METHOD: bool = false;
 
 /// The lowest maximum volume Preferences offers, in percent.
 pub const MIN_CAP: u8 = 10;
@@ -30,6 +41,28 @@ static CAP: AtomicU8 = AtomicU8::new(100);
 /// Whether the cap is applied inside the player (the output gain) rather than by scaling the
 /// volume the engine is sent. True unless the playback engine is Soloist.
 static INTERNAL: AtomicBool = AtomicBool::new(true);
+
+/// Whether Soloist is the selected engine (the bar then shows the remembered slider, see [`slider`]).
+static SOLOIST: AtomicBool = AtomicBool::new(false);
+
+/// The slider position the user chose, 0..100, [`UNKNOWN`] before the runtime knows it.
+static SLIDER: AtomicU8 = AtomicU8::new(UNKNOWN);
+const UNKNOWN: u8 = 255;
+
+/// The slider the runtime remembers (the single truth for the user's level under Soloist), if it
+/// is known and Soloist is the engine. *Why:* the bar used to derive the slider from the engine's
+/// echoed volume under the current mapping, so a stale echo above the cap read as 100.
+pub fn slider() -> Option<u8> {
+  match SLIDER.load(Ordering::Relaxed) {
+    UNKNOWN => None,
+    v if SOLOIST.load(Ordering::Relaxed) => Some(v),
+    _ => None,
+  }
+}
+
+fn publish_slider(value: u8) {
+  SLIDER.store(value.min(100), Ordering::Relaxed);
+}
 
 /// The cap the slider mapping uses right now: 100 while the player applies the cap internally
 /// (the slider and the engine volume are then the same number), the user's cap otherwise.
@@ -48,6 +81,7 @@ pub fn user_cap() -> u8 {
 
 pub(super) fn set_cap(percent: u8) {
   CAP.store(percent.clamp(MIN_CAP, 100), Ordering::Relaxed);
+  crate::infra::soloist::stream_gain::set_start_cap(percent.clamp(MIN_CAP, 100));
   push_gain();
 }
 
@@ -55,6 +89,7 @@ pub(super) fn set_cap(percent: u8) {
 /// its volume is a number inside its own process (`set_volume` over its socket) and it has no
 /// gain setting, so the cap can only be applied by scaling the volume it is sent.
 pub fn set_soloist(soloist: bool) {
+  SOLOIST.store(soloist, Ordering::Relaxed);
   let internal = uses_internal_gain(soloist);
   if INTERNAL.swap(internal, Ordering::Relaxed) != internal {
     push_gain();
@@ -75,11 +110,20 @@ pub enum Method {
 /// The method for the Preferences text. While the stream is not confirmed yet it still reads
 /// `Stream` (that is the method wanted); only [`internal_for`] says what the volume does.
 pub fn method(soloist: bool) -> Method {
+  method_with(STREAM_METHOD, soloist, stream_status())
+}
+
+/// [`method`] with the switch and the status given. Pure.
+pub fn method_with(
+  stream_method: bool,
+  soloist: bool,
+  status: crate::infra::soloist::stream_gain::Status,
+) -> Method {
   use crate::infra::soloist::stream_gain::Status;
-  match (soloist, stream_status()) {
-    (false, _) => Method::Gain,
-    (true, Status::Stream | Status::Pending) => Method::Stream,
-    (true, Status::Unavailable) => Method::Scaled,
+  match (soloist, stream_method, status) {
+    (false, _, _) => Method::Gain,
+    (true, false, _) | (true, true, Status::Unavailable) => Method::Scaled,
+    (true, true, Status::Stream | Status::Pending) => Method::Stream,
   }
 }
 
@@ -92,7 +136,16 @@ pub fn method(soloist: bool) -> Method {
 /// (`sync_volume` reads this after the controller took the result); on loss this turns false
 /// first and the volume is lowered.
 pub fn internal_for(soloist: bool, status: crate::infra::soloist::stream_gain::Status) -> bool {
-  !soloist || status == crate::infra::soloist::stream_gain::Status::Stream
+  internal_with(STREAM_METHOD, soloist, status)
+}
+
+/// [`internal_for`] with the [`STREAM_METHOD`] switch given. Pure.
+pub fn internal_with(
+  stream_method: bool,
+  soloist: bool,
+  status: crate::infra::soloist::stream_gain::Status,
+) -> bool {
+  !soloist || (stream_method && status == crate::infra::soloist::stream_gain::Status::Stream)
 }
 
 fn stream_status() -> crate::infra::soloist::stream_gain::Status {
@@ -152,34 +205,119 @@ pub fn user_volume(engine: u8, cap: u8) -> u8 {
 
 /// What the engine is sent for `action` under `cap`, given the engine's volume `engine` and the
 /// step of the volume keys. Only the three volume actions change, and none at cap 100.
+#[cfg(test)]
 pub fn capped(action: Action, engine: u8, step: u8, cap: u8) -> Action {
+  capped_with(action, user_volume(engine, cap), step, cap)
+}
+
+/// [`capped`] from the slider position `user` instead of the engine's volume: the runtime passes
+/// the remembered slider, so a stale engine reading cannot move a key step's base.
+pub fn capped_with(action: Action, user: u8, step: u8, cap: u8) -> Action {
   if cap >= 100 {
     return action;
   }
-  let user = user_volume(engine, cap);
   match action {
-    Action::SetVolume(user) => Action::SetVolume(engine_volume(user, cap)),
+    Action::SetVolume(chosen) => Action::SetVolume(engine_volume(chosen, cap)),
     Action::VolumeUp => Action::SetVolume(engine_volume(user.saturating_add(step).min(100), cap)),
     Action::VolumeDown => Action::SetVolume(engine_volume(user.saturating_sub(step), cap)),
     other => other,
   }
 }
 
-/// What the runtime has told the engine and MPRIS about the volume, so each is told once.
+/// How long after a send or a choice an engine reading that differs is not taken as the user's.
+const HOLD: Duration = Duration::from_secs(1);
+/// How often an owed engine volume is sent again while the engine still reads another one.
+const RESEND_EVERY: Duration = Duration::from_millis(500);
+
+/// What the runtime has told the engine and MPRIS about the volume, and the user's slider: the one
+/// place that keeps the chosen 0..100. The engine volume is derived from it for the mapping in
+/// force ([`engine_volume`]); the slider is never derived back from an engine reading except for a
+/// change that did not come from here (another client), and never from a reading above the cap.
 #[derive(Debug, Default)]
 pub struct Watch {
   cap: Option<u8>,
+  slider: Option<u8>,
+  /// The engine is owed `engine_volume(slider, cap)` and has not read it back yet.
+  owed: bool,
+  at: Option<Instant>,
   mpris: Option<u8>,
 }
 
 impl Watch {
-  /// The cap changed since the last call: the engine volume to send now so the slider keeps its
-  /// position under the new cap. The first call counts the old cap as 100: the volume saved by
-  /// a session that ended in stream mode is the slider's own, and Soloist (scaled until its
-  /// stream is confirmed) must not start with it at a cap below 100.
-  pub fn resend(&mut self, engine: u8, cap: u8) -> Option<u8> {
-    let old = self.cap.replace(cap).unwrap_or(100);
-    (old != cap).then(|| engine_volume(user_volume(engine, old), cap))
+  /// The slider the user has, from the remembered one, else read off `engine` under `cap`.
+  pub fn slider_or(&self, engine: u8, cap: u8) -> u8 {
+    self.slider.unwrap_or_else(|| user_volume(engine, cap))
+  }
+
+  /// A volume action from the window, before it is converted for the engine: remember the level
+  /// the user chose. The volume keys step from the remembered slider.
+  pub fn note_action(&mut self, action: &Action, engine: u8, step: u8, cap: u8, now: Instant) {
+    let current = self.slider_or(engine, cap);
+    let chosen = match action {
+      Action::SetVolume(user) => Some((*user).min(100)),
+      Action::VolumeUp => Some(current.saturating_add(step).min(100)),
+      Action::VolumeDown => Some(current.saturating_sub(step)),
+      _ => None,
+    };
+    if let Some(chosen) = chosen {
+      self.slider = Some(chosen);
+      self.owed = false;
+      self.at = Some(now);
+      publish_slider(chosen);
+    }
+  }
+
+  /// Called every tick with the engine's volume `engine` and the cap in force `cap`: the engine
+  /// volume to send now, if any. It keeps the engine at `engine_volume(slider, cap)`:
+  ///
+  /// - the cap in force changed (the maximum volume, the engine, a mode switch): send the volume
+  ///   the unchanged slider needs under it;
+  /// - the engine reads above the cap while the cap is below 100 (a stale echo, a dropped send,
+  ///   another client): send it down again, the slider stays; an owed volume is sent again every
+  ///   [`RESEND_EVERY`] until it reads back;
+  /// - the engine reads another value within the cap long after the last send: another client
+  ///   chose it, the slider follows.
+  ///
+  /// The first look reads the slider off the engine volume under `cap` (a saved volume above the
+  /// cap reads as the slider's top and is sent down).
+  pub fn resend(&mut self, engine: u8, cap: u8, now: Instant) -> Option<u8> {
+    let cap = cap.clamp(MIN_CAP, 100);
+    let engine = engine.min(100);
+    let first = self.cap.is_none();
+    let edge = self.cap.replace(cap).is_some_and(|old| old != cap);
+    let slider = *self.slider.get_or_insert_with(|| user_volume(engine, cap));
+    publish_slider(slider);
+    let wanted = engine_volume(slider, cap);
+    if edge {
+      self.owed = true;
+    }
+    if engine == wanted {
+      self.owed = false;
+      return None;
+    }
+    if !self.owed {
+      let recent = self
+        .at
+        .is_some_and(|at| now.saturating_duration_since(at) < HOLD);
+      if engine > cap || first {
+        self.owed = true;
+      } else if recent {
+        return None;
+      } else {
+        let followed = user_volume(engine, cap);
+        self.slider = Some(followed);
+        publish_slider(followed);
+        return None;
+      }
+    }
+    let due = edge
+      || self
+        .at
+        .is_none_or(|at| now.saturating_duration_since(at) >= RESEND_EVERY);
+    due.then(|| {
+      self.at = Some(now);
+      wanted
+    })
   }
 
   /// The volume to publish on MPRIS now, if it differs from the last one published. It is the
@@ -240,41 +378,35 @@ mod tests {
   }
 
   #[test]
-  fn soloist_scales_the_volume_until_its_stream_is_confirmed_and_again_after_a_loss() {
+  fn soloist_always_scales_the_volume_while_the_stream_method_is_off() {
     use crate::infra::soloist::stream_gain::Status;
-    // Not Soloist: always the player's own gain.
+    assert!(!STREAM_METHOD);
     for status in [Status::Pending, Status::Stream, Status::Unavailable] {
-      assert!(internal_for(false, status));
+      // Not Soloist: always the player's own gain.
+      assert!(internal_with(false, false, status));
+      assert!(internal_with(true, false, status));
+      // Soloist, stream method off: never, whatever a stale status says.
+      assert!(!internal_with(false, true, status));
+      assert_eq!(method_with(false, true, status), Method::Scaled);
+      assert_eq!(method_with(false, false, status), Method::Gain);
+      assert_eq!(method_with(true, false, status), Method::Gain);
     }
-    // Soloist starts scaled, switches only on the confirmed apply, drops back on loss.
-    assert!(!internal_for(true, Status::Pending));
-    assert!(internal_for(true, Status::Stream));
-    assert!(!internal_for(true, Status::Pending));
-    assert!(!internal_for(true, Status::Unavailable));
-    // The Preferences text names the wanted method while pending.
-    assert_eq!(method(false), Method::Gain);
+    // The switched-off stream method keeps its old rule: only a confirmed stream.
+    assert!(!internal_with(true, true, Status::Pending));
+    assert!(internal_with(true, true, Status::Stream));
+    assert!(!internal_with(true, true, Status::Unavailable));
+    assert_eq!(method_with(true, true, Status::Pending), Method::Stream);
+    assert_eq!(method_with(true, true, Status::Unavailable), Method::Scaled);
   }
 
   #[test]
-  fn the_engine_volume_is_never_the_full_slider_before_the_stream_is_confirmed() {
-    use crate::infra::soloist::stream_gain::Status;
-    let user_cap = 40;
-    for status in [Status::Pending, Status::Unavailable] {
-      let cap = if internal_for(true, status) {
-        100
-      } else {
-        user_cap
-      };
-      assert_eq!(
-        capped(Action::SetVolume(100), 100, 10, cap),
-        Action::SetVolume(40)
-      );
-    }
-    // Cap 100: scaling is the identity, so there is no audible phase at all.
-    assert_eq!(
-      capped(Action::SetVolume(100), 100, 10, 100),
-      Action::SetVolume(100)
-    );
+  fn soloist_never_starts_louder_than_the_cap() {
+    use crate::infra::soloist::stream_gain::start_volume_with;
+    assert_eq!(start_volume_with(100, 40), 40);
+    assert_eq!(start_volume_with(60, 40), 40);
+    assert_eq!(start_volume_with(24, 40), 24);
+    assert_eq!(start_volume_with(100, 100), 100);
+    assert_eq!(start_volume_with(250, 100), 100);
   }
 
   #[test]
@@ -315,23 +447,125 @@ mod tests {
     assert_eq!(capped(Action::NextTrack, 20, 10, 40), Action::NextTrack);
   }
 
-  #[test]
-  fn changing_the_cap_resends_the_volume_that_keeps_the_slider_where_it_was() {
-    let mut watch = Watch::default();
-    // The first look at cap 100 only learns the cap.
-    assert_eq!(watch.resend(50, 100), None);
-    assert_eq!(watch.resend(50, 100), None);
-    // 50 % of the engine at cap 100 is the slider's 50 %: at cap 40 that is 20.
-    assert_eq!(watch.resend(50, 40), Some(20));
-    assert_eq!(watch.resend(20, 40), None);
-    // Back to 100: the slider's 50 % is 50 again.
-    assert_eq!(watch.resend(20, 100), Some(50));
+  fn at(ms: u64) -> Instant {
+    static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BASE.get_or_init(Instant::now) + Duration::from_millis(ms)
   }
 
   #[test]
-  fn a_first_look_under_a_cap_scales_the_saved_slider_volume_down() {
+  fn changing_the_cap_resends_the_volume_that_keeps_the_slider_where_it_was() {
     let mut watch = Watch::default();
-    assert_eq!(watch.resend(100, 40), Some(40));
+    // The first look at cap 100 only learns the slider.
+    assert_eq!(watch.resend(50, 100, at(0)), None);
+    assert_eq!(watch.resend(50, 100, at(100)), None);
+    // The slider's 50 % at cap 40 is 20.
+    assert_eq!(watch.resend(50, 40, at(200)), Some(20));
+    assert_eq!(watch.resend(20, 40, at(300)), None);
+    // Back to 100: the slider's 50 % is 50 again.
+    assert_eq!(watch.resend(20, 100, at(400)), Some(50));
+    assert_eq!(watch.resend(50, 100, at(500)), None);
+  }
+
+  #[test]
+  fn a_first_look_with_a_saved_volume_above_the_cap_sends_it_down_to_the_cap() {
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(100, 40, at(0)), Some(40));
+    // A saved 60 (an old unscaled slider) is above 40 too: the slider reads as full, never louder.
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(60, 40, at(0)), Some(40));
+    // A saved volume within the cap is the engine's own: the slider is read off it, nothing sent.
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(20, 40, at(0)), None);
+    assert_eq!(watch.slider_or(0, 40), 50);
+  }
+
+  #[test]
+  fn an_engine_reading_above_the_cap_is_sent_down_again_and_the_slider_stays() {
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(24, 40, at(0)), None);
+    let slider = watch.slider_or(0, 40);
+    assert_eq!(slider, 60);
+    // A stale echo or another client puts the engine at 90: down to the slider's 24, at once.
+    assert_eq!(watch.resend(90, 40, at(5000)), Some(24));
+    // Still reading 90 right after: owed, but not sent again before RESEND_EVERY.
+    assert_eq!(watch.resend(90, 40, at(5100)), None);
+    assert_eq!(watch.resend(90, 40, at(5600)), Some(24));
+    assert_eq!(watch.resend(24, 40, at(5700)), None);
+    assert_eq!(watch.slider_or(0, 40), slider);
+  }
+
+  #[test]
+  fn the_slider_the_user_chose_never_changes_by_itself_across_cap_and_engine_changes() {
+    for cap in [10u8, 25, 40, 70, 100] {
+      for chosen in [0u8, 1, 37, 50, 99, 100] {
+        let mut watch = Watch::default();
+        let mut t = 0;
+        let mut engine = 100;
+        let mut tick = |watch: &mut Watch, engine: &mut u8, cap: u8, t: &mut u64| {
+          *t += 2000;
+          if let Some(send) = watch.resend(*engine, cap, at(*t)) {
+            *engine = send;
+          }
+        };
+        tick(&mut watch, &mut engine, 100, &mut t);
+        watch.note_action(&Action::SetVolume(chosen), engine, 10, 100, at(t));
+        engine = chosen;
+        // Round trips through every mode and cap, with stale high echoes in between.
+        for step in [cap, 100, cap, 100, cap] {
+          tick(&mut watch, &mut engine, step, &mut t);
+          assert_eq!(watch.slider_or(engine, step), chosen, "{chosen}@{cap}");
+          let wanted = engine_volume(chosen, step);
+          assert_eq!(engine, wanted, "{chosen}@{cap} step {step}");
+          // The engine is never above the slider's own mapping once settled.
+          assert!(engine <= step.max(MIN_CAP));
+          engine = 100; // a stale echo reads full ...
+          tick(&mut watch, &mut engine, step, &mut t);
+          // ... and is put back (at cap 100 it is the user's 100, an external change).
+          if step < 100 {
+            assert_eq!(engine, wanted, "{chosen}@{cap} stale echo");
+            assert_eq!(watch.slider_or(engine, step), chosen);
+          }
+          engine = engine_volume(chosen, step);
+          watch.slider = Some(chosen);
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn engine_volume_never_exceeds_slider_times_cap_in_the_scaled_mapping() {
+    for cap in [10u8, 25, 40, 70, 100] {
+      for slider in 0..=100u8 {
+        // Scaled (the only Soloist mapping): the stream is not touched, factor 1.
+        assert!(engine_volume(slider, cap) <= cap);
+        assert!(
+          u32::from(engine_volume(slider, cap)) * 100 <= u32::from(slider) * u32::from(cap) + 50
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn the_volume_keys_step_from_the_remembered_slider_not_from_an_engine_reading() {
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(24, 40, at(0)), None); // slider 60
+    watch.note_action(&Action::VolumeUp, 90, 10, 40, at(10));
+    assert_eq!(watch.slider_or(90, 40), 70);
+    let action = capped_with(Action::VolumeUp, 60, 10, 40);
+    assert_eq!(action, Action::SetVolume(28));
+  }
+
+  #[test]
+  fn another_clients_change_within_the_cap_is_followed_after_the_hold() {
+    let mut watch = Watch::default();
+    assert_eq!(watch.resend(40, 40, at(0)), None); // slider 100
+    watch.note_action(&Action::SetVolume(100), 40, 10, 40, at(100));
+    // Right after our own choice a different reading is not the user's.
+    assert_eq!(watch.resend(20, 40, at(200)), None);
+    assert_eq!(watch.slider_or(20, 40), 100);
+    // Seconds later the same reading is another client's choice.
+    assert_eq!(watch.resend(20, 40, at(3000)), None);
+    assert_eq!(watch.slider_or(20, 40), 50);
   }
 
   #[test]

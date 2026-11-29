@@ -13,7 +13,7 @@ spotagui keeps its own small settings file, separate from the engine's `config.y
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `colouring` | `playlist_first` | where colours come from ([theme-and-colour.md](theme-and-colour.md)) |
-| `colour_amount` | `colorful` | how much of the cover's colour the window takes: `colorful` (full) or `subtle` (toned down everywhere, as the Lyrics page was); lenient ([theme-and-colour.md](theme-and-colour.md)) |
+| `colour_amount` | `subtle` | how much of the cover's colour the window takes: `colorful` (full) or `subtle` (toned down everywhere, as the Lyrics page was); lenient ([theme-and-colour.md](theme-and-colour.md)) |
 | `cover_cache_mb` | 512 | cap of the on-disk cover folder |
 | `texture_cache_mb` | 96 | cap of decoded textures in memory |
 | `page_cache_mb` | 64 | cap of each page-cache folder |
