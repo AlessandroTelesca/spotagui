@@ -683,7 +683,7 @@ fn the_dropdown_opens_on_arrow_down_moves_with_the_arrows_and_picks_with_enter()
 }
 
 #[test]
-fn the_colour_amount_row_sits_beside_the_colouring_and_picking_subtle_sends_it(
+fn the_colour_amount_row_sits_beside_the_colouring_is_subtle_by_default_and_picking_colorful_sends_it(
 ) {
   use crate::egui_ui::settings::ColourAmount;
   let mut h = Harness::new(snapshot(&[]));

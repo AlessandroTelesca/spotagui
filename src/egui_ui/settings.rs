@@ -30,8 +30,8 @@ pub enum Colouring {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColourAmount {
-  #[default]
   Colorful,
+  #[default]
   Subtle,
 }
 
@@ -49,9 +49,7 @@ impl ColourAmount {
   pub fn detail(self) -> &'static str {
     match self {
       ColourAmount::Colorful => "The cover\u{2019}s colours at full strength.",
-      ColourAmount::Subtle => {
-        "The same colours, toned down to a dark tint (as on the Lyrics page)."
-      }
+      ColourAmount::Subtle => "The same colours, toned down to a dark tint.",
     }
   }
 }
@@ -227,7 +225,7 @@ settings! {
   colouring: Colouring = Colouring::PlaylistFirst,
   /// How much of the cover's colour the window takes.
   #[serde(deserialize_with = "lenient")]
-  colour_amount: ColourAmount = ColourAmount::Colorful,
+  colour_amount: ColourAmount = ColourAmount::Subtle,
   /// Size cap of the cover folder on disk.
   cover_cache_mb: u64 = 512,
   /// Size cap of decoded cover textures in memory.
@@ -403,20 +401,25 @@ mod tests {
   use super::*;
 
   #[test]
-  fn the_colour_amount_defaults_to_colorful_survives_a_save_and_a_bad_value_reads_as_the_default() {
-    assert_eq!(Settings::default().colour_amount, ColourAmount::Colorful);
+  fn the_colour_amount_defaults_to_subtle_keeps_colorful_when_saved_and_a_bad_value_reads_as_the_default(
+  ) {
+    assert_eq!(Settings::default().colour_amount, ColourAmount::Subtle);
     let dir = tempfile::tempdir().unwrap();
     let handle = SettingsHandle::new(dir.path().to_path_buf(), Settings::default());
-    handle.update(|s| s.colour_amount = ColourAmount::Subtle);
+    handle.update(|s| s.colour_amount = ColourAmount::Colorful);
     handle.wait_saved();
+    assert_eq!(load(dir.path()).colour_amount, ColourAmount::Colorful);
+    std::fs::write(dir.path().join(FILE), "max_volume: 40\n").unwrap();
     assert_eq!(load(dir.path()).colour_amount, ColourAmount::Subtle);
+    std::fs::write(dir.path().join(FILE), "colour_amount: colorful\n").unwrap();
+    assert_eq!(load(dir.path()).colour_amount, ColourAmount::Colorful);
     std::fs::write(
       dir.path().join(FILE),
       "colour_amount: loud\nmax_volume: 40\n",
     )
     .unwrap();
     let loaded = load(dir.path());
-    assert_eq!(loaded.colour_amount, ColourAmount::Colorful);
+    assert_eq!(loaded.colour_amount, ColourAmount::Subtle);
     assert_eq!(loaded.max_volume, 40, "one bad value keeps the others");
   }
 
