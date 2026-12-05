@@ -7,6 +7,9 @@
 //! 2026-12-05), so nothing here trusts the engine's queue as truth. The App wires these in
 //! `core/app/queue_own.rs`.
 
+// Slim builds have no Spotify session, so the push helpers have no caller there.
+#![cfg_attr(not(any(feature = "spotagui", feature = "spotify-session")), allow(dead_code))]
+
 use crate::core::plugin_api::TrackInfo;
 
 /// How many upcoming entries the window shows and compares: the engine's `QUEUE_LENGTH`.
