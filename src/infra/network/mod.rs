@@ -176,6 +176,9 @@ pub enum IoEvent {
   /// Take the upcoming Spotify queue entry `uri` (shown at the index) out of the queue.
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   RemoveQueueEntry(String, usize),
+  /// Make these uris the queue group of the active Connect device (the app-owned queue, pushed).
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  SetUserQueue(Vec<String>),
   GetQueue,
   /// Advance the native cross-source queue: play the next queued item, or resume
   /// the suspended per-source context when the queue drains. Consumed by
@@ -1110,6 +1113,9 @@ impl Network {
       }
       IoEvent::PlayQueueEntry(uri, index) => {
         self.play_queue_entry(uri, index).await;
+      }
+      IoEvent::SetUserQueue(uris) => {
+        self.set_user_queue(uris).await;
       }
       IoEvent::RemoveQueueEntry(uri, index) => {
         self.remove_queue_entry(uri, index).await;
@@ -2209,6 +2215,7 @@ mod tests {
       IoEvent::RenamePlaylist(String::new(), String::new(), None),
       IoEvent::PlayQueueEntry(String::new(), 0),
       IoEvent::RemoveQueueEntry(String::new(), 0),
+      IoEvent::SetUserQueue(Vec::new()),
     ];
     for event in events {
       assert!(!Network::runs_on_spotify_lane(&event));

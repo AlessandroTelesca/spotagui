@@ -186,6 +186,19 @@ pub fn queue(view: &CollectionView, index: usize) -> Option<Command> {
   middle_click_command(&TrackRow::of_track(view.tracks.get(index)?))
 }
 
+/// Play next for these rows: one call carrying their tracks in row order (episodes are left out:
+/// the own queue holds tracks). `None` when no row is a track.
+pub fn queue_next(view: &CollectionView, rows: &[usize]) -> Option<Command> {
+  if view.kind == Kind::Podcast {
+    return None;
+  }
+  let tracks: Vec<_> = rows
+    .iter()
+    .filter_map(|&row| view.tracks.get(row).cloned())
+    .collect();
+  (!tracks.is_empty()).then_some(Command::Call(Call::QueueNext(tracks)))
+}
+
 /// A middle click on a selected row: every selected row is queued, in list order (an episode by
 /// its URI, a track whole).
 pub fn queue_rows(view: &CollectionView, rows: &[usize]) -> Vec<Command> {

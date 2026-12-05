@@ -1254,13 +1254,48 @@ fn history_view(app: &App) -> HistoryView {
 }
 
 fn queue_view(app: &App) -> QueueView {
+  let mut spotify = queue_snapshot(app);
+  let mut manual = app.queue_manual_count();
+  hide_mirrored_entries(&app.delegated_queue_uris(), &mut spotify.items, &mut manual);
   QueueView {
-    spotify: queue_snapshot(app),
+    spotify,
     native: app.queue_view().1.clone(),
-    manual: app.queue_manual_count(),
+    manual,
     loaded: app.queue.is_some(),
     editable: app.spotify_queue_is_editable(),
   }
+}
+
+/// Takes the rows of Spotify's queue group that the own queue mirrors out of the Spotify list, so
+/// the user group is listed once (as the own queue's rows) and "Next from <context>" follows it.
+/// A queue entry the own queue does not know (a phone's, not adopted yet) stays.
+fn hide_mirrored_entries(
+  mirrored: &[String],
+  items: &mut Vec<crate::core::plugin_api::QueueItemSnapshot>,
+  manual: &mut usize,
+) {
+  if mirrored.is_empty() {
+    return;
+  }
+  let group = (*manual).min(items.len());
+  let uris: Vec<String> = items[..group]
+    .iter()
+    .map(|item| {
+      item
+        .track
+        .as_ref()
+        .and_then(|track| track.uri.clone())
+        .unwrap_or_default()
+    })
+    .collect();
+  let hide = crate::core::queue_plan::mirrored_manual(mirrored, &uris);
+  let mut at = 0;
+  items.retain(|_| {
+    let keep = !hide.get(at).copied().unwrap_or(false);
+    at += 1;
+    keep
+  });
+  *manual -= hide.iter().filter(|hidden| **hidden).count();
 }
 
 fn status_view(app: &App) -> StatusView {
@@ -1347,6 +1382,41 @@ fn connection_view(app: &App) -> ConnectionView {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn queue_item(uri: &str) -> crate::core::plugin_api::QueueItemSnapshot {
+    crate::core::plugin_api::QueueItemSnapshot::from_playable(
+      &crate::core::plugin_api::PlayableInfo::Track(crate::core::test_helpers::queued_track(
+        uri, uri,
+      )),
+    )
+  }
+
+  #[test]
+  fn the_user_group_is_listed_once_and_the_context_follows() {
+    let mut items = vec![queue_item("a"), queue_item("b"), queue_item("c1")];
+    let mut manual = 2;
+    hide_mirrored_entries(&["a".into(), "b".into()], &mut items, &mut manual);
+    assert_eq!(manual, 0);
+    assert_eq!(items.len(), 1);
+  }
+
+  #[test]
+  fn a_queue_entry_the_own_queue_does_not_know_stays_listed() {
+    let mut items = vec![queue_item("a"), queue_item("phone"), queue_item("c1")];
+    let mut manual = 2;
+    hide_mirrored_entries(&["a".into()], &mut items, &mut manual);
+    assert_eq!(manual, 1);
+    assert_eq!(items.len(), 2);
+  }
+
+  #[test]
+  fn a_context_track_that_is_also_queued_is_not_hidden() {
+    let mut items = vec![queue_item("a"), queue_item("a")];
+    let mut manual = 1;
+    hide_mirrored_entries(&["a".into()], &mut items, &mut manual);
+    assert_eq!(items.len(), 1);
+    assert_eq!(manual, 0);
+  }
 
   #[test]
   fn the_soloist_start_up_quality_notice_is_not_a_toast_but_a_drop_is() {

@@ -129,6 +129,7 @@ mod playlist_sync;
 mod playlists;
 mod plugins;
 mod queue;
+mod queue_own;
 mod queue_suspend;
 mod recap;
 mod route;
@@ -419,6 +420,19 @@ pub struct App {
   up_next_always: bool,
   /// How many of the first Spotify queue entries were queued by hand (provider `queue`).
   queue_manual_count: usize,
+  /// The window asked for the app-owned queue to be handed to Spotify (`enable_queue_delegation`).
+  /// Off for the terminal frontend, which keeps the suspend/resume queue for every item.
+  queue_delegation: bool,
+  /// The queue group last pushed to the Connect queue (`core/app/queue_own.rs`).
+  queue_pushed: Vec<String>,
+  /// A push is wanted: sent by the next tick (edits of one gesture collapse into one push).
+  queue_push_pending: bool,
+  /// Pushed pushes in a row the cluster did not take over; capped, reset by an edit or a track change.
+  queue_push_retries: u8,
+  /// Until then the cluster is not compared: a push was just sent and has not echoed.
+  queue_push_settle_until: Option<Instant>,
+  /// Until then a changed track is no divergence: spotagui itself asked for a start.
+  queue_start_muted_until: Option<Instant>,
   /// When the queue fetch in flight went out (None: none). One fetch at a time: changes that
   /// come while it runs stay pending and go out as one trailing fetch.
   queue_fetch_started: Option<Instant>,
@@ -794,6 +808,7 @@ impl App {
     if action.supersedes_radio_restore() {
       self.invalidate_radio_restore();
     }
+    self.mute_queue_check_for(&action);
     let Some(io_tx) = &self.io_tx else {
       return false;
     };

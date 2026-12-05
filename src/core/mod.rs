@@ -45,6 +45,7 @@ pub mod persisted_playback;
 pub mod playlist_sync;
 pub mod plugin_api;
 pub mod queue;
+pub mod queue_plan;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod requirement;
 // The window that calls `share_link` and `smart_order` arrives in a later change.

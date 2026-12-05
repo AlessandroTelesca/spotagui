@@ -262,7 +262,10 @@ impl App {
       return self.try_dispatch(IoEvent::AddItemToQueue(uri));
     }
     // Soloist reports no track end, so nothing would take over after its current track.
-    if self.soloist_is_target() {
+    // The own queue hands Spotify tracks to Soloist's queue as a mirror and checks every
+    // boundary (`queue_own.rs`), so those are accepted; a foreign item still is not.
+    let spotify_item = uri.starts_with("spotify:track:");
+    if self.soloist_is_target() && !(self.queue_delegation && spotify_item) {
       self.set_status_message(self.strings().status.infra.soloist_queue_refused, 4);
       return false;
     }
@@ -272,6 +275,7 @@ impl App {
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
     info!("queued {uri} at position {position} of the native queue");
+    self.note_user_queue_edit();
     self.set_status_message(self.strings().status.app.queued(&name), 3);
     // Keep the Spotify mirror queue ([`Self::queue`]) current while a native
     // Spotify context is playing: it is the snapshot source for the resume
@@ -314,6 +318,13 @@ impl App {
     self.native_queue.drain(..skip);
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
+    // A Spotify head under a Spotify player starts as a corrective start (itself, then the
+    // context's continuation); the rest of the queue follows through the push.
+    if self.queue_head_is_delegated() {
+      self.start_queue_head("");
+      self.queue_push_pending = true;
+      return;
+    }
     if !self.queue_owns_playback() {
       self.suspend_active_decoded_context_mid_track();
       // No decoded context recorded a suspension: a native-Spotify context may be
@@ -330,6 +341,7 @@ impl App {
   pub(crate) fn remove_queue_item(&mut self, uri: &str, position: usize) {
     if let Some(idx) = self.queue_position_for(uri, position) {
       self.native_queue.remove(idx);
+      self.note_user_queue_edit();
       #[cfg(feature = "ai-dj")]
       self.dj.reset_refill_backoff();
     }
@@ -345,6 +357,7 @@ impl App {
     }
     let item = self.native_queue.remove(from);
     self.native_queue.insert(to, item);
+    self.note_user_queue_edit();
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
   }
@@ -352,6 +365,7 @@ impl App {
   /// Empty the native queue; the playing slot and a suspended context stay.
   pub(crate) fn clear_native_queue(&mut self) {
     self.native_queue.clear();
+    self.note_user_queue_edit();
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
   }
@@ -503,7 +517,8 @@ impl App {
     if self.queue_owns_playback() || !self.native_should_drive() {
       return true;
     }
-    if !self.native_queue.is_empty() {
+    // A head Spotify's player plays by itself (the own queue's push) must not suspend the context.
+    if !self.native_queue.is_empty() && !self.queue_head_is_delegated() {
       self.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::AutoAdvance);
       // Preempt Spirc: after a direct `player.load`, Spirc may try to advance to
       // the next context track on its own. Pausing first stops that before the
