@@ -66,7 +66,7 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   row's button downloads the official build from Spotify's CDN
   (`download.rs`), and only when the user presses it.
 - **The queue is a mirror, never the truth.** Under the window, Spotify tracks of the own queue
-  (`App::native_queue`) are pushed into Soloist's queue like into librespot's, but spotagui checks
+  (`App::native_queue`) only the head is handed to Soloist's queue (one `set_queue` entry, like librespot's), and spotagui checks
   at every track boundary that what started is what its own queue says, and starts the right track
   itself when not (`App::queue_track_started`, `core/queue_plan.rs`; details in
   `src/infra/queue/AGENTS.md`). `soloist_queue_refused` now only refuses non-Spotify items.
