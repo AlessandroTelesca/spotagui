@@ -39,14 +39,11 @@ pub fn delegable_prefix(queue: &[TrackInfo]) -> usize {
     .count()
 }
 
-/// How many leading entries of `queued` to drop because `playing` just started: through the
-/// first match among the first few. 0 when it is none of them.
-pub fn pop_played(queued: &[String], playing: &str) -> usize {
-  queued
-    .iter()
-    .take(POP_AHEAD)
-    .position(|uri| uri == playing)
-    .map_or(0, |at| at + 1)
+/// Which entry of `queued` just started playing: the first match among the first few. Only that
+/// entry leaves the queue; the ones before it stay (the engine played out of order, and they are
+/// still owed).
+pub fn pop_played(queued: &[String], playing: &str) -> Option<usize> {
+  queued.iter().take(POP_AHEAD).position(|uri| uri == playing)
 }
 
 /// The cluster's upcoming list after a push: `ours` first, then every entry of `existing` that is
@@ -67,24 +64,34 @@ pub enum Fix {
   Nothing,
   /// The cluster lost or never got the group, or the own queue changed since: send it again.
   Push,
-  /// Someone else (a phone) edited the group: the own queue takes the cluster's.
+  /// Someone else (a phone) put tracks into the group that the own queue never pushed: the own
+  /// queue takes the cluster's.
   Adopt,
 }
 
 /// Compares the groups. An empty cluster group with something wanted counts as a drop (a new
 /// context, a recovery, a restart) and is pushed again; a phone that clears the queue cannot be told
-/// apart from that, so spotagui's own Clear button is the way to empty it. Any other difference
-/// from what was pushed is the phone's edit, which wins.
+/// apart from that, so spotagui's own Clear button is the way to empty it.
+///
+/// Only a cluster entry that is in neither `desired` nor `pushed` is a foreign edit (a phone added
+/// a track): that is adopted. Any other difference (the old order echoed after a reorder, an
+/// appended order, a stale or shortened list) is the engine lagging or mangling our push, and
+/// spotagui's order is the master: it is pushed again.
+///
+/// Why: "'Play next' still adds songs at the end ... it just skipped the song that was queued
+/// before it" (user, 2026-12-05): adopting any difference turned [B, A] back into the engine's
+/// [A, B].
 pub fn reconcile(desired: &[String], pushed: &[String], cluster: &[String]) -> Fix {
   if desired == cluster {
     return Fix::Nothing;
   }
-  if cluster.is_empty() || cluster == pushed {
-    return Fix::Push;
+  let foreign = cluster
+    .iter()
+    .any(|uri| !desired.contains(uri) && !pushed.contains(uri));
+  if foreign {
+    return Fix::Adopt;
   }
-  // The cluster differs from what we pushed, whether or not the own queue changed since: the
-  // phone wins.
-  Fix::Adopt
+  Fix::Push
 }
 
 /// What the started track means for the own queue.
@@ -92,7 +99,7 @@ pub fn reconcile(desired: &[String], pushed: &[String], cluster: &[String]) -> F
 pub enum Started {
   /// Nothing to do.
   Nothing,
-  /// The first `n` entries were played: drop them.
+  /// The entry at this index was played: drop just it.
   Pop(usize),
   /// Something else started although an entry was due: start the head ourselves.
   Correct,
@@ -106,9 +113,9 @@ pub fn check_started(queued: &[String], started: &str, muted: bool) -> Started {
     return Started::Nothing;
   }
   match pop_played(queued, started) {
-    0 if muted => Started::Nothing,
-    0 => Started::Correct,
-    n => Started::Pop(n),
+    None if muted => Started::Nothing,
+    None => Started::Correct,
+    Some(at) => Started::Pop(at),
   }
 }
 
@@ -182,24 +189,27 @@ mod tests {
   }
 
   #[test]
-  fn a_played_item_pops_through_itself() {
-    assert_eq!(pop_played(&uris(&["a", "b", "c"]), "b"), 2);
-    assert_eq!(pop_played(&uris(&["a", "b"]), "a"), 1);
+  fn a_played_item_is_found_at_its_index() {
+    assert_eq!(pop_played(&uris(&["a", "b", "c"]), "b"), Some(1));
+    assert_eq!(pop_played(&uris(&["a", "b"]), "a"), Some(0));
   }
 
   #[test]
   fn an_unrelated_track_pops_nothing() {
-    assert_eq!(pop_played(&uris(&["a", "b"]), "z"), 0);
+    assert_eq!(pop_played(&uris(&["a", "b"]), "z"), None);
   }
 
   #[test]
   fn a_duplicate_pops_only_to_its_first_occurrence() {
-    assert_eq!(pop_played(&uris(&["a", "b", "a"]), "a"), 1);
+    assert_eq!(pop_played(&uris(&["a", "b", "a"]), "a"), Some(0));
   }
 
   #[test]
   fn a_match_beyond_the_look_ahead_is_not_popped() {
-    assert_eq!(pop_played(&uris(&["1", "2", "3", "4", "5", "6"]), "6"), 0);
+    assert_eq!(
+      pop_played(&uris(&["1", "2", "3", "4", "5", "6"]), "6"),
+      None
+    );
   }
 
   #[test]
@@ -248,7 +258,7 @@ mod tests {
   }
 
   #[test]
-  fn a_phone_edit_is_adopted() {
+  fn a_foreign_track_in_the_group_is_adopted() {
     assert_eq!(
       reconcile(
         &uris(&["a", "b"]),
@@ -260,7 +270,7 @@ mod tests {
   }
 
   #[test]
-  fn a_phone_edit_wins_even_when_the_own_queue_changed_too() {
+  fn a_foreign_track_wins_even_when_the_own_queue_changed_too() {
     assert_eq!(
       reconcile(&uris(&["z", "a"]), &uris(&["a"]), &uris(&["q"])),
       Fix::Adopt
@@ -268,10 +278,35 @@ mod tests {
   }
 
   #[test]
+  fn the_old_order_echoed_after_a_play_next_is_pushed_not_adopted() {
+    // Queue [a], play next b: desired and pushed [b, a], the cluster still says [a].
+    assert_eq!(
+      reconcile(&uris(&["b", "a"]), &uris(&["b", "a"]), &uris(&["a"])),
+      Fix::Push
+    );
+  }
+
+  #[test]
+  fn an_appended_order_is_pushed_not_adopted() {
+    assert_eq!(
+      reconcile(&uris(&["b", "a"]), &uris(&["b", "a"]), &uris(&["a", "b"])),
+      Fix::Push
+    );
+  }
+
+  #[test]
+  fn a_reorder_of_our_own_tracks_is_pushed_not_adopted() {
+    assert_eq!(
+      reconcile(&uris(&["a", "b"]), &uris(&["a", "b"]), &uris(&["b", "a"])),
+      Fix::Push
+    );
+  }
+
+  #[test]
   fn the_expected_track_starting_pops_it() {
     assert_eq!(
       check_started(&uris(&["a", "b"]), "a", false),
-      Started::Pop(1)
+      Started::Pop(0)
     );
   }
 
@@ -288,7 +323,15 @@ mod tests {
   #[test]
   fn the_expected_track_after_a_muted_start_still_pops() {
     // Our own corrective start plays the head: it must leave the queue.
-    assert_eq!(check_started(&uris(&["a"]), "a", true), Started::Pop(1));
+    assert_eq!(check_started(&uris(&["a"]), "a", true), Started::Pop(0));
+  }
+
+  #[test]
+  fn a_later_entry_playing_pops_only_itself() {
+    assert_eq!(
+      check_started(&uris(&["a", "b", "c"]), "b", false),
+      Started::Pop(1)
+    );
   }
 
   #[test]
