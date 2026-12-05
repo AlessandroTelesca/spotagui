@@ -410,6 +410,10 @@ pub struct CollectionView {
   /// For You shelves) arrive with one: the engine's library list has no description field.
   #[serde(default)]
   pub description: String,
+  /// The rows are the search page's Songs hits, not a page of the engine: they carry the search
+  /// menu and no page of their own (`kind` is `Liked` only so the table plays them as listed).
+  #[serde(default)]
+  pub from_search: bool,
 }
 
 /// One row of a collection as the table draws it.
@@ -552,6 +556,44 @@ pub struct SearchView {
   pub albums: Vec<AlbumInfo>,
   pub playlists: Vec<PlaylistInfo>,
   pub shows: Vec<ShowInfo>,
+}
+
+/// One kind's hits on the search page, as far as they are loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitList<T> {
+  pub items: Vec<T>,
+  /// How many hits Spotify counts in all.
+  pub total: u32,
+  /// A page is on its way.
+  pub loading: bool,
+  /// The last page did not arrive.
+  pub failed: bool,
+  /// More may be asked for.
+  pub more: bool,
+}
+
+impl<T> Default for HitList<T> {
+  fn default() -> Self {
+    HitList {
+      items: Vec::new(),
+      total: 0,
+      loading: false,
+      failed: false,
+      more: false,
+    }
+  }
+}
+
+/// The search page's lists: the engine's deep search (`App::search_page`), one list per kind, for
+/// the query the page asked for. Nothing saved, like [`SearchView`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchPageView {
+  pub query: Option<String>,
+  pub tracks: HitList<TrackInfo>,
+  pub artists: HitList<ArtistInfo>,
+  pub albums: HitList<AlbumInfo>,
+  pub playlists: HitList<PlaylistInfo>,
+  pub shows: HitList<ShowInfo>,
 }
 
 /// The engine's quiet status line and the live API error.
@@ -901,6 +943,8 @@ pub struct Snapshot {
   pub liked: Arc<HashSet<String>>,
   /// The last search's hits.
   pub search: Arc<SearchView>,
+  /// The search page's lists (the deep search).
+  pub search_page: Arc<SearchPageView>,
   pub devices: Arc<Vec<DeviceInfo>>,
   pub lyrics: Arc<LyricsView>,
   pub party: Arc<PartyView>,
@@ -929,6 +973,7 @@ impl Default for Snapshot {
       cached: Arc::default(),
       liked: Arc::default(),
       search: Arc::default(),
+      search_page: Arc::default(),
       devices: Arc::default(),
       lyrics: Arc::default(),
       party: Arc::default(),

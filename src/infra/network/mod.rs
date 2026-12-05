@@ -11,6 +11,7 @@ pub mod recommend;
 pub mod requests;
 pub mod rootlist;
 pub mod search;
+pub mod search_page;
 pub mod sync;
 pub mod track_info;
 pub mod user;
@@ -130,6 +131,16 @@ pub enum IoEvent {
   /// Everything known about one track (uri): metadata, then the audio summary.
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   GetTrackDetails(String),
+  /// One page of the deep search a window's results page lists: `kind` hits of `query` from
+  /// `offset`, answering run `generation` (the window's own search state, see
+  /// `core/app/search_page.rs`).
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  GetSearchPage {
+    query: String,
+    kind: crate::core::app::SearchKind,
+    offset: usize,
+    generation: u64,
+  },
   /// Sound features of many tracks (uris, run generation), one request at a time, paced.
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   GetTrackFeatures(Vec<String>, u64),
@@ -823,6 +834,21 @@ impl Network {
       IoEvent::GetTrackDetails(uri) => {
         // A detached task, so the pump does not wait for it.
         tokio::spawn(track_info::fetch_track_details(Arc::clone(&self.app), uri));
+      }
+      IoEvent::GetSearchPage {
+        query,
+        kind,
+        offset,
+        generation,
+      } => {
+        // A detached task, so a slow page does not hold the pump.
+        tokio::spawn(search_page::fetch_search_page(
+          Arc::clone(&self.app),
+          query,
+          kind,
+          offset,
+          generation,
+        ));
       }
       IoEvent::GetTrackFeatures(uris, generation) => {
         tokio::spawn(track_info::fetch_track_features(
@@ -2157,6 +2183,12 @@ mod tests {
   fn the_track_info_fetches_and_library_edits_run_on_the_pump_behind_the_auth_gate() {
     let events = [
       IoEvent::GetTrackDetails(String::new()),
+      IoEvent::GetSearchPage {
+        query: String::new(),
+        kind: crate::core::app::SearchKind::Track,
+        offset: 0,
+        generation: 0,
+      },
       IoEvent::GetTrackFeatures(Vec::new(), 0),
       IoEvent::MoveLibraryItem(String::new(), None, None),
       IoEvent::CreateLibraryFolder(String::new()),

@@ -54,6 +54,14 @@ pub enum Command {
   Call(Call),
   /// A notice of the window's own, shown as the toast (the engine's messages come from it).
   Notice(Box<super::toast::Notice>),
+  /// The next page of one kind of hit for the search page: `offset` is how many it holds. A new
+  /// `query` starts the page's lists over (`App::request_search_page`). Not an `Action`, for the
+  /// reason `Call` gives, and not a `Call` because the playlist edits own that enum.
+  SearchPage {
+    query: String,
+    kind: crate::core::app::SearchKind,
+    offset: usize,
+  },
 }
 
 /// The `App` methods the window calls directly: the playlist edits.
@@ -137,6 +145,11 @@ pub enum Inbound {
   /// `App::clear_api_error`, the one way to dismiss the engine's error.
   DismissError,
   Call(Call),
+  SearchPage {
+    query: String,
+    kind: crate::core::app::SearchKind,
+    offset: usize,
+  },
   Quit,
 }
 

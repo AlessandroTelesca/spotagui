@@ -16,6 +16,7 @@ use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, SearchView, Snapshot};
 use crate::egui_ui::nav::{Page, Target};
 use crate::egui_ui::settings::Colouring;
+use crate::egui_ui::spotify_link::{self, Link, LinkKind};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::{self, Icon};
 use eframe::egui::epaint::Shadow;
@@ -106,6 +107,8 @@ pub enum How {
   Queue,
   /// Tab: the page of a track's album, or of the collection itself.
   Open,
+  /// Ctrl+Enter: the full results of the query, whatever row is selected.
+  All,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +116,10 @@ pub enum What {
   Track(TrackInfo),
   Page(Page),
   Cmd(Cmd),
+  /// The pasted Spotify link the box holds.
+  Link(Link),
+  /// "Show all results for ...": the search page of this query.
+  All(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +204,7 @@ impl Item {
       What::Track(_) => "Enter play",
       What::Page(_) => "Enter play · Tab open",
       What::Cmd(_) => "Enter run",
+      What::Link(_) | What::All(_) => "Enter open",
     }
   }
 
@@ -222,10 +230,37 @@ fn matches(texts: &[&str], words: &[String]) -> bool {
   }
 }
 
-/// The text to ask Spotify for: nothing for an empty box or a command.
+/// The text to ask Spotify for: nothing for an empty box, a command or a Spotify link.
 pub fn query_of(text: &str) -> Option<&str> {
   let query = text.trim();
-  (!query.is_empty() && !query.starts_with('>')).then_some(query)
+  (!query.is_empty() && !query.starts_with('>') && spotify_link::parse(query).is_none())
+    .then_some(query)
+}
+
+/// The one row a pasted link shows: "Open album" and the link's URI.
+fn link_item(link: Link) -> Item {
+  Item {
+    group: Group::None,
+    title: format!("Open {}", link.kind.word()),
+    sub: link.uri(),
+    image: None,
+    round: false,
+    icon: Some(Icon::Forward),
+    what: What::Link(link),
+  }
+}
+
+/// The last row of a search: the search page of `query`.
+fn all_item(query: &str) -> Item {
+  Item {
+    group: Group::None,
+    title: format!("Show all results for “{query}”"),
+    sub: "Songs, artists, albums, playlists and podcasts".to_owned(),
+    image: None,
+    round: false,
+    icon: Some(Icon::Search),
+    what: What::All(query.to_owned()),
+  }
 }
 
 /// What the library holds that matches, with no network: the cards of Library, the tracks of the
@@ -588,6 +623,8 @@ pub enum Remote {
 #[derive(Debug, PartialEq)]
 pub enum Mode {
   Commands,
+  /// The box holds a Spotify link: one row, no search.
+  Link,
   Search(Remote),
 }
 
@@ -598,6 +635,8 @@ pub struct Built {
   pub items: Vec<Item>,
   pub local: usize,
   pub mode: Mode,
+  /// The last item is the "Show all results" row (a search with something typed).
+  pub has_all: bool,
 }
 
 /// What a built dropdown depends on: the text, whether the answer is overdue, and which data the
@@ -651,6 +690,15 @@ pub fn build_with(view: &Snapshot, text: &str, silent: bool) -> Built {
       items: commands(view, filter),
       local: 0,
       mode: Mode::Commands,
+      has_all: false,
+    };
+  }
+  if let Some(link) = spotify_link::parse(text) {
+    return Built {
+      items: vec![link_item(link)],
+      local: 0,
+      mode: Mode::Link,
+      has_all: false,
     };
   }
   let query = query_of(text);
@@ -669,10 +717,40 @@ pub fn build_with(view: &Snapshot, text: &str, silent: bool) -> Built {
       items.push(item);
     }
   }
+  let has_all = query.is_some();
+  if let Some(query) = query {
+    items.push(all_item(query));
+  }
   Built {
     items,
     local: local_len,
     mode: Mode::Search(state),
+    has_all,
+  }
+}
+
+/// What a pasted link opens: a playlist, album, artist or show opens its page; a track its album's
+/// page once the engine has named the album (`Go::Track`); an episode plays, because no page of
+/// its own (and no lookup of its show) exists in the window.
+pub fn link_go(link: &Link) -> Go {
+  let page = |make: fn(Target) -> Page, id: String| {
+    Go::Open(make(Target {
+      id,
+      title: String::new(),
+      sub: String::new(),
+      image_url: None,
+    }))
+  };
+  match link.kind {
+    LinkKind::Playlist => page(Page::Playlist, link.uri()),
+    LinkKind::Album => page(Page::Album, link.id.clone()),
+    LinkKind::Artist => page(Page::Artist, link.id.clone()),
+    LinkKind::Show => page(Page::Podcast, link.id.clone()),
+    LinkKind::Track => Go::Track(link.uri()),
+    LinkKind::Episode => Go::Command(Command::act(Action::PlayUris {
+      uris: vec![link.uri()],
+      offset: None,
+    })),
   }
 }
 
@@ -680,10 +758,13 @@ pub fn build_with(view: &Snapshot, text: &str, silent: bool) -> Built {
 pub fn activate(item: &Item, how: How) -> Vec<Go> {
   match (&item.what, how) {
     (What::Cmd(cmd), _) => vec![Go::Run(*cmd)],
+    (What::Link(_) | What::All(_), How::Queue) => Vec::new(),
+    (What::Link(link), _) => vec![link_go(link)],
+    (What::All(query), _) => vec![Go::Open(Page::Search(query.clone()))],
     // The mock queues a collection's first three tracks; the list is not at hand here, so
     // Shift+Enter on a collection does nothing.
     (What::Page(_), How::Queue) => Vec::new(),
-    (What::Page(page), How::Open) => vec![Go::Open(page.clone())],
+    (What::Page(page), How::Open | How::All) => vec![Go::Open(page.clone())],
     (What::Page(page), How::Enter) => match context_uri(page) {
       Some(uri) => vec![Go::Command(Command::act(Action::PlayContext {
         uri,
@@ -694,7 +775,7 @@ pub fn activate(item: &Item, how: How) -> Vec<Go> {
     (What::Track(track), How::Queue) => {
       vec![Go::Command(Command::act(Action::QueueTrack(track.clone())))]
     }
-    (What::Track(track), How::Open) => match album_page(track) {
+    (What::Track(track), How::Open | How::All) => match album_page(track) {
       Some(page) => vec![Go::Open(page)],
       None => play(track).into_iter().collect(),
     },
@@ -714,7 +795,8 @@ fn context_uri(page: &Page) -> Option<String> {
     | Page::LikedSongs
     | Page::Lyrics
     | Page::Visualizer
-    | Page::Party => None,
+    | Page::Party
+    | Page::Search(_) => None,
   }
 }
 
@@ -781,6 +863,8 @@ struct Intent {
   choose: Option<How>,
   escape: bool,
 }
+// Ctrl+Enter is `How::All`: it is read before Shift+Enter and Enter, which a Ctrl press would
+// otherwise also match.
 
 fn take_keys(ctx: &Context) -> Intent {
   ctx.input_mut(|input| {
@@ -791,8 +875,10 @@ fn take_keys(ctx: &Context) -> Intent {
     if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
       intent.delta -= 1;
     }
-    // Shift is asked first: a plain pattern also matches a key with Shift held.
-    if input.consume_key(Modifiers::SHIFT, Key::Enter) {
+    // Ctrl first, then Shift: a plain pattern also matches a key with a modifier held.
+    if input.consume_key(Modifiers::COMMAND, Key::Enter) {
+      intent.choose = Some(How::All);
+    } else if input.consume_key(Modifiers::SHIFT, Key::Enter) {
       intent.choose = Some(How::Queue);
     } else if input.consume_key(Modifiers::NONE, Key::Enter) {
       intent.choose = Some(How::Enter);
@@ -911,8 +997,16 @@ pub fn show(
     egui::Popup::close_all(&ctx);
   }
   if let Some((index, how)) = chosen {
+    // Ctrl+Enter opens the search page of what is typed, whichever row is selected; with nothing
+    // to search (a command, a link) it is Enter.
+    let all = (how == How::All)
+      .then(|| query_of(&state.text).map(|query| Go::Open(Page::Search(query.to_owned()))))
+      .flatten();
     if let Some(item) = built.items.get(index) {
-      out.extend(activate(item, how));
+      match all {
+        Some(go) => out.push(go),
+        None => out.extend(activate(item, how)),
+      }
       if how != How::Queue {
         state.text.clear();
         state.open = false;
@@ -1229,7 +1323,13 @@ fn rows(
       }
       list(ui, 0..built.items.len());
     }),
+    Mode::Link => section(ui, |ui| {
+      heading(ui, palette, "Spotify link", None);
+      list(ui, 0..built.items.len());
+    }),
     Mode::Search(remote) => {
+      // The "Show all results" row is the last of the list, under the Spotify section.
+      let end = built.items.len() - usize::from(built.has_all);
       section(ui, |ui| {
         heading(ui, palette, "From your library", Some("cached"));
         if built.local == 0 {
@@ -1247,13 +1347,16 @@ fn rows(
             shimmer(ui, palette, 0.7);
           }
           Remote::Silent => message(ui, palette, "No more results on Spotify.", 10.0),
-          Remote::Done if built.items.len() == built.local => {
+          Remote::Done if end == built.local => {
             message(ui, palette, "No more results on Spotify.", 10.0)
           }
           Remote::Done => {}
         }
-        list(ui, built.local..built.items.len());
+        list(ui, built.local..end);
       });
+      if built.has_all {
+        section(ui, |ui| list(ui, end..built.items.len()));
+      }
     }
   }
 }
@@ -1349,10 +1452,12 @@ fn result_row(
 fn footer(ui: &mut Ui, palette: &Palette, mode: &Mode) {
   let hints: &[(&str, &str)] = match mode {
     Mode::Commands => &[("Enter", "run"), ("Esc", "close")],
+    Mode::Link => &[("Enter", "open"), ("Esc", "close")],
     Mode::Search(_) => &[
       ("Enter", "play"),
       ("Shift+Enter", "add to queue"),
       ("Tab", "open"),
+      ("Ctrl+Enter", "all results"),
       ("Esc", "close"),
     ],
   };
@@ -1368,8 +1473,13 @@ fn footer(ui: &mut Ui, palette: &Palette, mode: &Mode) {
     .inner_margin(Margin::symmetric(14, 8));
   let shown = frame.show(ui, |ui| {
     ui.set_width(width - 28.0);
-    // Four hints need about 400 px; a narrower box lays them out two to a line.
-    let per_line = if width < 420.0 { 2 } else { hints.len() };
+    // Four hints need about 400 px, five about 520; a narrower box lays them out in lines of
+    // two or three.
+    let per_line = match width {
+      w if w < 420.0 => 2,
+      w if w < 560.0 => 3,
+      _ => hints.len(),
+    };
     ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
     for line in hints.chunks(per_line) {
       ui.horizontal(|ui| {
@@ -1519,7 +1629,7 @@ mod tests {
     let shown = build(&view, "found");
     assert_eq!(shown.mode, Mode::Search(Remote::Done));
     assert_eq!(
-      titles(&shown.items[shown.local..]),
+      titles(&shown.items[shown.local..shown.items.len() - 1]),
       vec![
         "Found Track",
         "Found Album",
@@ -1527,6 +1637,12 @@ mod tests {
         "Found Playlist",
         "Found Show"
       ]
+    );
+    // The last row opens the search page.
+    assert!(shown.has_all);
+    assert_eq!(
+      shown.items.last().map(|item| &item.what),
+      Some(&What::All("found".into()))
     );
     // The user typed on: the old answer is not shown under the new query.
     let newer = build(&view, "found it");
@@ -1857,7 +1973,11 @@ mod tests {
     assert_eq!(rig.state.text, "road");
     assert_eq!(
       titles(&build(&rig.view, &rig.state.text).items),
-      vec!["Road Trip Mix", "Road Stories"]
+      vec![
+        "Road Trip Mix",
+        "Road Stories",
+        "Show all results for “road”"
+      ]
     );
     // Not yet: the pause has not passed.
     rig.time += DELAY / 2.0;
@@ -1943,7 +2063,11 @@ mod tests {
     rig.frame(vec![press(Key::ArrowDown, Modifiers::NONE)]);
     assert_eq!(rig.state.selected, 1);
     rig.frame(vec![press(Key::ArrowDown, Modifiers::NONE)]);
-    assert_eq!(rig.state.selected, 1, "stops on the last row");
+    assert_eq!(rig.state.selected, 2, "the show-all row is the last");
+    rig.frame(vec![press(Key::ArrowDown, Modifiers::NONE)]);
+    assert_eq!(rig.state.selected, 2, "stops on the last row");
+    rig.frame(vec![press(Key::ArrowUp, Modifiers::NONE)]);
+    assert_eq!(rig.state.selected, 1);
     rig.frame(vec![press(Key::ArrowUp, Modifiers::NONE)]);
     assert_eq!(rig.state.selected, 0);
     let out = rig.frame(vec![press(Key::Enter, Modifiers::NONE)]);
@@ -1956,6 +2080,78 @@ mod tests {
     );
     assert!(rig.state.text.is_empty());
     assert!(!rig.state.is_open());
+  }
+
+  const LINK: &str = "https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC?si=x";
+
+  #[test]
+  fn a_pasted_link_shows_one_open_row_and_asks_spotify_nothing() {
+    let view = library_view();
+    let built = build(&view, LINK);
+    assert_eq!(built.mode, Mode::Link);
+    assert_eq!(titles(&built.items), vec!["Open album"]);
+    assert_eq!(built.items[0].sub, "spotify:album:4uLU6hMCjMI75M1A2tKUQC");
+    assert_eq!(query_of(LINK), None);
+    assert_eq!(query_of("daft punk"), Some("daft punk"));
+    let mut rig = Rig::new(library_view());
+    rig.focus();
+    let sent = rig.type_text(LINK);
+    assert!(sent.is_empty());
+    rig.time += DELAY * 3.0;
+    assert!(rig.frame(vec![]).is_empty(), "no Spotify search for a link");
+  }
+
+  #[test]
+  fn enter_on_a_link_opens_its_page_or_track_or_plays_its_episode_and_closes_the_box() {
+    let id = "4uLU6hMCjMI75M1A2tKUQC";
+    let go = |text: &str| {
+      let mut rig = Rig::new(library_view());
+      rig.focus();
+      rig.type_text(text);
+      let out = rig.frame(vec![press(Key::Enter, Modifiers::NONE)]);
+      assert!(rig.state.text.is_empty() && !rig.state.is_open(), "{text}");
+      out
+    };
+    let out = go(&format!("https://open.spotify.com/album/{id}"));
+    assert!(
+      matches!(out.as_slice(), [Go::Open(Page::Album(t))] if t.id == id),
+      "{out:?}"
+    );
+    let out = go(&format!("spotify:artist:{id}"));
+    assert!(matches!(out.as_slice(), [Go::Open(Page::Artist(t))] if t.id == id));
+    let out = go(&format!("spotify:user:me:playlist:{id}"));
+    let want = format!("spotify:playlist:{id}");
+    assert!(matches!(out.as_slice(), [Go::Open(Page::Playlist(t))] if t.id == want));
+    let out = go(&format!("open.spotify.com/show/{id}"));
+    assert!(matches!(out.as_slice(), [Go::Open(Page::Podcast(t))] if t.id == id));
+    let out = go(&format!("spotify:track:{id}"));
+    assert!(matches!(out.as_slice(), [Go::Track(uri)] if *uri == format!("spotify:track:{id}")));
+    let out = go(&format!("spotify:episode:{id}"));
+    assert!(matches!(out.as_slice(), [Go::Command(Command::Act(action))]
+        if matches!(&**action, Action::PlayUris { uris, .. } if uris == &[format!("spotify:episode:{id}")])));
+  }
+
+  #[test]
+  fn ctrl_enter_opens_the_search_page_whatever_row_is_selected_and_enter_on_the_last_row_does_too()
+  {
+    let mut rig = Rig::new(library_view());
+    rig.focus();
+    rig.type_text("  road ");
+    let out = rig.frame(vec![press(Key::Enter, Modifiers::COMMAND)]);
+    assert_eq!(out, vec![Go::Open(Page::Search("road".into()))]);
+    assert!(rig.state.text.is_empty() && !rig.state.is_open());
+    // Enter on the "Show all" row (the last) does the same; Enter on a hit still plays it.
+    rig.focus();
+    rig.type_text("road");
+    rig.frame(vec![press(Key::ArrowDown, Modifiers::NONE)]);
+    rig.frame(vec![press(Key::ArrowDown, Modifiers::NONE)]);
+    let out = rig.frame(vec![press(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(out, vec![Go::Open(Page::Search("road".into()))]);
+    // In command mode there is nothing to search: Ctrl+Enter runs the selected command.
+    rig.focus();
+    rig.type_text(">next");
+    let out = rig.frame(vec![press(Key::Enter, Modifiers::COMMAND)]);
+    assert!(matches!(out.as_slice(), [Go::Run(Cmd::Next)]), "{out:?}");
   }
 
   #[test]

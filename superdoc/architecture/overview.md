@@ -132,6 +132,7 @@ The feature indices are [features/pages/README.md](../features/pages/README.md) 
 | `pages/table.rs` | The track table | [track-table](../features/pages/track-table.md) |
 | `menu/` | Track-row context menu (`mod.rs` decides entries, `draw.rs` paints) | [context-menu](../features/pages/context-menu.md) |
 | `pages/omni.rs` | Search and command box | [omnibox](../features/pages/omnibox.md) |
+| `pages/search.rs`, `spotify_link.rs` | The search page (tabs, deep-search lists) and the pure Spotify link parser the omnibox uses | [search](../features/pages/search.md), [omnibox](../features/pages/omnibox.md) |
 | `pages/strip.rs` | Top strip: back/forward, tabs, sync indicator | [strip](../features/pages/strip.md) |
 | `pages/lyrics/` | Lyrics page (`backdrop`, `layout`, `stack`, `sync`, `timing`) | [lyrics](../features/pages/lyrics.md) |
 | `pages/visualizer/`, `viz.rs` | Visualizer page (`glow`) and the capture and smoothing numbers | [visualizer](../features/pages/visualizer.md) |

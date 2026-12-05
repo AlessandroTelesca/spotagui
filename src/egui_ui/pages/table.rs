@@ -1175,6 +1175,7 @@ pub fn menu_of(view: &CollectionView, index: usize, liked: bool) -> Option<(Subj
     Subject::of_track(view.tracks.get(index)?, liked)
   };
   let place = match view.kind {
+    _ if view.from_search => Place::Search,
     Kind::Playlist => Place::Playlist {
       uri: view.key.clone(),
       editable: view.editable,

@@ -643,6 +643,11 @@ async fn serve_until_quit(
           egui_ui::link::run_call(&mut app, call);
           publisher.publish(&app, Instant::now());
         }
+        Some(Inbound::SearchPage { query, kind, offset }) => {
+          let mut app = app.lock().await;
+          app.request_search_page(&query, kind, offset);
+          publisher.publish(&app, Instant::now());
+        }
         Some(Inbound::DismissError) => {
           let mut app = app.lock().await;
           app.clear_api_error();

@@ -29,6 +29,7 @@ appending. This file stays in context for the whole session.
 - **now column** — the left column (`now/`): big cover, title block, Queue | History tabs and lists.
 - **player bar** — the bottom bar (`bar/`, 88 points high): now playing, transport and scrubber, volume and device.
 - **small layout** — the "MP3 player" layout (`layout.rs:Form::Small`), one column with two screens: Player and Content (`shell.rs:Screen`).
+- **search page** — `Page::Search(query)` (`pages/search.rs`): the full results of a query in tabs, opened from the omnibox. See `superdoc/features/pages/search.md`.
 - **omnibox** — the search and command box (`pages/omni.rs`); a leading `>` lists commands.
 - **mosaic** — the synthetic 2x2 cover of a playlist with no picture, from its first four track covers (`cache/mosaic.rs`).
 - **backfill** — the paced background lookup of mosaic covers for image-less playlists (`cache/backfill.rs`).
