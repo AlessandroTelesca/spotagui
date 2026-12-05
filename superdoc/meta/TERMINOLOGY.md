@@ -40,3 +40,4 @@ appending. This file stays in context for the whole session.
 - **own queue** — App::native_queue as the master copy of the queued tracks; its leading Spotify tracks are pushed into Spotify's/Soloist's Connect queue, which is only the transport. See src/infra/queue/AGENTS.md.
 - **party** — the engine's listening party (host or join with a code); the window only shows it (`pages/party.rs`).
 - **offline / demo mode** — `spotagui --offline`: the window with no engine and invented data (`offline.rs`, `demo.rs`). See `superdoc/architecture/building-and-testing.md`.
+- **context switch** — a pending "play this playlist/album next": the playing track and own queue finish, then it starts (`core/app/context_switch.rs`). See `superdoc/features/pages/card-menu.md`.

@@ -184,6 +184,10 @@ pub struct QueueView {
   /// Empty when nothing was hidden (a view from before this field, or the demo): the shown place.
   #[serde(default)]
   pub origin: Vec<usize>,
+  /// The context that starts once the playing track and the own queue are done: uri and name
+  /// (`App::pending_context_switch`).
+  #[serde(default)]
+  pub switch: Option<(String, String)>,
 }
 
 impl QueueView {
@@ -356,6 +360,22 @@ pub struct LibraryView {
   pub played: std::collections::HashMap<String, u64>,
 }
 
+/// Each playlist once: a root-level entry whose playlist also has a row in a folder is the
+/// pinned copy and is dropped; any other repeat of a uri keeps its first place.
+fn unique_paths<'a>(paths: Vec<(&'a Card, Vec<&'a str>)>) -> Vec<(&'a Card, Vec<&'a str>)> {
+  let in_folder: std::collections::HashSet<&str> = paths
+    .iter()
+    .filter(|(_, path)| !path.is_empty())
+    .map(|(card, _)| card.uri.as_str())
+    .collect();
+  let mut seen = std::collections::HashSet::new();
+  paths
+    .into_iter()
+    .filter(|(card, path)| !(path.is_empty() && in_folder.contains(card.uri.as_str())))
+    .filter(|(card, _)| seen.insert(card.uri.as_str()))
+    .collect()
+}
+
 impl LibraryView {
   /// Every playlist card with the names of the folders it sits in, outermost first.
   pub fn playlist_paths(&self) -> Vec<(&Card, Vec<&str>)> {
@@ -377,6 +397,13 @@ impl LibraryView {
     let mut out = Vec::new();
     walk(&self.playlists, &mut Vec::new(), &mut out);
     out
+  }
+
+  /// [`Self::playlist_paths`] with each playlist once, for a picker. The tree holds a pinned
+  /// playlist twice when it sits in a folder: the pinned copy at the top of the root and the
+  /// folder's own row. The pinned copy goes; the row at its normal place stays.
+  pub fn playlist_paths_unique(&self) -> Vec<(&Card, Vec<&str>)> {
+    unique_paths(self.playlist_paths())
   }
 
   /// Every playlist card, folders flattened (the Home shelf and the open-page lookup).
@@ -1056,6 +1083,42 @@ pub const PLAYHEAD_REPAINT: Duration = Duration::from_millis(500);
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn playlist_card(uri: &str) -> Card {
+    Card {
+      kind: CardKind::Playlist,
+      uri: uri.into(),
+      name: uri.into(),
+      sub: String::new(),
+      image_url: None,
+      pinned: false,
+    }
+  }
+
+  #[test]
+  fn a_pinned_playlist_in_a_folder_is_listed_once_at_its_folder_place() {
+    let (a, b, c) = (playlist_card("a"), playlist_card("b"), playlist_card("c"));
+    let paths = vec![
+      (&b, vec![]),
+      (&a, vec![]),
+      (&b, vec!["Folder"]),
+      (&c, vec!["Folder"]),
+    ];
+    let unique = unique_paths(paths);
+    let order: Vec<(&str, usize)> = unique
+      .iter()
+      .map(|(card, path)| (card.uri.as_str(), path.len()))
+      .collect();
+    assert_eq!(order, [("a", 0), ("b", 1), ("c", 1)]);
+  }
+
+  #[test]
+  fn a_pinned_root_playlist_stays_and_a_plain_repeat_keeps_its_first_place() {
+    let (a, b) = (playlist_card("a"), playlist_card("b"));
+    let unique = unique_paths(vec![(&a, vec![]), (&b, vec![]), (&a, vec![])]);
+    let order: Vec<&str> = unique.iter().map(|(card, _)| card.uri.as_str()).collect();
+    assert_eq!(order, ["a", "b"]);
+  }
 
   fn at(ms: u64, base: Instant) -> Position {
     Position::new(ms, base)

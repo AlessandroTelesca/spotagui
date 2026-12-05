@@ -1,3 +1,4 @@
+use super::context_switch;
 use super::*;
 use crate::core::queue_plan::{self, Fix, Started};
 
@@ -101,6 +102,7 @@ impl App {
       .is_some_and(|until| until > Instant::now());
     self.queue_push_retries = 0;
     let queued = self.delegated_queue_uris();
+    let queue_was_empty = self.native_queue.is_empty();
     match queue_plan::check_started(&queued, uri, muted) {
       Started::Nothing => {}
       Started::Pop(at) => {
@@ -125,6 +127,14 @@ impl App {
           self.start_queue_head(uri);
         }
       }
+    }
+    if context_switch::fires(
+      self.context_switch.is_some(),
+      queue_was_empty,
+      muted,
+      was_playing,
+    ) {
+      self.start_pending_context_switch();
     }
   }
 
@@ -156,7 +166,10 @@ impl App {
       .unwrap_or_default();
     let uris = queue_plan::correction_uris(&queued[..1], &continuation);
     self.queue_start_muted_until = Some(Instant::now() + START_MUTE);
+    // Our own start is no hand-made one: it must not cancel a pending context switch.
+    let pending = self.context_switch.take();
     self.dispatch(IoEvent::StartPlayback(None, Some(uris), Some(0)));
+    self.context_switch = pending;
     // The cluster's queue is dropped by the new context: push the rest again once it settles.
     self.queue_push_pending = true;
   }
@@ -238,6 +251,13 @@ impl App {
       | IoEvent::ResumeSpotifyContext(..) => true,
       _ => false,
     };
+    // Playing something else by hand drops the switch (`PlayQueueEntry` and previous stay in the
+    // context, so they keep it).
+    if matches!(event, IoEvent::StartPlayback(context, uris, _) if context.is_some() || uris.is_some())
+      || matches!(event, IoEvent::ResumeSpotifyContext(..))
+    {
+      self.cancel_context_switch();
+    }
     if starts && self.queue_delegation {
       self.queue_start_muted_until = Some(Instant::now() + START_MUTE);
     }

@@ -10,3 +10,9 @@ The right-click menu of every cover card (Home, Library, search, the left column
 - Not built: "Go to song radio / artist radio": the engine's answer lands in the terminal's recommendations table and the window has no page for it. Albums and playlists have no "Add to queue" or "Play next" on a card (not cheap: a card has no tracks loaded; the collection page's More popup has both): the queue actions take tracks, and a card has none loaded.
 
 Tests: `card_menu.rs` (lines per kind and state, labels, shuffle-play commands, folder list and move command), `edit.rs` (`move_node`).
+
+## Switch context
+
+"Switch context to playlist" / "...to album" sits after Shuffle play on a playlist or album card while a Spotify context plays and the card is not that context (`Facts::switchable`, from `playlist_manage::playing_context`). It sends `Call::SwitchContext` (`App::request_context_switch`): the playing track and the own queue finish first, then the card's context starts from its first track at the next track boundary (`src/core/app/context_switch.rs`). A second request replaces the first; playing anything else by hand cancels it. The Queue tab shows it as "Then: NAME" with a Cancel (`now/lists.rs:switch_heading`; `QueueView::switch`).
+
+*Why:* "When im in a playlist, i should be able to right click another playlist and then 'Switch context to playlist', which switches to the other playlist, while letting the current song and queue finish before." (user, 2026-12-05). The start is a plain context start at the first boundary where the old continuation would play, so the old continuation's first moment is cut (the trade-off of the own queue's corrective start); Spotify's player cannot swap only the continuation.

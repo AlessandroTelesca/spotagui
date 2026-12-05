@@ -1270,6 +1270,9 @@ fn queue_view(app: &App) -> QueueView {
     manual,
     loaded: app.queue.is_some(),
     editable: app.spotify_queue_is_editable(),
+    switch: app
+      .pending_context_switch()
+      .map(|switch| (switch.uri.clone(), switch.name.clone())),
   }
 }
 

@@ -574,7 +574,7 @@ fn playlists(
     .max_height(LIST_HEIGHT)
     .auto_shrink([true, true])
     .show(ui, |ui| {
-      for (card, folders) in env.library.playlist_paths() {
+      for (card, folders) in env.library.playlist_paths_unique() {
         let wanted = env.library.editable.contains(&card.uri)
           && Some(card.uri.as_str()) != own
           && filter_matches(&terms, &card.name, &folders);
