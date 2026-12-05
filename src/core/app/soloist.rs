@@ -7,6 +7,56 @@ impl App {
     self.soloist_link.clone()
   }
 
+  /// The volume asked of Soloist and not yet settled.
+  pub(crate) fn soloist_volume_hold(&self) -> Option<u8> {
+    self
+      .soloist_link
+      .as_ref()
+      .and_then(|link| link.volume_hold())
+  }
+
+  /// A volume change while Soloist is the target: held as the current volume at once, sent to
+  /// its socket from here (the link rate-limits; the pump and the tick are skipped), and
+  /// published to MPRIS and the window without waiting for Soloist's echo. False when Soloist
+  /// is not the target.
+  pub(crate) fn hold_soloist_volume(&mut self, volume: u8) -> bool {
+    if !self.soloist_is_target() {
+      return false;
+    }
+    let Some(link) = self.soloist_link.clone() else {
+      return false;
+    };
+    let volume = volume.min(100);
+    link.set_volume(volume);
+    self.runtime_state.volume_percent = volume;
+    self.schedule_state_save(PersistedRuntimeState::volume_percent(volume));
+    self.pending_volume = None;
+    self.last_dispatched_volume = None;
+    #[cfg(all(feature = "mpris", target_os = "linux"))]
+    if let Some(ref mpris) = self.mpris_manager {
+      mpris.set_volume(volume);
+    }
+    self.display_revisions.bump(DisplayDomain::Playback);
+    true
+  }
+
+  /// Once per tick: a settled volume request ends its hold, and a change made elsewhere that the
+  /// hold kept back is taken in.
+  pub(crate) fn settle_soloist_volume(&mut self) {
+    let Some(link) = self.soloist_link.clone() else {
+      return;
+    };
+    if !link.settle_volume() {
+      return;
+    }
+    if let Some(volume) = link.snapshot().volume {
+      self.runtime_state.volume_percent = volume;
+      self.schedule_state_save(PersistedRuntimeState::volume_percent(volume));
+    }
+    self.overlay_soloist_snapshot(false);
+    self.display_revisions.bump(DisplayDomain::Playback);
+  }
+
   pub(crate) fn is_current_soloist(&self, link: &Arc<crate::infra::soloist::SoloistLink>) -> bool {
     self
       .soloist_link

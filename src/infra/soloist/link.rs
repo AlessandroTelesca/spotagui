@@ -102,8 +102,86 @@ impl StreamQuality {
 }
 
 const VOLUME_WINDOW: Duration = Duration::from_millis(150);
-/// How long a volume echo that differs from the last request is ignored.
+/// How long a volume echo that differs from the last request is ignored, and how long the last
+/// request is held as the current volume.
 const VOLUME_ECHO: Duration = Duration::from_secs(1);
+
+/// What a Soloist volume echo does to the volume the app shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchoVerdict {
+  /// Take it into the snapshot.
+  Apply,
+  /// A pending request outranks it.
+  Ignore,
+}
+
+/// The volume spotagui asked of Soloist and has not seen settle: the value the app holds as the
+/// current volume (so nothing waits for Soloist's confirmation), the values sent in the same
+/// stretch, and a differing echo kept back until the request settles.
+#[derive(Debug, Default)]
+pub struct VolumeEcho {
+  wanted: Option<(u8, Instant)>,
+  sent: Vec<u8>,
+  held: Option<u8>,
+}
+
+impl VolumeEcho {
+  /// A volume was requested at `now`: it is the current volume from here on.
+  pub fn request(&mut self, volume: u8, now: Instant) {
+    self.wanted = Some((volume, now));
+    self.held = None;
+    if self.sent.len() >= 32 {
+      self.sent.remove(0);
+    }
+    self.sent.push(volume);
+  }
+
+  /// The requested volume while it is pending: the one to show and to step volume keys from.
+  pub fn hold(&self, now: Instant) -> Option<u8> {
+    self
+      .wanted
+      .filter(|(_, at)| now.saturating_duration_since(*at) < VOLUME_ECHO)
+      .map(|(volume, _)| volume)
+  }
+
+  /// Soloist reported `echo`. The last request's own value settles it; another value within the
+  /// window is an older request of ours or someone else's: it is ignored, and kept back to win
+  /// at [`settle`](Self::settle) unless it is one of ours.
+  pub fn echo(&mut self, echo: u8, now: Instant) -> EchoVerdict {
+    match self.wanted {
+      Some((want, _)) if want == echo => {
+        self.clear();
+        EchoVerdict::Apply
+      }
+      Some((_, at)) if now.saturating_duration_since(at) < VOLUME_ECHO => {
+        self.held = (!self.sent.contains(&echo)).then_some(echo);
+        EchoVerdict::Ignore
+      }
+      _ => {
+        self.clear();
+        EchoVerdict::Apply
+      }
+    }
+  }
+
+  /// Once the window has passed: ends the hold and returns the echo kept back (a change made
+  /// elsewhere), if any. `None` while the request is still pending or when nothing was pending.
+  pub fn settle(&mut self, now: Instant) -> Option<Option<u8>> {
+    let (_, at) = self.wanted?;
+    if now.saturating_duration_since(at) < VOLUME_ECHO {
+      return None;
+    }
+    let held = self.held.take();
+    self.clear();
+    Some(held)
+  }
+
+  fn clear(&mut self) {
+    self.wanted = None;
+    self.held = None;
+    self.sent.clear();
+  }
+}
 
 /// At most one volume send per window; the latest value wins.
 #[derive(Debug, Default)]
@@ -160,7 +238,7 @@ pub struct SoloistLink {
   device_id: String,
   commands: UnboundedSender<QueuedCommand>,
   state: Mutex<LinkState>,
-  wanted_volume: Mutex<Option<(u8, Instant)>>,
+  volume_echo: Mutex<VolumeEcho>,
   quality: Mutex<Option<StreamQuality>>,
 }
 
@@ -170,7 +248,7 @@ impl SoloistLink {
       device_id,
       commands,
       state: Mutex::new(LinkState::default()),
-      wanted_volume: Mutex::new(None),
+      volume_echo: Mutex::new(VolumeEcho::default()),
       quality: Mutex::new(None),
     }
   }
@@ -235,20 +313,43 @@ impl SoloistLink {
   }
 
   pub fn set_volume(&self, volume: u8) {
-    if let Ok(mut wanted) = self.wanted_volume.lock() {
-      *wanted = Some((volume, Instant::now()));
+    if let Ok(mut echo) = self.volume_echo.lock() {
+      echo.request(volume, Instant::now());
     }
     self.send(Command::SetVolume(volume));
+  }
+
+  /// The volume asked of Soloist and not yet settled: the app's current volume, ahead of what
+  /// Soloist last reported.
+  pub fn volume_hold(&self) -> Option<u8> {
+    self.volume_echo.lock().ok()?.hold(Instant::now())
+  }
+
+  /// Ends a settled volume request and takes in the change made elsewhere that its window held
+  /// back. True when the hold ended (the shown volume may have changed).
+  pub fn settle_volume(&self) -> bool {
+    let settled = self
+      .volume_echo
+      .lock()
+      .ok()
+      .and_then(|mut echo| echo.settle(Instant::now()));
+    let Some(held) = settled else {
+      return false;
+    };
+    if let Some(volume) = held {
+      if let Ok(mut state) = self.state.lock() {
+        state.snapshot.apply(&Event::Volume(volume));
+      }
+    }
+    true
   }
 
   /// Fold an event into the snapshot; a stale volume echo during a held key is dropped.
   pub fn apply(&self, event: &Event) {
     if let Event::Volume(volume) = event {
-      if let Ok(mut wanted) = self.wanted_volume.lock() {
-        match *wanted {
-          Some((want, _)) if want == *volume => *wanted = None,
-          Some((_, at)) if at.elapsed() < VOLUME_ECHO => return,
-          _ => *wanted = None,
+      if let Ok(mut echo) = self.volume_echo.lock() {
+        if echo.echo(*volume, Instant::now()) == EchoVerdict::Ignore {
+          return;
         }
       }
     }
@@ -313,6 +414,85 @@ mod tests {
     assert_eq!(link.snapshot().volume, Some(40));
     link.apply(&Event::Volume(30));
     assert_eq!(link.snapshot().volume, Some(30));
+  }
+
+  fn at(base: Instant, ms: u64) -> Instant {
+    base + Duration::from_millis(ms)
+  }
+
+  #[test]
+  fn a_requested_volume_is_the_current_one_at_once_and_until_it_settles() {
+    let t = Instant::now();
+    let mut echo = VolumeEcho::default();
+    assert_eq!(echo.hold(t), None);
+    echo.request(40, t);
+    assert_eq!(echo.hold(at(t, 0)), Some(40));
+    assert_eq!(echo.hold(at(t, 900)), Some(40));
+    assert_eq!(echo.hold(at(t, 1000)), None);
+  }
+
+  #[test]
+  fn an_echo_of_an_older_value_is_ignored_while_a_change_is_pending() {
+    let t = Instant::now();
+    let mut echo = VolumeEcho::default();
+    echo.request(30, t);
+    echo.request(50, at(t, 100));
+    assert_eq!(echo.echo(30, at(t, 200)), EchoVerdict::Ignore);
+    assert_eq!(echo.hold(at(t, 200)), Some(50));
+    assert_eq!(echo.echo(50, at(t, 300)), EchoVerdict::Apply);
+    assert_eq!(echo.hold(at(t, 300)), None);
+  }
+
+  #[test]
+  fn a_change_made_elsewhere_wins_once_the_request_settles() {
+    let t = Instant::now();
+    let mut echo = VolumeEcho::default();
+    echo.request(50, t);
+    assert_eq!(echo.echo(65, at(t, 200)), EchoVerdict::Ignore);
+    assert_eq!(echo.settle(at(t, 500)), None);
+    assert_eq!(echo.settle(at(t, 1000)), Some(Some(65)));
+    assert_eq!(echo.hold(at(t, 1000)), None);
+    assert_eq!(echo.settle(at(t, 2000)), None);
+  }
+
+  #[test]
+  fn an_older_value_of_ours_is_never_taken_as_a_change_made_elsewhere() {
+    let t = Instant::now();
+    let mut echo = VolumeEcho::default();
+    echo.request(30, t);
+    echo.request(50, at(t, 100));
+    assert_eq!(echo.echo(30, at(t, 200)), EchoVerdict::Ignore);
+    assert_eq!(echo.settle(at(t, 1100)), Some(None));
+  }
+
+  #[test]
+  fn a_new_request_drops_an_echo_kept_back_from_before_it() {
+    let t = Instant::now();
+    let mut echo = VolumeEcho::default();
+    echo.request(50, t);
+    echo.echo(65, at(t, 100));
+    echo.request(55, at(t, 200));
+    assert_eq!(echo.settle(at(t, 1300)), Some(None));
+  }
+
+  #[test]
+  fn an_echo_after_the_window_is_taken() {
+    let t = Instant::now();
+    let mut echo = VolumeEcho::default();
+    echo.request(50, t);
+    assert_eq!(echo.echo(20, at(t, 1500)), EchoVerdict::Apply);
+  }
+
+  #[test]
+  fn the_link_holds_the_requested_volume_and_keeps_an_older_echo_out_of_the_snapshot() {
+    let (link, _rx) = SoloistLink::test_pair("dev");
+    link.apply(&Event::Volume(20));
+    link.set_volume(50);
+    assert_eq!(link.volume_hold(), Some(50));
+    link.apply(&Event::Volume(20));
+    link.apply(&Event::Volume(65));
+    assert_eq!(link.snapshot().volume, Some(20));
+    assert!(!link.settle_volume());
   }
 
   #[test]
