@@ -226,7 +226,7 @@ pub fn playlist_row(
     _ => Check::Off,
   };
   let tip = match mark {
-    Mark::All => "Already in it: click to take it out",
+    Mark::All => "Already in it: click adds another copy, Ctrl+click takes it out",
     Mark::Some => "Some of them are in it: click adds the rest",
     _ => "",
   };
@@ -237,23 +237,35 @@ pub fn playlist_row(
     response.on_hover_text(tip)
   };
   response.clicked().then(|| {
+    let ctrl = ui.input(|input| input.modifiers.command);
     let missing = tracks
       .iter()
       .filter(|track| record.and_then(|record| record.contains(uri, track)) != Some(true))
       .cloned()
       .collect();
-    pick_for(mark, uri, name, missing)
+    pick_for(mark, (uri, name), tracks, missing, ctrl)
   })
 }
 
 /// What a playlist's check mark does when clicked, given what the record knows of it for the
-/// menu's tracks: a playlist that holds them all gives them up, one that holds some gets the
-/// missing ones, any other gets them all.
-pub(super) fn pick_for(mark: Mark, playlist: &str, name: &str, missing: Vec<String>) -> Act {
+/// menu's tracks (`all`): a playlist that holds them all gets them again on a plain click (Spotify
+/// allows duplicates, and a track played from a playlist is always in it) and gives them up only
+/// on Ctrl+click; one that holds some gets the missing ones, any other gets them all.
+pub(super) fn pick_for(
+  mark: Mark,
+  (playlist, name): (&str, &str),
+  all: &[String],
+  missing: Vec<String>,
+  ctrl: bool,
+) -> Act {
   match mark {
-    Mark::All => Act::RemoveFrom {
+    Mark::All if ctrl => Act::RemoveFrom {
       playlist: playlist.to_owned(),
       name: name.to_owned(),
+    },
+    Mark::All => Act::AddNew {
+      playlist: playlist.to_owned(),
+      uris: all.to_vec(),
     },
     Mark::Some => Act::AddNew {
       playlist: playlist.to_owned(),

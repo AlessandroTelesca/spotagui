@@ -490,10 +490,19 @@ fn removing_group_rows_from_the_queue_skips_the_engines_own_and_goes_last_first(
 }
 
 #[test]
-fn a_checked_playlist_gives_the_track_up_a_partial_one_gets_the_rest_and_any_other_gets_all() {
+fn a_plain_click_on_a_checked_playlist_adds_again_and_only_ctrl_click_takes_the_track_out() {
   use crate::egui_ui::cache::Mark;
-  let pick = |mark| draw::pick_for(mark, "p", "Mix", vec!["t:b".into()]);
-  assert!(matches!(pick(Mark::All), Act::RemoveFrom { .. }));
+  let all = vec!["t:a".to_owned(), "t:b".to_owned()];
+  let pick = |mark, ctrl| draw::pick_for(mark, ("p", "Mix"), &all, vec!["t:b".into()], ctrl);
+  assert_eq!(
+    pick(Mark::All, false),
+    Act::AddNew {
+      playlist: "p".into(),
+      uris: all.clone()
+    }
+  );
+  assert!(matches!(pick(Mark::All, true), Act::RemoveFrom { .. }));
+  let pick = |mark| pick(mark, false);
   assert_eq!(
     pick(Mark::Some),
     Act::AddNew {
