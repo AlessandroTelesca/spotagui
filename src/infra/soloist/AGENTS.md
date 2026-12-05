@@ -31,6 +31,16 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   (slider x cap, `egui_ui/volume.rs`), always: `volume::STREAM_METHOD` is `false`, and the
   runtime never runs the stream controller. `supervisor::spawn` starts Soloist at no more than
   the cap (`stream_gain::start_volume`).
+- A volume change under Soloist is held at once. `App::hold_soloist_volume` (from
+  `queue_api_volume`, so MPRIS `SetVolume`, the window and the keys all pass it) sends
+  `SoloistLink::set_volume` straight to the socket (no pump, no tick), writes the value into
+  `runtime_state` (not the stored context: the gates ratchet counts those reads), tells MPRIS, and `desired_volume()` answers it (`volume_hold`)
+  for 1 s (`VOLUME_ECHO`), ahead of Soloist's last report. `VolumeEcho` (`link.rs`) decides echoes:
+  the last request's own value settles it; a different value inside the window (an older request
+  of ours, or another client) is kept out of the snapshot and, at `settle_volume` (each
+  `flush_pending_volume` tick), taken in only if it is not a value we sent. Why: the volume went
+  through the serial IoEvent pump and the tick-driven latch (`flush_pending_volume`), MPRIS was never told, and
+  `pending_volume` only cleared on a Web API poll, so every surface lagged behind Soloist.
 - `stream_gain.rs` (switched off, kept compiled) applies the cap to Soloist's own sink-input
   instead, because Soloist has no gain. It finds the stream in tiers, the first that finds
   anything wins: the node's own `application.process.id` (`supervisor::child_pid` and its

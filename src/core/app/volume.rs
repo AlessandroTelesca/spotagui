@@ -7,6 +7,11 @@ impl App {
       self.set_status_message(self.strings().status.app.nothing_playing, 4);
       return;
     }
+    // Soloist: the value is the current volume now and goes straight to its socket.
+    #[cfg(feature = "soloist")]
+    if self.hold_soloist_volume(volume) {
+      return;
+    }
     if self.native_parked_here() {
       self.refuse_parked_gesture();
       return;
@@ -27,6 +32,8 @@ impl App {
   }
 
   pub fn flush_pending_volume(&mut self) {
+    #[cfg(feature = "soloist")]
+    self.settle_soloist_volume();
     // Music has its own coalescing state; discard any Spotify volume request.
     if self.apple_music_owns_playback() {
       self.cancel_volume_change();
@@ -73,6 +80,11 @@ impl App {
     // and the Spotify device volume both describe the other player.
     if self.active_decoded_source() {
       return self.runtime_state.volume_percent as u32;
+    }
+    // A volume asked of Soloist is the current one until it settles (its echo may lag or differ).
+    #[cfg(feature = "soloist")]
+    if let Some(held) = self.soloist_volume_hold() {
+      return held.into();
     }
     if let Some(pending) = self.pending_volume {
       return pending as u32;
