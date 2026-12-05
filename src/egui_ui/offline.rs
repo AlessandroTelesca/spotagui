@@ -492,6 +492,51 @@ fn dj_scenario(value: &str) -> super::smartdj::DjView {
   }
 }
 
+/// The search page's request answered from the demo lists: a new query starts the page's lists
+/// over, and the kind gets its next `SEARCH_PAGE` hits (a page of 12) of the demo's 24.
+pub fn echo_search_page(
+  snapshot: &mut Snapshot,
+  query: &str,
+  kind: crate::core::app::SearchKind,
+  offset: usize,
+  _now: Instant,
+) {
+  use crate::core::app::SearchKind;
+  const PAGE: usize = 12;
+  let query = query.trim();
+  let full = demo::search_page_all(query);
+  let page = Arc::make_mut(&mut snapshot.search_page);
+  if page.query.as_deref() != Some(query) {
+    *page = super::model::SearchPageView {
+      query: Some(query.to_owned()),
+      ..Default::default()
+    };
+  }
+  macro_rules! fill {
+    ($field:ident) => {{
+      let list = &mut page.$field;
+      if list.items.len() == offset {
+        list.items = full
+          .$field
+          .items
+          .iter()
+          .take(offset + PAGE)
+          .cloned()
+          .collect();
+        list.total = full.$field.total;
+        list.more = list.items.len() < list.total as usize;
+      }
+    }};
+  }
+  match kind {
+    SearchKind::Track => fill!(tracks),
+    SearchKind::Artist => fill!(artists),
+    SearchKind::Album => fill!(albums),
+    SearchKind::Playlist => fill!(playlists),
+    SearchKind::Show => fill!(shows),
+  }
+}
+
 pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instant) {
   if let super::link::Call::SmartDj(on) = call {
     snapshot.smart_dj = Arc::new(dj_scenario(if *on { "on" } else { "off" }));

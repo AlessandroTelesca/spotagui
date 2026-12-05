@@ -133,6 +133,7 @@ mod queue_suspend;
 mod recap;
 mod route;
 mod scrollable_pages;
+mod search_page;
 mod seek;
 mod session;
 mod settings_apply;
@@ -174,6 +175,7 @@ pub use plugins::*;
 pub use queue::*;
 pub use route::*;
 pub use scrollable_pages::*;
+pub use search_page::*;
 pub use seek::*;
 pub use session::*;
 pub use settings_schema::*;
@@ -450,6 +452,7 @@ pub struct App {
   lyrics_extra: LyricsExtra,
   /// On-demand track details, sound features and playlist-row metadata (additive).
   track_info: TrackInfoState,
+  search_page: SearchPageState,
   pub global_song_count: Option<u64>,
   pub global_song_count_failed: bool,
   // Settings screen state

@@ -238,6 +238,8 @@ pub struct Publisher {
   info_watch: Vec<String>,
   /// What the info view was last built from, so a tick with nothing new builds nothing.
   info_key: Option<InfoKey>,
+  /// The `search_page_revision` the search page's lists were last built at.
+  search_page_revision: Option<u64>,
 }
 
 /// What [`InfoView`] depends on, cheap to compare.
@@ -265,6 +267,7 @@ impl Publisher {
       credits_moved: false,
       info_watch: Vec::new(),
       info_key: None,
+      search_page_revision: None,
       shared,
       pages,
       seen: None,
@@ -428,6 +431,21 @@ impl Publisher {
     self.info_key = None;
   }
 
+  /// The search page's lists, rebuilt only when the engine's `search_page_revision` moved.
+  fn publish_search_page(&mut self, app: &App) {
+    let revision = app.search_page_revision();
+    if self.search_page_revision == Some(revision) {
+      return;
+    }
+    self.search_page_revision = Some(revision);
+    let view = search_page_view(app);
+    if view != *self.shared.snapshot().search_page {
+      self
+        .shared
+        .update(move |snapshot| snapshot.search_page = Arc::new(view));
+    }
+  }
+
   /// The track details, analysis progress and added-on dates, rebuilt only when what they read
   /// moved (the engine's `track_info_revision`, the open playlist, its row count).
   fn publish_info(&mut self, app: &App) {
@@ -481,6 +499,7 @@ impl Publisher {
   pub fn publish(&mut self, app: &App, now: Instant) {
     self.publish_views(app);
     self.publish_info(app);
+    self.publish_search_page(app);
     self.publish_position(app, now);
   }
 
@@ -812,6 +831,30 @@ fn search_view(app: &App) -> SearchView {
     albums: items(&results.albums),
     playlists: items(&results.playlists),
     shows: items(&results.shows),
+  }
+}
+
+/// The engine's deep search lists, as the window shows them.
+fn search_page_view(app: &App) -> super::model::SearchPageView {
+  use super::model::HitList;
+  use crate::core::app::SearchList;
+  fn list<T: Clone>(list: &SearchList<T>) -> HitList<T> {
+    HitList {
+      items: list.items.clone(),
+      total: list.total,
+      loading: list.loading,
+      failed: list.failed,
+      more: list.has_more(),
+    }
+  }
+  let state = app.search_page();
+  super::model::SearchPageView {
+    query: state.query().map(str::to_owned),
+    tracks: list(state.tracks()),
+    artists: list(state.artists()),
+    albums: list(state.albums()),
+    playlists: list(state.playlists()),
+    shows: list(state.shows()),
   }
 }
 

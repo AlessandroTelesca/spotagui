@@ -14,7 +14,7 @@ The top of the content area: two rows above every page. It knows nothing about t
 ## Using it
 
 - Back / Forward: `Go::Back` / `Go::Forward` -> `State::back` / `forward`, each re-running `arrive` (restore snapshot, ask the engine, refresh Home/Library at most once a minute).
-- A tab click opens its page (`Go::Tab`); the omnibox returns `Go::Open(page)`, `Go::Command(..)` or `Go::Run(Cmd)`; the last is queued in `pages::State.asked` and drained by the shell with `take_asked`.
+- A tab click opens its page (`Go::Tab`); the omnibox returns `Go::Open(page)` (also the [search page](search.md)), `Go::Command(..)`, `Go::Run(Cmd)` or `Go::Track(uri)` (a pasted track link: `pages/mod.rs` asks the engine for the track's details and opens its album); the last is queued in `pages::State.asked` and drained by the shell with `take_asked`.
 - A tab whose `page()` is `None` would be dimmed with the tooltip "Comes in a later step"; today all five tabs have pages, so this path is unused.
 
 ## Invariants pinned by tests (`strip.rs` `tests`)

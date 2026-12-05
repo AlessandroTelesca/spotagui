@@ -41,6 +41,8 @@ pub enum Page {
   Visualizer,
   /// The listening party: host one or join one.
   Party,
+  /// The full results of a search: the trimmed query. Never saved as the last page.
+  Search(String),
 }
 
 /// The tabs along the top.
@@ -117,7 +119,17 @@ impl Page {
       | Page::LikedSongs
       | Page::Lyrics
       | Page::Visualizer
-      | Page::Party => None,
+      | Page::Party
+      | Page::Search(_) => None,
+    }
+  }
+
+  /// The page the next start opens when this one is open at exit. A search is only worth keeping
+  /// while it is on screen (asking Spotify at launch for a forgotten query would be a surprise).
+  pub fn remembered(&self) -> Page {
+    match self {
+      Page::Search(_) => Page::Home,
+      other => other.clone(),
     }
   }
 
@@ -139,6 +151,7 @@ impl Page {
       Page::Lyrics => "Lyrics",
       Page::Visualizer => "Visualizer",
       Page::Party => "Party",
+      Page::Search(_) => "Search",
     }
   }
 
@@ -162,7 +175,12 @@ impl Page {
       },
       Page::Podcast(t) => OpenTarget::Show(t.id.clone()),
       Page::LikedSongs => return Some(Action::OpenLibrary(LibraryTarget::LikedSongs)),
-      Page::Home | Page::Library | Page::Lyrics | Page::Visualizer | Page::Party => return None,
+      Page::Home
+      | Page::Library
+      | Page::Lyrics
+      | Page::Visualizer
+      | Page::Party
+      | Page::Search(_) => return None,
     }))
   }
 }
@@ -320,6 +338,19 @@ mod tests {
 
   fn path(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
+  }
+
+  #[test]
+  fn a_search_page_is_never_the_page_the_next_start_opens() {
+    assert_eq!(Page::Search("daft".into()).remembered(), Page::Home);
+    assert_eq!(Page::Library.remembered(), Page::Library);
+    assert_eq!(playlist("a").remembered(), playlist("a"));
+    // Two searches are two pages; the same query is the page that is open.
+    let mut history = History::default();
+    assert!(history.push(Page::Search("a".into())));
+    assert!(!history.push(Page::Search("a".into())));
+    assert!(history.push(Page::Search("b".into())));
+    assert_eq!(history.tab(), Tab::Home);
   }
 
   #[test]

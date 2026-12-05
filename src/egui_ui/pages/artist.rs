@@ -94,7 +94,7 @@ pub fn shelves(view: &CollectionView) -> Vec<Shelf<'_>> {
     .collect()
 }
 
-fn link(ui: &mut Ui, palette: &Palette, text: &str) -> bool {
+pub(super) fn link(ui: &mut Ui, palette: &Palette, text: &str) -> bool {
   let galley = ui
     .painter()
     .layout_no_wrap(text.to_owned(), style::semibold(13.0), palette.text_2);
@@ -109,7 +109,7 @@ fn link(ui: &mut Ui, palette: &Palette, text: &str) -> bool {
 }
 
 /// A shelf's title with "Show all" / "Show less" at the right when it holds more than a row.
-fn shelf_head(ui: &mut Ui, palette: &Palette, title: &str, more: Option<bool>) -> bool {
+pub(super) fn shelf_head(ui: &mut Ui, palette: &Palette, title: &str, more: Option<bool>) -> bool {
   ui.add_space(22.0);
   let mut toggled = false;
   ui.horizontal(|ui| {

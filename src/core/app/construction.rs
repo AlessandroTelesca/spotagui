@@ -144,6 +144,7 @@ impl Default for App {
       lyrics_synced: false,
       lyrics_extra: LyricsExtra::default(),
       track_info: TrackInfoState::default(),
+      search_page: SearchPageState::default(),
       global_song_count: None,
       global_song_count_failed: false,
       // Settings defaults

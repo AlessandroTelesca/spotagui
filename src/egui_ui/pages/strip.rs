@@ -48,6 +48,9 @@ pub enum Go {
   Command(Command),
   /// The search box runs a command of the window.
   Run(Cmd),
+  /// A pasted track link (a track's `spotify:track:` URI): its album's page opens once the
+  /// engine's details of the track name the album.
+  Track(String),
 }
 
 /// What the strip remembers between frames.

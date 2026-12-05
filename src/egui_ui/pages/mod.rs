@@ -15,6 +15,7 @@ pub(crate) mod name_dialog;
 mod omni;
 mod party;
 pub(crate) mod playlist_manage;
+mod search;
 pub mod strip;
 mod table;
 pub(crate) mod track_info;
@@ -34,6 +35,7 @@ use super::link::{Command, Load};
 use super::model::{Card, CardKind, Phase, Snapshot};
 use super::nav::{History, Page, Tab, TabClick, Target};
 use super::style::{self, Palette};
+use super::toast::Notice;
 use crate::core::action::Action;
 use eframe::egui::{
   self, vec2, Align2, Id, Margin, PointerButton, RichText, ScrollArea, Sense, Ui,
@@ -57,6 +59,10 @@ pub struct State {
   viz: visualizer::State,
   party: party::State,
   collection: collection::State,
+  search: search::State,
+  /// A pasted track link waiting for the engine's details of the track to name its album: the
+  /// track's URI and when it was asked.
+  pending_track: Option<(String, Instant)>,
   /// When Home and Library were last asked of the engine.
   refreshed: [Option<Instant>; 2],
   /// Counts openings, so each page fades in once.
@@ -213,6 +219,30 @@ impl State {
     commands
   }
 
+  /// A pasted track link: once the engine's details name the track's album, that album's page
+  /// opens; a track Spotify does not know, or no answer in time, says so in a toast.
+  fn resolve_track(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
+    let Some((uri, asked)) = self.pending_track.clone() else {
+      return Vec::new();
+    };
+    let sorry = |text: &str| vec![Command::Notice(Box::new(Notice::plain(text)))];
+    match track_link_outcome(view.info.details_of(&uri), at.duration_since(asked)) {
+      TrackLink::Wait => Vec::new(),
+      TrackLink::Open(page) => {
+        self.pending_track = None;
+        self.open(page, view, at)
+      }
+      TrackLink::Gone => {
+        self.pending_track = None;
+        sorry("Spotify has no such track.")
+      }
+      TrackLink::TimedOut => {
+        self.pending_track = None;
+        sorry("Spotify did not answer for that track link.")
+      }
+    }
+  }
+
   /// The back button and the mouse's back button.
   pub fn back(&mut self, view: &Snapshot, at: Instant) -> Vec<Command> {
     if self.nav.back() {
@@ -241,6 +271,55 @@ impl State {
   }
 }
 
+/// How long a pasted track link waits for the track's details.
+const TRACK_LINK_WAIT: Duration = Duration::from_secs(12);
+
+/// What a pasted track link comes to.
+#[derive(Debug, PartialEq)]
+enum TrackLink {
+  Wait,
+  Open(Page),
+  Gone,
+  TimedOut,
+}
+
+/// The album page of a track from its details, `Wait` while they are not in, `Gone` when Spotify
+/// does not know the track (or names no album), `TimedOut` after [`TRACK_LINK_WAIT`].
+fn track_link_outcome(
+  details: Option<&crate::core::track_details::TrackDetails>,
+  waited: Duration,
+) -> TrackLink {
+  use crate::core::track_details::AudioStatus;
+  let Some(details) = details else {
+    return if waited >= TRACK_LINK_WAIT {
+      TrackLink::TimedOut
+    } else {
+      TrackLink::Wait
+    };
+  };
+  let album = details.album.as_ref().and_then(|album| {
+    let id = album.uri.as_deref()?.strip_prefix("spotify:album:")?;
+    Some((id.to_owned(), album.name.clone()))
+  });
+  match (album, details.metadata_status) {
+    (Some((id, name)), AudioStatus::Ready) => TrackLink::Open(Page::Album(Target {
+      id,
+      title: name,
+      sub: details
+        .artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", "),
+      image_url: None,
+    })),
+    (None, AudioStatus::Ready | AudioStatus::Missing) => TrackLink::Gone,
+    (_, AudioStatus::Missing) => TrackLink::Gone,
+    _ if waited >= TRACK_LINK_WAIT => TrackLink::TimedOut,
+    _ => TrackLink::Wait,
+  }
+}
+
 /// Whether the page on screen shows what the last session saved, or waits for the engine.
 fn is_busy(page: &Page, view: &Snapshot) -> bool {
   match page {
@@ -248,6 +327,16 @@ fn is_busy(page: &Page, view: &Snapshot) -> bool {
     Page::Library => view.stale.library,
     // These pages have no saved copy to refresh and nothing the engine fetches for them.
     Page::Lyrics | Page::Visualizer | Page::Party => false,
+    // A search is busy while the page's lists are on their way.
+    Page::Search(query) => {
+      let lists = &view.search_page;
+      lists.query.as_deref() != Some(query.as_str())
+        || lists.tracks.loading
+        || lists.artists.loading
+        || lists.albums.loading
+        || lists.playlists.loading
+        || lists.shows.loading
+    }
     // A collection page is up to date once the engine's own content is on it.
     _ => !matches!(collection::content_of(page, view), Content::Live(_)),
   }
@@ -348,8 +437,16 @@ pub fn show(
       strip::Go::Open(page) => out.commands.extend(state.open(page, view, at)),
       strip::Go::Command(command) => out.commands.push(command),
       strip::Go::Run(cmd) => state.asked.push(cmd),
+      strip::Go::Track(uri) => {
+        state.pending_track = Some((uri.clone(), at));
+        out
+          .commands
+          .push(Command::Call(super::link::Call::TrackDetails { uri }));
+        ui.ctx().request_repaint();
+      }
     }
   }
+  out.commands.extend(state.resolve_track(view, at));
   ui.spacing_mut().item_spacing.y = 0.0;
   between(ui);
   ui.add_space(8.0);
@@ -408,6 +505,16 @@ pub fn show(
       &mut out.commands,
     ),
     Page::Party => party::show(ui, view, &mut state.party, palette, at, &mut out.commands),
+    Page::Search(query) => search::show(
+      ui,
+      query,
+      view,
+      &mut state.search,
+      covers,
+      palette,
+      &mut picks,
+      &mut out.commands,
+    ),
     other => collection::show(
       ui,
       other,
@@ -684,6 +791,111 @@ mod tests {
     assert!(again.is_empty(), "{again:?}");
     let later = state.open(Page::Home, &view, t0 + Duration::from_secs(61));
     assert_eq!(later, vec![Command::Load(Load::Home)]);
+  }
+
+  fn details(
+    album: Option<&str>,
+    status: crate::core::track_details::AudioStatus,
+  ) -> crate::core::track_details::TrackDetails {
+    crate::core::track_details::TrackDetails {
+      uri: "spotify:track:t".into(),
+      album: album.map(|uri| crate::core::track_details::AlbumDetails {
+        name: "The Album".into(),
+        uri: Some(uri.into()),
+        ..Default::default()
+      }),
+      artists: vec![crate::core::track_details::ArtistCredit {
+        name: "Band".into(),
+        uri: None,
+        role: None,
+      }],
+      metadata_status: status,
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn a_track_link_opens_the_album_the_details_name_and_gives_up_on_an_unknown_track() {
+    use crate::core::track_details::AudioStatus::{Loading, Missing, Ready};
+    let soon = Duration::from_secs(1);
+    let late = TRACK_LINK_WAIT;
+    assert_eq!(track_link_outcome(None, soon), TrackLink::Wait);
+    assert_eq!(track_link_outcome(None, late), TrackLink::TimedOut);
+    let loading = details(None, Loading);
+    assert_eq!(track_link_outcome(Some(&loading), soon), TrackLink::Wait);
+    assert_eq!(
+      track_link_outcome(Some(&loading), late),
+      TrackLink::TimedOut
+    );
+    let ready = details(Some("spotify:album:alb1"), Ready);
+    let TrackLink::Open(Page::Album(target)) = track_link_outcome(Some(&ready), soon) else {
+      panic!("no album page");
+    };
+    assert_eq!(
+      (
+        target.id.as_str(),
+        target.title.as_str(),
+        target.sub.as_str()
+      ),
+      ("alb1", "The Album", "Band")
+    );
+    assert_eq!(
+      track_link_outcome(Some(&details(None, Missing)), soon),
+      TrackLink::Gone
+    );
+    assert_eq!(
+      track_link_outcome(Some(&details(None, Ready)), soon),
+      TrackLink::Gone
+    );
+  }
+
+  #[test]
+  fn a_pasted_track_link_asks_for_the_details_and_opens_the_album_when_they_come() {
+    use crate::core::track_details::AudioStatus::Ready;
+    let mut state = State::default();
+    let at = Instant::now();
+    let view = Snapshot::default();
+    state.pending_track = Some(("spotify:track:t".into(), at));
+    assert!(state.resolve_track(&view, at).is_empty());
+    let mut answered = Snapshot::default();
+    answered.info = std::sync::Arc::new(crate::egui_ui::model::InfoView {
+      details: vec![details(Some("spotify:album:alb1"), Ready)],
+      ..Default::default()
+    });
+    let commands = state.resolve_track(&answered, at);
+    assert!(matches!(state.nav.current(), Page::Album(t) if t.id == "alb1"));
+    assert!(state.pending_track.is_none());
+    assert!(commands.iter().any(|c| matches!(c, Command::Restore(_))));
+    // An unknown track says so in a toast.
+    state.pending_track = Some(("spotify:track:t".into(), at));
+    let mut gone = Snapshot::default();
+    gone.info = std::sync::Arc::new(crate::egui_ui::model::InfoView {
+      details: vec![details(
+        None,
+        crate::core::track_details::AudioStatus::Missing,
+      )],
+      ..Default::default()
+    });
+    assert!(matches!(
+      state.resolve_track(&gone, at).as_slice(),
+      [Command::Notice(_)]
+    ));
+  }
+
+  #[test]
+  fn the_search_page_is_busy_while_its_lists_load_or_answer_another_query() {
+    let mut view = Snapshot::default();
+    let page = Page::Search("daft".into());
+    assert!(is_busy(&page, &view));
+    let mut lists = crate::egui_ui::model::SearchPageView {
+      query: Some("daft".into()),
+      ..Default::default()
+    };
+    view.search_page = std::sync::Arc::new(lists.clone());
+    assert!(!is_busy(&page, &view));
+    lists.albums.loading = true;
+    view.search_page = std::sync::Arc::new(lists);
+    assert!(is_busy(&page, &view));
   }
 
   #[test]

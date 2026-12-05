@@ -359,6 +359,126 @@ pub fn search(query: &str) -> SearchView {
   }
 }
 
+fn hits<T>(items: Vec<T>) -> super::model::HitList<T> {
+  super::model::HitList {
+    total: items.len() as u32,
+    items,
+    ..Default::default()
+  }
+}
+
+/// How many demo hits of each kind the search page can list in all.
+pub const SEARCH_PAGE_TOTAL: usize = 24;
+
+/// What the offline echo answers the search page's request with: every kind's demo list, all
+/// `SEARCH_PAGE_TOTAL` hits of it (the echo hands them out in pages), named after the query.
+pub fn search_page_all(query: &str) -> super::model::SearchPageView {
+  use super::model::SearchPageView;
+  const WORDS: [&str; 8] = [
+    "Echoes",
+    "In Blue",
+    "Afterglow",
+    "Reprise",
+    "Slow Light",
+    "Harbour",
+    "Paper Sun",
+    "Static",
+  ];
+  let query = query.trim();
+  let mut head = query.chars();
+  let name = head
+    .next()
+    .map(|first| first.to_uppercase().chain(head).collect::<String>())
+    .unwrap_or_default();
+  let cover = |n: usize| Some(cover_url(n));
+  let label = |i: usize| {
+    let round = i / WORDS.len();
+    let word = WORDS[i % WORDS.len()];
+    if round == 0 {
+      format!("{name} {word}")
+    } else {
+      format!("{name} {word} {}", round + 1)
+    }
+  };
+  let range = 0..SEARCH_PAGE_TOTAL;
+  SearchPageView {
+    query: Some(query.to_owned()),
+    tracks: hits(
+      range
+        .clone()
+        .map(|i| {
+          let mut found = track(
+            &label(i),
+            ARTISTS[(i * 2 + 1) % ARTISTS.len()],
+            100 + i as u32,
+          );
+          found.album = format!("{name} Sessions");
+          found.album_id = Some(format!("srch{}", i % 5));
+          found.image_url = cover(i + 1);
+          found
+        })
+        .collect(),
+    ),
+    artists: hits(
+      range
+        .clone()
+        .map(|i| ArtistInfo {
+          id: Some(format!("srar{i}")),
+          uri: Some(format!("spotify:artist:srar{i}")),
+          name: if i == 0 { name.clone() } else { label(i) },
+          image_url: cover(i + 4),
+        })
+        .collect(),
+    ),
+    albums: hits(
+      range
+        .clone()
+        .map(|i| AlbumInfo {
+          id: Some(format!("sral{i}")),
+          uri: Some(format!("spotify:album:sral{i}")),
+          name: label(i),
+          artists: vec![ArtistRef {
+            id: None,
+            name: ARTISTS[i % ARTISTS.len()].to_owned(),
+          }],
+          release_date: Some(format!("{}-03-01", 2010 + i % 14)),
+          image_url: cover(i + 7),
+          ..AlbumInfo::default()
+        })
+        .collect(),
+    ),
+    playlists: hits(
+      range
+        .clone()
+        .map(|i| PlaylistInfo {
+          generated_name: None,
+          uri: format!("spotify:playlist:srpl{i}"),
+          name: label(i),
+          owner: "Spotify".to_owned(),
+          track_count: 40,
+          id: Some(format!("srpl{i}")),
+          owner_id: Some("spotify".to_owned()),
+          collaborative: false,
+          public: Some(true),
+          image_url: cover(i + 2),
+        })
+        .collect(),
+    ),
+    shows: hits(
+      range
+        .map(|i| ShowInfo {
+          id: Some(format!("srsh{i}")),
+          uri: Some(format!("spotify:show:srsh{i}")),
+          name: label(i),
+          publisher: "Demo Audio".to_owned(),
+          image_url: cover(i + 10),
+          ..ShowInfo::default()
+        })
+        .collect(),
+    ),
+  }
+}
+
 fn card(kind: CardKind, id: &str, name: &str, sub: &str, cover: usize, pinned: bool) -> Card {
   let noun = match kind {
     CardKind::Playlist => "playlist",

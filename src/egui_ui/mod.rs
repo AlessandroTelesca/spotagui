@@ -34,6 +34,7 @@ mod settings;
 mod shell;
 pub mod smartdj;
 mod soloist;
+mod spotify_link;
 mod style;
 mod theme;
 mod toast;
@@ -417,7 +418,7 @@ impl Window {
         .settings
         .update(|settings| settings.window_size = Some(size));
     }
-    let page = self.shell.content.pages.nav.current().clone();
+    let page = self.shell.content.pages.nav.current().remembered();
     if let Some(page) = self.page_write.feed(page, now) {
       self
         .settings
@@ -553,6 +554,28 @@ impl Window {
         }
         Command::Restore(key) => self.restore(key),
         Command::Notice(_) => {}
+        Command::SearchPage {
+          query,
+          kind,
+          offset,
+        } if self.offline => {
+          let now = Instant::now();
+          self
+            .link
+            .shared
+            .update(|snapshot| offline::echo_search_page(snapshot, &query, kind, offset, now));
+        }
+        Command::SearchPage {
+          query,
+          kind,
+          offset,
+        } => {
+          let _ = self.link.inbox.send(Inbound::SearchPage {
+            query,
+            kind,
+            offset,
+          });
+        }
         Command::Call(call) if self.offline => {
           let now = Instant::now();
           self
@@ -683,7 +706,7 @@ impl eframe::App for Window {
   fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
     if !self.probe {
       // What is still waiting for its quiet time is saved now.
-      let page = self.shell.content.pages.nav.current().clone();
+      let page = self.shell.content.pages.nav.current().remembered();
       let size = self.normal_size;
       self.settings.update(|settings| {
         settings.last_page = Some(page);

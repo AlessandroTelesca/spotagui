@@ -13,6 +13,7 @@ The pages of spotagui's content area (`src/egui_ui/pages/`, plus the context men
 - [Track info](track-info.md) — the Track info dialog: everything Spotify says about a track, built from the engine's details (`pages/track_info.rs`).
 - [Context menu](context-menu.md) — entries per row kind and place, what each sends, what is left out and why (`menu/`).
 - [Omnibox](omnibox.md) — search (library plus Spotify) and the `>` command mode (`omni.rs`).
+- [Search page](search.md) — the full results of a query in tabs (All, Songs, Artists, Albums, Playlists, Podcasts), opened from the omnibox (`search.rs`).
 - [Strip](strip.md) — back/forward, tabs, help and gear, sync dot (`strip.rs`).
 - [Lyrics](lyrics.md) — synced lyrics, timing, layout, backdrop, the sync menu (`lyrics/`).
 - [Visualizer](visualizer.md) — bars and glow, the audio feed, probe flag (`visualizer/`, `viz.rs`).

@@ -60,7 +60,12 @@ pub fn key_of(page: &Page) -> Option<(Kind, String)> {
     Page::Artist(t) => Some((Kind::Artist, t.id.clone())),
     Page::Podcast(t) => Some((Kind::Podcast, t.id.clone())),
     Page::LikedSongs => Some((Kind::Liked, "liked".to_owned())),
-    Page::Home | Page::Library | Page::Lyrics | Page::Visualizer | Page::Party => None,
+    Page::Home
+    | Page::Library
+    | Page::Lyrics
+    | Page::Visualizer
+    | Page::Party
+    | Page::Search(_) => None,
   }
 }
 
@@ -181,6 +186,27 @@ impl State {
   /// A popup of the page is open (Escape closes it).
   pub fn has_popup(&self) -> bool {
     self.popup.is_some()
+  }
+
+  /// The "add to playlist" picker of row `index` opens under `anchor` (the row's button). The
+  /// search page's song table has no page of its own and borrows this picker.
+  pub(super) fn open_picker(&mut self, index: usize, anchor: Rect) {
+    // A press on the button that closed the picker is not a request for another.
+    if std::mem::take(&mut self.swallow) {
+      self.popup = None;
+    } else {
+      self.popup = Some(Popup::Add(index, anchor));
+      self.picker_filter.clear();
+      self.picker_added.clear();
+    }
+  }
+
+  /// The row the open picker belongs to (the table keeps that row lit).
+  pub(super) fn picker_row(&self) -> Option<usize> {
+    match self.popup {
+      Some(Popup::Add(row, _)) => Some(row),
+      _ => None,
+    }
   }
 
   fn sync(&mut self, page: &Page) {
@@ -1305,6 +1331,18 @@ fn popups(
   if close {
     state.popup = None;
   }
+}
+
+/// The open picker, if any, for a table whose rows are `view` (see [`State::open_picker`]).
+pub(super) fn show_picker(
+  ui: &mut Ui,
+  palette: &Palette,
+  snapshot: &Snapshot,
+  view: &CollectionView,
+  state: &mut State,
+  commands: &mut Vec<Command>,
+) {
+  popups(ui, palette, snapshot, view, state, commands);
 }
 
 /// The link Spotify shows for the page.

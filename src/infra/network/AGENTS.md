@@ -64,6 +64,16 @@ worth knowing before adding an event:
   `to_index` is the gap in the list BEFORE the move, as for playlist items (verified for playlists,
   UNVERIFIED for the rootlist).
 
+### The deep search of a window's results page
+
+- `GetSearchPage { query, kind, offset, generation }` (additive; starts on the pump behind the auth
+  gate, runs as a detached task, `search_page.rs`) asks `GET search` for one `type` with a page-sized
+  `limit` (30) and an `offset`, and writes `App` only through `set_search_page` / `fail_search_page`
+  (`core/app/search_page.rs`), which drop an answer of an older generation or one that does not
+  start at the list's length. It leaves `get_search_results` and `SearchResult` (the omnibox's and
+  the other frontends' 10-per-kind search) alone. UNVERIFIED against the live service: the router
+  clamps `limit` at 50 (`infra/spotify/search.rs`), but only 10 has been seen answered.
+
 ### Listening Party / sync
 
 `src/infra/network/sync.rs` is pure WebSocket transport (`SyncMessage`,
