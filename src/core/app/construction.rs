@@ -128,6 +128,7 @@ impl Default for App {
       up_next_always: false,
       queue_manual_count: 0,
       queue_delegation: false,
+      context_switch: None,
       queue_pushed: Vec::new(),
       queue_push_pending: false,
       queue_push_retries: 0,

@@ -184,6 +184,10 @@ pub struct QueueView {
   /// Empty when nothing was hidden (a view from before this field, or the demo): the shown place.
   #[serde(default)]
   pub origin: Vec<usize>,
+  /// The context that starts once the playing track and the own queue are done: uri and name
+  /// (`App::pending_context_switch`).
+  #[serde(default)]
+  pub switch: Option<(String, String)>,
 }
 
 impl QueueView {
@@ -1093,11 +1097,7 @@ mod tests {
 
   #[test]
   fn a_pinned_playlist_in_a_folder_is_listed_once_at_its_folder_place() {
-    let (a, b, c) = (
-      playlist_card("a"),
-      playlist_card("b"),
-      playlist_card("c"),
-    );
+    let (a, b, c) = (playlist_card("a"), playlist_card("b"), playlist_card("c"));
     let paths = vec![
       (&b, vec![]),
       (&a, vec![]),

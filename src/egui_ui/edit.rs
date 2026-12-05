@@ -152,7 +152,11 @@ pub fn optimistic(
       view.description = description.clone();
     }),
     Call::ForgetPlaylist { uri } => forget_playlist(snapshot, uri),
-    Call::TrackDetails { .. } | Call::SmartDj(_) | Call::QueueNext(_) => {}
+    Call::TrackDetails { .. }
+    | Call::SmartDj(_)
+    | Call::QueueNext(_)
+    | Call::SwitchContext { .. }
+    | Call::CancelContextSwitch => {}
     Call::MoveLibraryItem { item, before, into } => {
       let library = Arc::make_mut(&mut snapshot.library);
       move_node(

@@ -84,3 +84,7 @@ The track is only as old as the last clean quit or track change: the playhead is
 Tests (`publish.rs`): `an_idle_engine_keeps_the_remembered_track_paused_and_does_not_overwrite_the_saved_one`, `real_playback_replaces_the_remembered_track_and_clears_the_stale_marks`, `nothing_remembered_and_nothing_playing_shows_nothing_playing`, `a_damaged_remembered_file_is_ignored`.
 
 Queue and History rows take the shared multi-selection (click selects, double click plays, Ctrl/Shift extend, Ctrl+A, Escape; the small layout keeps one tap = play and has none) and the group menu; the app's own queue rows can be dragged to a new place (insertion line, edge scroll). Full description: [selection](selection.md).
+
+## Pending context switch
+
+While `QueueView::switch` is set, the Queue tab's "Next from NAME" heading reads "Then: NAME" with a Cancel link (`Call::CancelContextSwitch`), even when the old context lists no upcoming track. See [card menu](../pages/card-menu.md#switch-context).

@@ -44,3 +44,9 @@ difference turned a pushed [B, A] back into the engine's lagging/appended [A, B]
 *Why:* "Instead of using spotifys queue, add a fake queue, so spotagui controls it" (user,
 2026-12-05); a push rather than a one-track-at-a-time sequencer keeps gapless playback and
 Spotify's context.
+
+### Context switch (`core/app/context_switch.rs`)
+
+`App::request_context_switch(uri, name)` holds one pending context (a later call replaces it). The hook sits at the end of `queue_track_started`: when a track change is seen that is no start spotagui asked for (not muted), a track played before, and the own queue was empty *before* the pop (so it is the old context's continuation, not a queued entry), the pending context starts with `start_playback_context` (current shuffle applies) and the switch clears. Any other `StartPlayback` with a context or uris, and `ResumeSpotifyContext`, cancel it in `mute_queue_check_for`; the corrective start in `start_queue_head` sets it aside so it does not cancel itself. It does not touch push/reconcile. The short cut of the continuation's first moment is accepted; a gapless swap would need `set_queue` to replace the continuation (`infra/spotify/player.rs:splice_queue`), not done.
+
+*Why:* "switch to the other playlist, while letting the current song and queue finish before" (user, 2026-12-05).

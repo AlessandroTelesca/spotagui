@@ -114,6 +114,8 @@ struct Known {
   library: Arc<LibraryView>,
   collections: Arc<Collections>,
   cached: Arc<Vec<Cached>>,
+  /// The Spotify context playing now (for the card menu's "Switch context").
+  playing: Option<String>,
 }
 
 /// Once a frame, before the rows: makes the library and the opened pages reachable for
@@ -123,6 +125,7 @@ pub fn share(ctx: &Context, view: &Snapshot) {
     library: Arc::clone(&view.library),
     collections: Arc::clone(&view.collections),
     cached: Arc::clone(&view.cached),
+    playing: view.playback.context_uri.clone(),
   };
   ctx.data_mut(|data| data.insert_temp(known_id(), known));
 }
@@ -519,4 +522,11 @@ pub fn library(ctx: &Context) -> Option<Arc<LibraryView>> {
   ctx
     .data(|data| data.get_temp::<Known>(known_id()))
     .map(|known| known.library)
+}
+
+/// The Spotify context playing now, as the window last shared it.
+pub fn playing_context(ctx: &Context) -> Option<String> {
+  ctx
+    .data(|data| data.get_temp::<Known>(known_id()))
+    .and_then(|known| known.playing)
 }

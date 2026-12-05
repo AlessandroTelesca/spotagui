@@ -376,11 +376,18 @@ enum Slot {
 
 /// The lines of a queue of `len` rows whose context part starts at `split`. The "Next in queue"
 /// heading is not a line: it is the pinned header above the list ([`queue_header`]).
+#[cfg(test)]
 fn slots(len: usize, split: usize) -> Vec<Slot> {
+  slots_with(len, split, false)
+}
+
+/// [`slots`], with the context's heading kept when a pending context switch has to be shown
+/// there even though the context lists no upcoming track.
+fn slots_with(len: usize, split: usize, switch: bool) -> Vec<Slot> {
   let split = split.min(len);
   let mut out = Vec::with_capacity(len + 1);
   out.extend((0..split).map(Slot::Row));
-  if split < len {
+  if split < len || switch {
     out.push(Slot::Context);
   }
   out.extend((split..len).map(Slot::Row));
@@ -415,6 +422,55 @@ fn heading(ui: &mut Ui, palette: &Palette, text: &str, separator: bool) {
     style::semibold(11.5),
     palette.text_3,
   );
+}
+
+/// "Then: NAME" where "Next from ..." would be, with a Cancel at the right: the pending context
+/// switch. The returned command cancels it.
+fn switch_heading(ui: &mut Ui, palette: &Palette, name: &str, separator: bool) -> Option<Command> {
+  let mut cancel = None;
+  ui.allocate_ui_with_layout(
+    vec2(ui.available_width(), ROW_HEIGHT),
+    egui::Layout::left_to_right(egui::Align::BOTTOM),
+    |ui| {
+      ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+      if separator {
+        let rect = ui.max_rect();
+        ui.painter().hline(
+          rect.x_range(),
+          rect.top() + 4.0,
+          egui::Stroke::new(1.0, palette.text_3.gamma_multiply(0.4)),
+        );
+      }
+      ui.add_space(4.0);
+      ui.add(
+        egui::Label::new(
+          RichText::new(format!("Then: {name}"))
+            .font(style::semibold(11.5))
+            .color(palette.text_3),
+        )
+        .truncate()
+        .selectable(false),
+      );
+      ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
+        let response = ui
+          .add(
+            egui::Label::new(
+              RichText::new("Cancel")
+                .font(style::regular(11.5))
+                .color(palette.text_2),
+            )
+            .selectable(false)
+            .sense(Sense::click()),
+          )
+          .on_hover_cursor(egui::CursorIcon::PointingHand)
+          .on_hover_text("Keep playing the current context");
+        if response.clicked() {
+          cancel = Some(Command::Call(Call::CancelContextSwitch));
+        }
+      });
+    },
+  );
+  cancel
 }
 
 /// The header of the rows queued by hand: the "Next in queue" label and, on the same line at the
@@ -500,7 +556,7 @@ pub fn queue(
   let area = ui.available_rect_before_wrap();
   let mut over_row = false;
   let mut drop = Reorder::new(ui, area, queue.native.len());
-  let slots = slots(queue.len(), queue.context_start());
+  let slots = slots_with(queue.len(), queue.context_start(), queue.switch.is_some());
   let context = super::playing::playing_from(view).map(|from| from.name);
   list(
     ui,
@@ -512,6 +568,10 @@ pub fn queue(
       let i = match &slots[slot] {
         Slot::Row(i) => *i,
         Slot::Context => {
+          if let Some((_, name)) = &queue.switch {
+            out.extend(switch_heading(ui, palette, name, queue.context_start() > 0));
+            return;
+          }
           let text = match (view.smart_dj.queue_label(), &context) {
             (Some(label), _) => label,
             (None, Some(name)) => format!("Next from {name}"),
@@ -1166,6 +1226,9 @@ mod tests {
     assert_eq!(slots(2, 0), [Slot::Context, Slot::Row(0), Slot::Row(1)]);
     assert_eq!(slots(2, 2), [Slot::Row(0), Slot::Row(1)]);
     assert!(slots(0, 0).is_empty());
+    // A pending switch keeps the heading even with no upcoming track.
+    assert_eq!(slots_with(0, 0, true), [Slot::Context]);
+    assert_eq!(slots_with(1, 1, true), [Slot::Row(0), Slot::Context]);
   }
 
   #[test]

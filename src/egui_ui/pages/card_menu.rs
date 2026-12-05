@@ -22,12 +22,17 @@ pub struct Facts {
   pub kind: CardKind,
   /// The library holds it (a saved album, a followed artist or playlist, a saved show).
   pub in_library: bool,
+  /// Another playlist or album is not what plays, while a Spotify context does: the card may
+  /// become the context once the playing track and the queue are done.
+  pub switchable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
   Play,
   ShufflePlay,
+  /// Play it after the playing track and the queue (`App::request_context_switch`).
+  SwitchContext,
   /// Save (an album, a show) or follow (an artist, a playlist) it.
   Keep,
   /// Remove it from the library / unfollow it.
@@ -42,6 +47,7 @@ impl Entry {
     match self {
       Entry::Play => Icon::Play,
       Entry::ShufflePlay => Icon::Shuffle,
+      Entry::SwitchContext => Icon::Next,
       Entry::Keep => Icon::Heart,
       Entry::Drop => Icon::Minus,
       Entry::CopyLink => Icon::Copy,
@@ -53,6 +59,8 @@ impl Entry {
     match (self, kind) {
       (Entry::Play, _) => "Play",
       (Entry::ShufflePlay, _) => "Shuffle play",
+      (Entry::SwitchContext, CardKind::Album) => "Switch context to album",
+      (Entry::SwitchContext, _) => "Switch context to playlist",
       (Entry::Keep, CardKind::Artist | CardKind::Playlist) => "Follow",
       (Entry::Keep, _) => "Save to your library",
       (Entry::Drop, CardKind::Artist) => "Unfollow",
@@ -72,6 +80,9 @@ pub fn entries(f: Facts) -> Vec<Entry> {
     CardKind::Folder => return out,
     CardKind::Podcast => out.push(Entry::Play),
     _ => out.extend([Entry::Play, Entry::ShufflePlay]),
+  }
+  if f.switchable && matches!(f.kind, CardKind::Playlist | CardKind::Album) {
+    out.push(Entry::SwitchContext);
   }
   match (f.kind, f.in_library) {
     (CardKind::Playlist, true) => {}
@@ -96,6 +107,10 @@ pub fn commands(entry: Entry, card: &Card) -> Vec<Command> {
       Command::act(Action::SetShuffle(true)),
       Command::act(Action::PlayContext { uri, offset: None }),
     ],
+    (Entry::SwitchContext, _) => vec![Command::Call(Call::SwitchContext {
+      uri,
+      name: card.name.clone(),
+    })],
     (Entry::Keep, CardKind::Album) => act(Action::SaveAlbum(id)),
     (Entry::Keep, CardKind::Artist) => act(Action::FollowArtist(id)),
     (Entry::Keep, CardKind::Podcast) => act(Action::SaveShow(id)),
@@ -164,6 +179,7 @@ pub fn context_menu(response: &Response, palette: &Palette, card: &Card) {
   let facts = Facts {
     kind: card.kind,
     in_library: in_library(&library, card),
+    switchable: playlist_manage::playing_context(ctx).is_some_and(|playing| playing != card.uri),
   };
   let managed = playlist_manage::playlist_of(ctx, card);
   let palette = *palette;
@@ -255,7 +271,11 @@ mod tests {
   use super::*;
 
   fn f(kind: CardKind, in_library: bool) -> Facts {
-    Facts { kind, in_library }
+    Facts {
+      kind,
+      in_library,
+      switchable: false,
+    }
   }
 
   fn card(kind: CardKind, uri: &str) -> Card {
@@ -294,6 +314,46 @@ mod tests {
       [Play, ShufflePlay, Keep, CopyLink]
     );
     assert!(entries(f(CardKind::Folder, true)).is_empty());
+  }
+
+  #[test]
+  fn switch_context_is_listed_after_shuffle_for_a_playlist_or_album_while_something_else_plays() {
+    use Entry::*;
+    let on = |kind, in_library| Facts {
+      switchable: true,
+      ..f(kind, in_library)
+    };
+    assert_eq!(
+      entries(on(CardKind::Playlist, true)),
+      [Play, ShufflePlay, SwitchContext, CopyLink, MoveToFolder]
+    );
+    assert_eq!(
+      entries(on(CardKind::Album, false)),
+      [Play, ShufflePlay, SwitchContext, Keep, CopyLink]
+    );
+    assert!(!entries(on(CardKind::Artist, false)).contains(&SwitchContext));
+    assert!(!entries(on(CardKind::Podcast, false)).contains(&SwitchContext));
+    assert!(!entries(f(CardKind::Playlist, true)).contains(&SwitchContext));
+  }
+
+  #[test]
+  fn switch_context_sends_the_uri_and_the_name() {
+    let c = card(CardKind::Playlist, "spotify:playlist:p");
+    assert_eq!(
+      commands(Entry::SwitchContext, &c),
+      vec![Command::Call(Call::SwitchContext {
+        uri: "spotify:playlist:p".into(),
+        name: "N".into()
+      })]
+    );
+    assert_eq!(
+      Entry::SwitchContext.label(CardKind::Playlist),
+      "Switch context to playlist"
+    );
+    assert_eq!(
+      Entry::SwitchContext.label(CardKind::Album),
+      "Switch context to album"
+    );
   }
 
   #[test]

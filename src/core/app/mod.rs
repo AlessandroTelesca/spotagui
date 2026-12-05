@@ -101,6 +101,8 @@ mod album_theme;
 mod apple_music;
 mod audio_analysis;
 mod construction;
+mod context_switch;
+pub use context_switch::PendingSwitch;
 mod discover;
 mod display_revisions;
 mod dj;
@@ -423,6 +425,8 @@ pub struct App {
   /// The window asked for the app-owned queue to be handed to Spotify (`enable_queue_delegation`).
   /// Off for the terminal frontend, which keeps the suspend/resume queue for every item.
   queue_delegation: bool,
+  /// The context to start once the playing track and the own queue are done (`context_switch.rs`).
+  context_switch: Option<PendingSwitch>,
   /// The queue group last pushed to the Connect queue (`core/app/queue_own.rs`).
   queue_pushed: Vec<String>,
   /// A push is wanted: sent by the next tick (edits of one gesture collapse into one push).
