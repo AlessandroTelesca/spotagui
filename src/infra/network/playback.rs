@@ -86,6 +86,9 @@ pub trait PlaybackNetwork {
   async fn play_queue_entry(&mut self, uri: String, index: usize);
   /// Take an upcoming Spotify queue entry out of the queue (Connect `set_queue` without it).
   async fn remove_queue_entry(&mut self, uri: String, index: usize);
+  /// Make `uris` the whole queue group of the active device (Connect `set_queue`, the context's
+  /// upcoming entries kept): how the app-owned queue reaches Spotify.
+  async fn set_user_queue(&mut self, uris: Vec<String>);
   /// Fetch, decode and store the current track's cover art (off the `App` lock).
   #[cfg(feature = "art-decode")]
   async fn fetch_cover_art(&mut self, request: crate::core::art::CoverArtRequest);
@@ -3064,6 +3067,28 @@ impl PlaybackNetwork for Network {
     }
   }
 
+  async fn set_user_queue(&mut self, uris: Vec<String>) {
+    let count = uris.len();
+    let body = serde_json::json!({ "uris": uris });
+    // A failed push is only logged: the boundary check corrects what plays, and the reconcile
+    // step pushes again.
+    match player_command_with_saved_device_retry(
+      self,
+      Method::PUT,
+      "me/player/queue",
+      &[],
+      Some(body),
+    )
+    .await
+    {
+      Ok(_) => {
+        log::debug!("own queue: pushed {count} entries");
+        self.app.lock().await.request_up_next();
+      }
+      Err(e) => log::warn!("own queue: push of {count} entries failed: {e}"),
+    }
+  }
+
   async fn get_queue(&mut self) {
     let raw = self
       .spotify_api_request_json(Method::GET, "me/player/queue", &[], None)
@@ -3103,6 +3128,7 @@ impl PlaybackNetwork for Network {
         }
         app.queue = Some(domain_queue);
         app.set_queue_manual_count(manual);
+        app.reconcile_user_queue();
         app
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::Queue);

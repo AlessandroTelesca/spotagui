@@ -411,6 +411,12 @@ fn queue_all(view: &CollectionView) -> Vec<Command> {
     .collect()
 }
 
+/// The "more" menu's "Play next": the same loaded tracks, in front of the queue in page order.
+fn play_next_all(view: &CollectionView) -> Option<Command> {
+  let rows: Vec<usize> = (0..view.len().min(QUEUE_ALL)).collect();
+  table::queue_next(view, &rows)
+}
+
 /// The engine's request for the next page, when the table shows its last rows and this length
 /// has not been asked yet.
 pub fn next_page(
@@ -1269,6 +1275,10 @@ fn popups(
             };
             if more_row(ui, Icon::AddToQueue, "Add all to queue") {
               commands.extend(queue_all(view));
+              close = true;
+            }
+            if view.kind != Kind::Podcast && more_row(ui, Icon::Next, "Play next") {
+              commands.extend(play_next_all(view));
               close = true;
             }
             // A playlist opened from a link or a search can be followed from its page.

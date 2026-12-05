@@ -61,6 +61,7 @@ enum Route {
   AddToQueue,
   PlayQueueEntry,
   RemoveQueueEntry,
+  SetUserQueue,
 }
 
 impl Route {
@@ -85,6 +86,7 @@ impl Route {
       ("POST", ["me", "player", "queue"]) => Self::AddToQueue,
       ("POST", ["me", "player", "queue", "play"]) => Self::PlayQueueEntry,
       ("DELETE", ["me", "player", "queue"]) => Self::RemoveQueueEntry,
+      ("PUT", ["me", "player", "queue"]) => Self::SetUserQueue,
       ("GET", ["tracks", track]) => Self::Track(id(track)),
       ("GET", ["tracks"]) => Self::Tracks,
       ("GET", ["tracks", track, "lyrics"]) => Self::TrackLyrics(id(track)),
@@ -247,6 +249,7 @@ async fn run(
     Route::AddToQueue => player::add_to_queue(session, query).await,
     Route::PlayQueueEntry => player::play_queue_entry(session, query).await,
     Route::RemoveQueueEntry => player::remove_queue_entry(session, query).await,
+    Route::SetUserQueue => player::set_user_queue(session, query, body).await,
   }
 }
 pub(crate) fn localized_api_error(

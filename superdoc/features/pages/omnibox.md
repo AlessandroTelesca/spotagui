@@ -22,6 +22,7 @@ A pill in the strip (`/` or Ctrl+K focuses it). Typing shows what the library al
 | Up / Down | move the selection (stops at both ends); hovering with the pointer moves it too |
 | Enter or click | track: plays inside its album (`PlayTrackInContext`, album context) when it has an album id and is a Spotify track, else `PlayUris`; collection: `Action::PlayContext` of its URI; command: runs it (`Go::Run(Cmd)`); the box clears and closes |
 | Shift+Enter, Shift+click, middle click | track: `Action::QueueTrack`; the box stays open. Does nothing for a collection |
+| Alt+Enter (`How::PlayNext`) | track: `Call::QueueNext` (plays right after the current one, in front of the own queue); the box stays open. Does nothing for a collection or a link |
 | Tab | opens the track's album page, or the collection's page (`Go::Open`) |
 | Ctrl+Enter | opens the search page of the typed query (`How::All`, `Go::Open(Page::Search)`), whatever row is selected; in command or link mode it is Enter |
 | Enter on the "Show all results" row, or a click on it | the same |
@@ -37,7 +38,7 @@ A pill in the strip (`/` or Ctrl+K focuses it). Typing shows what the library al
 
 - The box is 40 px high; its width is `clamp((free - right group - 2 * gap) / 2, 300, 460)`. Under a 440 px strip it takes a row of its own under the buttons (`strip.rs` `NARROW`).
 - The dropdown is the box's width plus 60 px (`PANEL_EXTRA`), at most 520 px high and 70% of the screen, constrained to the window; rows are 46 px with a 34 px thumb.
-- Footer hints: "Enter play · Shift+Enter add to queue · Tab open · Ctrl+Enter all results · Esc close" in search mode, "Enter run · Esc close" for commands, "Enter open · Esc close" for a link. Below a dropdown width of 420 px the hints wrap two to a line, below 560 px three (`footer`). The selected row shows its own hint on the right ("Enter play", "Enter play · Tab open", "Enter run").
+- Footer hints: "Enter play · Shift+Enter add to queue · Alt+Enter play next · Tab open · Ctrl+Enter all results · Esc close" in search mode, "Enter run · Esc close" for commands, "Enter open · Esc close" for a link. Below a dropdown width of 420 px the hints wrap two to a line, below 560 px three (`footer`). The selected row shows its own hint on the right ("Enter play", "Enter play · Tab open", "Enter run").
 - When the window changes to the small layout the box is closed with no pending focus (`State::close`, called by `shell.rs` `close_overlays`).
 
 ## Spotify links

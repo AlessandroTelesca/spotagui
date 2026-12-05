@@ -541,6 +541,10 @@ pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instan
   if let super::link::Call::SmartDj(on) = call {
     snapshot.smart_dj = Arc::new(dj_scenario(if *on { "on" } else { "off" }));
   }
+  if let super::link::Call::QueueNext(tracks) = call {
+    let queue = Arc::make_mut(&mut snapshot.queue);
+    queue.native.splice(0..0, tracks.iter().cloned());
+  }
   if let super::link::Call::TrackDetails { uri } = call {
     let info = Arc::make_mut(&mut snapshot.info);
     info.details.retain(|held| held.uri != *uri);

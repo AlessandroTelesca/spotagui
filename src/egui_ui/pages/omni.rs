@@ -11,7 +11,7 @@ use crate::core::action::Action;
 use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::keys::Cmd;
-use crate::egui_ui::link::Command;
+use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu;
 use crate::egui_ui::model::{Card, SearchView, Snapshot};
 use crate::egui_ui::nav::{Page, Target};
@@ -105,6 +105,8 @@ pub enum How {
   Enter,
   /// Shift+Enter, Shift+click or a middle click: a track joins the queue.
   Queue,
+  /// Alt+Enter: a track plays right after the current one (in front of the own queue).
+  PlayNext,
   /// Tab: the page of a track's album, or of the collection itself.
   Open,
   /// Ctrl+Enter: the full results of the query, whatever row is selected.
@@ -758,12 +760,12 @@ pub fn link_go(link: &Link) -> Go {
 pub fn activate(item: &Item, how: How) -> Vec<Go> {
   match (&item.what, how) {
     (What::Cmd(cmd), _) => vec![Go::Run(*cmd)],
-    (What::Link(_) | What::All(_), How::Queue) => Vec::new(),
+    (What::Link(_) | What::All(_), How::Queue | How::PlayNext) => Vec::new(),
     (What::Link(link), _) => vec![link_go(link)],
     (What::All(query), _) => vec![Go::Open(Page::Search(query.clone()))],
     // The mock queues a collection's first three tracks; the list is not at hand here, so
     // Shift+Enter on a collection does nothing.
-    (What::Page(_), How::Queue) => Vec::new(),
+    (What::Page(_), How::Queue | How::PlayNext) => Vec::new(),
     (What::Page(page), How::Open | How::All) => vec![Go::Open(page.clone())],
     (What::Page(page), How::Enter) => match context_uri(page) {
       Some(uri) => vec![Go::Command(Command::act(Action::PlayContext {
@@ -774,6 +776,11 @@ pub fn activate(item: &Item, how: How) -> Vec<Go> {
     },
     (What::Track(track), How::Queue) => {
       vec![Go::Command(Command::act(Action::QueueTrack(track.clone())))]
+    }
+    (What::Track(track), How::PlayNext) => {
+      vec![Go::Command(Command::Call(Call::QueueNext(vec![
+        track.clone()
+      ])))]
     }
     (What::Track(track), How::Open | How::All) => match album_page(track) {
       Some(page) => vec![Go::Open(page)],
@@ -878,6 +885,8 @@ fn take_keys(ctx: &Context) -> Intent {
     // Ctrl first, then Shift: a plain pattern also matches a key with a modifier held.
     if input.consume_key(Modifiers::COMMAND, Key::Enter) {
       intent.choose = Some(How::All);
+    } else if input.consume_key(Modifiers::ALT, Key::Enter) {
+      intent.choose = Some(How::PlayNext);
     } else if input.consume_key(Modifiers::SHIFT, Key::Enter) {
       intent.choose = Some(How::Queue);
     } else if input.consume_key(Modifiers::NONE, Key::Enter) {
@@ -1007,7 +1016,7 @@ pub fn show(
         Some(go) => out.push(go),
         None => out.extend(activate(item, how)),
       }
-      if how != How::Queue {
+      if !matches!(how, How::Queue | How::PlayNext) {
         state.text.clear();
         state.open = false;
         state.panel = None;
@@ -1456,6 +1465,7 @@ fn footer(ui: &mut Ui, palette: &Palette, mode: &Mode) {
     Mode::Search(_) => &[
       ("Enter", "play"),
       ("Shift+Enter", "add to queue"),
+      ("Alt+Enter", "play next"),
       ("Tab", "open"),
       ("Ctrl+Enter", "all results"),
       ("Esc", "close"),
@@ -1722,6 +1732,13 @@ mod tests {
     assert_eq!(
       activate(track, How::Queue),
       vec![Go::Command(Command::act(Action::QueueTrack(info.clone())))]
+    );
+    // Alt+Enter plays it next.
+    assert_eq!(
+      activate(track, How::PlayNext),
+      vec![Go::Command(Command::Call(Call::QueueNext(vec![
+        info.clone()
+      ])))]
     );
     // Tab opens the album's page.
     assert!(matches!(

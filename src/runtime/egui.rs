@@ -421,7 +421,12 @@ async fn serve_until_quit(
   request_history(&mut *app.lock().await);
   // The Queue tab lists Spotify's upcoming tracks: the engine fetches them on every playback
   // change from now on, and once playback is known.
-  app.lock().await.keep_up_next_fresh();
+  {
+    let mut app = app.lock().await;
+    app.keep_up_next_fresh();
+    // The own queue is the master copy: Spotify's queue only carries it (core/queue_plan.rs).
+    app.enable_queue_delegation();
+  }
   let mut history_asked = Instant::now();
   // Home and the Library load once the session is up (it may come after the window), and the
   // window asks again when the user opens them.

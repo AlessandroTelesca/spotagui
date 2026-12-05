@@ -7,6 +7,7 @@ use super::model::Snapshot;
 use super::onboarding::Questions;
 use super::viz::VizSlot;
 use crate::core::action::Action;
+use crate::core::plugin_api::TrackInfo;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -99,6 +100,9 @@ pub enum Call {
   PlayQueueEntry { uri: String, index: usize },
   /// `App::remove_spotify_queue_entry`, addressed the same way.
   RemoveQueueEntry { uri: String, index: usize },
+  /// Play next: `App::queue_next_many`, the tracks go in front of the own queue in this order (a
+  /// selection keeps its row order; the next press plays before an earlier one).
+  QueueNext(Vec<TrackInfo>),
   /// `App::request_track_details`: everything Spotify says about the track, for the Info dialog;
   /// the runtime also starts publishing it.
   TrackDetails { uri: String },
@@ -208,6 +212,11 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
     }
     Call::RemoveQueueEntry { uri, index } => {
       app.remove_spotify_queue_entry(uri, index);
+      app.note_display_changes();
+    }
+    Call::QueueNext(tracks) => {
+      app.queue_next_many(tracks);
+      app.refresh_up_next();
       app.note_display_changes();
     }
     Call::TrackDetails { uri } => app.request_track_details(&uri),

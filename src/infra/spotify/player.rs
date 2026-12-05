@@ -766,6 +766,54 @@ pub async fn remove_queue_entry(
   .await
 }
 
+/// The `set_queue` command that makes `uris` the whole queue group: they go first with the
+/// provider `queue`, the context's own upcoming entries (every one that is not a queue entry)
+/// follow, the previous tracks stay.
+fn user_queue_command(
+  existing_next: Vec<Value>,
+  prev_tracks: Vec<Value>,
+  uris: &[String],
+  revision: &str,
+) -> Value {
+  let ours = uris
+    .iter()
+    .map(|uri| json!({ "uri": uri, "metadata": { "is_queued": "true" }, "provider": "queue" }))
+    .collect();
+  let next = crate::core::queue_plan::splice_queue(
+    existing_next,
+    |track| track["provider"] == "queue",
+    ours,
+  );
+  set_queue_command(next, prev_tracks, revision)
+}
+
+/// `PUT me/player/queue` with `{"uris": [..]}`: replaces the queue group of the active device
+/// with exactly these tracks, read-modify-write from a fresh cluster so the context's upcoming
+/// entries are kept. This is how the app-owned queue reaches Spotify (see `core/queue_plan.rs`).
+/// UNVERIFIED against a real Soloist; the app does not trust it there and checks every boundary.
+pub async fn set_user_queue(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+  body: Option<&Value>,
+) -> anyhow::Result<Value> {
+  let uris: Vec<String> = body
+    .and_then(|body| body["uris"].as_array())
+    .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Missing uris"))?
+    .iter()
+    .filter_map(|uri| uri.as_str().map(str::to_owned))
+    .collect();
+  let cluster = observer(session).await?.cluster();
+  let state = &cluster.player_state;
+  let next: Vec<Value> = state.next_tracks.iter().map(provided_track_json).collect();
+  let prev: Vec<Value> = state.prev_tracks.iter().map(provided_track_json).collect();
+  command(
+    session,
+    query,
+    user_queue_command(next, prev, &uris, &state.queue_revision),
+  )
+  .await
+}
+
 fn queue_entry_query<'a>(query: &'a [(&str, String)]) -> anyhow::Result<(&'a str, usize)> {
   let uri =
     query_value(query, "uri").ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Missing uri"))?;
