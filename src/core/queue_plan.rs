@@ -8,7 +8,10 @@
 //! `core/app/queue_own.rs`.
 
 // Slim builds have no Spotify session, so the push helpers have no caller there.
-#![cfg_attr(not(any(feature = "spotagui", feature = "spotify-session")), allow(dead_code))]
+#![cfg_attr(
+  not(any(feature = "spotagui", feature = "spotify-session")),
+  allow(dead_code)
+)]
 
 use crate::core::plugin_api::TrackInfo;
 
