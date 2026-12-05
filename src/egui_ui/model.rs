@@ -179,9 +179,50 @@ pub struct QueueView {
   /// Spotify's entries can be started and removed one by one (`App::spotify_queue_is_editable`).
   #[serde(default)]
   pub editable: bool,
+  /// For each entry of `spotify.items`, its place in the engine's own queue list (`App::queue`).
+  /// The window hides the rows the own queue mirrors, so the shown place is not the engine's.
+  /// Empty when nothing was hidden (a view from before this field, or the demo): the shown place.
+  #[serde(default)]
+  pub origin: Vec<usize>,
 }
 
 impl QueueView {
+  /// The engine's index of Spotify entry `at` (its place in `spotify.items`).
+  pub fn engine_index(&self, at: usize) -> usize {
+    self.origin.get(at).copied().unwrap_or(at)
+  }
+
+  /// The place in `spotify.items` of the entry the engine knows at `index`.
+  pub fn shown_place(&self, index: usize) -> Option<usize> {
+    if self.origin.is_empty() {
+      return (index < self.spotify.items.len()).then_some(index);
+    }
+    self.origin.iter().position(|&o| o == index)
+  }
+
+  /// Drops Spotify entry `at` from the list the way the engine does: later entries move up one.
+  pub fn remove_spotify(&mut self, at: usize) {
+    self.spotify.items.remove(at);
+    if at < self.origin.len() {
+      self.origin.remove(at);
+      for o in &mut self.origin[at..] {
+        *o = o.saturating_sub(1);
+      }
+    }
+  }
+
+  /// Drops Spotify entries up to and including `at` (a play now), the rest move up.
+  pub fn drain_spotify_through(&mut self, at: usize) {
+    let gone = self.engine_index(at) + 1;
+    self.spotify.items.drain(..=at);
+    if !self.origin.is_empty() {
+      self.origin.drain(..=at.min(self.origin.len() - 1));
+      for o in &mut self.origin {
+        *o = o.saturating_sub(gone);
+      }
+    }
+  }
+
   /// How many rows there are: the native queue first, then the Spotify queue.
   pub fn len(&self) -> usize {
     self.native.len() + self.spotify.items.len()

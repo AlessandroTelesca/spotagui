@@ -89,8 +89,10 @@ pub fn forget_playlist(snapshot: &mut Snapshot, uri: &str) {
   cached.retain(|held| !(held.view.kind == Kind::Playlist && held.view.key == uri));
 }
 
-/// Where Spotify's entry `uri` is in the queue's own list: at `index` when it is still there, else
-/// its first place (the engine's rule: the index is only a guard).
+/// Where Spotify's entry `uri` is in the window's list (`spotify.items`), given the engine index
+/// the call carries: at that index when the entry is still there, else its first place (the
+/// engine's rule: the index is only a guard). The window's list may hide rows, so the index goes
+/// through `QueueView::shown_place`.
 pub fn spotify_entry(queue: &super::model::QueueView, uri: &str, index: usize) -> Option<usize> {
   let is = |at: usize| {
     queue
@@ -99,8 +101,8 @@ pub fn spotify_entry(queue: &super::model::QueueView, uri: &str, index: usize) -
       .as_deref()
       == Some(uri)
   };
-  if is(index) {
-    return Some(index);
+  if let Some(at) = queue.shown_place(index).filter(|&at| is(at)) {
+    return Some(at);
   }
   (0..queue.spotify.items.len()).find(|&at| is(at))
 }
@@ -163,7 +165,7 @@ pub fn optimistic(
     Call::RemoveQueueEntry { uri, index } => {
       let queue = Arc::make_mut(&mut snapshot.queue);
       if let Some(at) = spotify_entry(queue, uri, *index) {
-        queue.spotify.items.remove(at);
+        queue.remove_spotify(at);
         if at < queue.manual {
           queue.manual -= 1;
         }
@@ -173,7 +175,7 @@ pub fn optimistic(
       // The entries before it, and it, are behind: the list is what is left after it.
       let queue = Arc::make_mut(&mut snapshot.queue);
       if let Some(at) = spotify_entry(queue, uri, *index) {
-        queue.spotify.items.drain(..=at);
+        queue.drain_spotify_through(at);
         queue.manual = queue.manual.saturating_sub(at + 1);
       }
     }
@@ -325,6 +327,44 @@ mod tests {
     assert_eq!(snapshot.queue.spotify.items.len(), 19);
     assert_eq!(snapshot.queue.manual, 0);
     assert_eq!(snapshot.queue.row(native).unwrap().uri.unwrap(), uri(6));
+  }
+
+  #[test]
+  fn the_echo_hits_the_right_row_when_mirrored_rows_are_hidden() {
+    // Engine list `[a, b, x, y, x]` with `a`, `b` mirrored and hidden: the window lists `[x, y, x]`.
+    let mut view = crate::egui_ui::demo::queue();
+    view.native.clear();
+    view.spotify.items = [2usize, 3, 2]
+      .iter()
+      .map(|&i| view.spotify.items[i].clone())
+      .collect();
+    view.origin = vec![2, 3, 4];
+    view.manual = 0;
+    let x = view.row(0).unwrap().uri.unwrap();
+    let mut snapshot = Snapshot {
+      queue: Arc::new(view),
+      ..Snapshot::default()
+    };
+    // The second `x` is engine index 4: the first stays, and the later rows' indexes close up.
+    let call = Call::RemoveQueueEntry {
+      uri: x.clone(),
+      index: 4,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    assert_eq!(snapshot.queue.spotify.items.len(), 2);
+    assert_eq!(
+      snapshot.queue.row(0).unwrap().uri.as_deref(),
+      Some(x.as_str())
+    );
+    assert_eq!(snapshot.queue.origin, [2, 3]);
+    // Starting the entry at engine index 3 drops it and the one before it.
+    let call = Call::PlayQueueEntry {
+      uri: snapshot.queue.row(1).unwrap().uri.unwrap(),
+      index: 3,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    assert!(snapshot.queue.spotify.items.is_empty());
+    assert!(snapshot.queue.origin.is_empty());
   }
 
   #[test]
