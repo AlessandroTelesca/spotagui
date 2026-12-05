@@ -55,41 +55,52 @@ pub fn splice_queue<T>(existing: Vec<T>, is_queued: impl Fn(&T) -> bool, ours: V
   next
 }
 
-/// What to do with the cluster's queue group, given the group the own queue wants (`desired`), the
-/// group last pushed (`pushed`) and what the cluster reports (`cluster`). All three are cut to
-/// the same window by the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fix {
-  /// They agree.
-  Nothing,
-  /// The cluster lost or never got the group, or the own queue changed since: send it again.
-  Push,
-  /// Someone else (a phone) put tracks into the group that the own queue never pushed: the own
-  /// queue takes the cluster's.
-  Adopt,
+/// How many leading entries of `queue` are handed to Spotify: the head when it is a Spotify
+/// track, else nothing. One entry only: Spotify's queue is a transport for the boundary, never
+/// asked to order or hold the rest (every reorder of a longer group failed live).
+pub fn handed_count(queue: &[TrackInfo]) -> usize {
+  delegable_prefix(queue).min(1)
 }
 
-/// Compares the groups. An empty cluster group with something wanted counts as a drop (a new
-/// context, a recovery, a restart) and is pushed again; a phone that clears the queue cannot be told
-/// apart from that, so spotagui's own Clear button is the way to empty it.
+/// What to do with the cluster's queue group, given what spotagui handed over (`handed`, zero or
+/// one uri), what the cluster reports (`cluster`) and the own queue (`own`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fix {
+  /// The group is exactly what was handed.
+  Nothing,
+  /// The handed head is missing, or a leftover of an older hand-over (an own entry) shows: hand
+  /// the group again, which replaces whatever the group holds.
+  Push,
+  /// These cluster indices are entries someone else (a phone) put into the group: the own queue
+  /// appends them, and the push that follows takes them out of Spotify's queue.
+  Import(Vec<usize>),
+}
+
+/// Compares the cluster's queue group with the handed head. The first cluster entry that is the
+/// handed head is ours (once); every other entry is foreign unless the own queue holds that uri
+/// (the engine still echoing an older hand-over: pushed again, never imported twice).
 ///
-/// Only a cluster entry that is in neither `desired` nor `pushed` is a foreign edit (a phone added
-/// a track): that is adopted. Any other difference (the old order echoed after a reorder, an
-/// appended order, a stale or shortened list) is the engine lagging or mangling our push, and
-/// spotagui's order is the master: it is pushed again.
-///
-/// Why: "'Play next' still adds songs at the end ... it just skipped the song that was queued
-/// before it" (user, 2026-12-05): adopting any difference turned [B, A] back into the engine's
-/// [A, B].
-pub fn reconcile(desired: &[String], pushed: &[String], cluster: &[String]) -> Fix {
-  if desired == cluster {
+/// Why: "...still watch for the queue ... if a phone, for example, adds a song, we can still pick
+/// that up, remove it from the Spotify queue, and add it to the queue in Spota GUI. But that
+/// means that queue edits aren't possible" (user, 2026-12-06). A phone's reorder or removal of
+/// our entry is ignored: the head is handed again.
+pub fn reconcile(handed: &[String], cluster: &[String], own: &[String]) -> Fix {
+  if handed == cluster {
     return Fix::Nothing;
   }
-  let foreign = cluster
-    .iter()
-    .any(|uri| !desired.contains(uri) && !pushed.contains(uri));
-  if foreign {
-    return Fix::Adopt;
+  let mut head_free = handed.first();
+  let mut foreign = Vec::new();
+  for (at, uri) in cluster.iter().enumerate() {
+    if head_free == Some(uri) {
+      head_free = None;
+    } else if own.contains(uri) {
+      // A leftover of an older hand-over: pushed again below.
+    } else {
+      foreign.push(at);
+    }
+  }
+  if !foreign.is_empty() {
+    return Fix::Import(foreign);
   }
   Fix::Push
 }
@@ -238,66 +249,64 @@ mod tests {
   }
 
   #[test]
-  fn agreeing_groups_need_nothing() {
-    let g = uris(&["a", "b"]);
-    assert_eq!(reconcile(&g, &g, &g), Fix::Nothing);
-    assert_eq!(reconcile(&[], &[], &[]), Fix::Nothing);
-  }
-
-  #[test]
-  fn a_dropped_group_is_pushed_again() {
-    assert_eq!(reconcile(&uris(&["a"]), &uris(&["a"]), &[]), Fix::Push);
-  }
-
-  #[test]
-  fn an_own_edit_not_yet_in_the_cluster_is_pushed() {
+  fn only_the_head_is_handed_over() {
+    let queue = [track("spotify:track:a"), track("spotify:track:b")];
+    assert_eq!(handed_count(&queue), 1);
     assert_eq!(
-      reconcile(&uris(&["b", "a"]), &uris(&["a"]), &uris(&["a"])),
+      handed_count(&[track("file:///x"), track("spotify:track:b")]),
+      0
+    );
+    assert_eq!(handed_count(&[]), 0);
+  }
+
+  #[test]
+  fn the_handed_head_alone_needs_nothing() {
+    assert_eq!(
+      reconcile(&uris(&["a"]), &uris(&["a"]), &uris(&["a", "b"])),
+      Fix::Nothing
+    );
+    assert_eq!(reconcile(&[], &[], &uris(&["b"])), Fix::Nothing);
+  }
+
+  #[test]
+  fn a_vanished_head_is_handed_again() {
+    assert_eq!(reconcile(&uris(&["a"]), &[], &uris(&["a"])), Fix::Push);
+  }
+
+  #[test]
+  fn a_foreign_entry_is_imported_and_the_head_is_not() {
+    assert_eq!(
+      reconcile(&uris(&["a"]), &uris(&["a", "x"]), &uris(&["a", "b"])),
+      Fix::Import(vec![1])
+    );
+    assert_eq!(
+      reconcile(&uris(&["a"]), &uris(&["x", "a", "y"]), &uris(&["a"])),
+      Fix::Import(vec![0, 2])
+    );
+  }
+
+  #[test]
+  fn a_foreign_entry_in_an_empty_hand_over_is_imported() {
+    assert_eq!(reconcile(&[], &uris(&["x"]), &[]), Fix::Import(vec![0]));
+  }
+
+  #[test]
+  fn a_second_copy_of_the_head_is_foreign() {
+    assert_eq!(
+      reconcile(&uris(&["a"]), &uris(&["a", "a"]), &uris(&["a"])),
       Fix::Push
     );
-  }
-
-  #[test]
-  fn a_foreign_track_in_the_group_is_adopted() {
     assert_eq!(
-      reconcile(
-        &uris(&["a", "b"]),
-        &uris(&["a", "b"]),
-        &uris(&["b", "a", "x"])
-      ),
-      Fix::Adopt
+      reconcile(&uris(&["a"]), &uris(&["a", "a"]), &[]),
+      Fix::Import(vec![1])
     );
   }
 
   #[test]
-  fn a_foreign_track_wins_even_when_the_own_queue_changed_too() {
+  fn an_old_head_still_echoed_is_pushed_away_not_imported() {
+    // Play next b over a: handed [b], the cluster still says [a], a is in the own queue.
     assert_eq!(
-      reconcile(&uris(&["z", "a"]), &uris(&["a"]), &uris(&["q"])),
-      Fix::Adopt
-    );
-  }
-
-  #[test]
-  fn the_old_order_echoed_after_a_play_next_is_pushed_not_adopted() {
-    // Queue [a], play next b: desired and pushed [b, a], the cluster still says [a].
-    assert_eq!(
-      reconcile(&uris(&["b", "a"]), &uris(&["b", "a"]), &uris(&["a"])),
-      Fix::Push
-    );
-  }
-
-  #[test]
-  fn an_appended_order_is_pushed_not_adopted() {
-    assert_eq!(
-      reconcile(&uris(&["b", "a"]), &uris(&["b", "a"]), &uris(&["a", "b"])),
-      Fix::Push
-    );
-  }
-
-  #[test]
-  fn a_reorder_of_our_own_tracks_is_pushed_not_adopted() {
-    assert_eq!(
-      reconcile(&uris(&["a", "b"]), &uris(&["a", "b"]), &uris(&["b", "a"])),
+      reconcile(&uris(&["b"]), &uris(&["a"]), &uris(&["b", "a"])),
       Fix::Push
     );
   }

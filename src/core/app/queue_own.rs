@@ -10,14 +10,16 @@ const START_MUTE: Duration = Duration::from_secs(12);
 /// (an edit or a track change starts it again).
 const PUSH_RETRIES: u8 = 2;
 
-/// The app-owned queue of Spotify tracks: `App::native_queue` is the master copy, Spotify's Connect
-/// queue (librespot's or Soloist's) carries the leading Spotify run of it. Decisions are the pure
-/// functions of `core/queue_plan.rs`.
+/// The app-owned queue: `App::native_queue` is the master copy and lives only in spotagui.
+/// Spotify's Connect queue (librespot's or Soloist's) is handed at most ONE entry, the head when
+/// it is a Spotify track, so the playing context stays and the change is gapless. Decisions are
+/// the pure functions of `core/queue_plan.rs`.
 ///
-/// Why: "Instead of using spotifys queue, add a fake queue, so spotagui controls it" and "Soloist
-/// sometimes has a lot of issues with the queue. So it can sync to it, but the main queue would be
-/// spotagui managed" (user, 2026-12-05). So the engine's queue is only a transport: a push after
-/// every edit, a reconcile step after anything that drops it, a check at every track boundary.
+/// Why: "I can see that it tries to move the queue around, but it doesn't manage to actually
+/// reorder it ... the best thing we can do is just have our own fake queue, but still watch for
+/// the queue on like if a phone, for example, adds a song, we can still pick that up, remove it
+/// from the Spotify queue, and add it to the queue in Spota GUI. But that means that queue edits
+/// aren't possible, but that's fine" (user, 2026-12-06).
 impl App {
   /// The window hands the leading Spotify run of the own queue to Spotify's queue from now on.
   /// Not called by the terminal frontend, whose queue keeps its suspend/resume behaviour.
@@ -32,13 +34,13 @@ impl App {
     self.queue_delegation && self.spotify_queue_is_editable()
   }
 
-  /// The uris of the leading Spotify run of the own queue (what Spotify's queue should hold).
-  /// Empty unless delegation is asked for.
+  /// The uris handed to Spotify's queue: the own queue's head when it is a Spotify track (at most
+  /// one). Empty unless delegation is asked for.
   pub fn delegated_queue_uris(&self) -> Vec<String> {
     if !self.queue_delegation {
       return Vec::new();
     }
-    let prefix = queue_plan::delegable_prefix(&self.native_queue);
+    let prefix = queue_plan::handed_count(&self.native_queue);
     self.native_queue[..prefix]
       .iter()
       .filter_map(|track| track.uri.clone())
@@ -48,7 +50,7 @@ impl App {
   /// Whether the next entry of the own queue is one Spotify's player plays by itself, so the
   /// end of a context track must not suspend the context.
   pub(crate) fn queue_head_is_delegated(&self) -> bool {
-    self.queue_delegating() && queue_plan::delegable_prefix(&self.native_queue) > 0
+    self.queue_delegating() && queue_plan::handed_count(&self.native_queue) > 0
   }
 
   /// The own queue changed by hand: the push goes out with the next tick.
@@ -67,6 +69,11 @@ impl App {
     }
     let uris = self.delegated_queue_uris();
     if uris.is_empty() && self.queue_pushed.is_empty() {
+      return;
+    }
+    // An edit that leaves the head alone (an add at the end) changes nothing for Spotify; a
+    // reconcile retry (`queue_push_retries > 0`) sends again.
+    if uris == self.queue_pushed && self.queue_push_retries == 0 {
       return;
     }
     self.queue_pushed = uris.clone();
@@ -111,10 +118,8 @@ impl App {
         if let Some(pos) = self.queue_pushed.iter().position(|u| u == uri) {
           self.queue_pushed.remove(pos);
         }
-        if at > 0 {
-          // The engine's queue no longer matches ours: send it again.
-          self.queue_push_pending = true;
-        }
+        // The next head goes to Spotify now (nothing when the queue is empty).
+        self.queue_push_pending = true;
         #[cfg(feature = "ai-dj")]
         self.dj.reset_refill_backoff();
         self
@@ -170,13 +175,15 @@ impl App {
     let pending = self.context_switch.take();
     self.dispatch(IoEvent::StartPlayback(None, Some(uris), Some(0)));
     self.context_switch = pending;
-    // The cluster's queue is dropped by the new context: push the rest again once it settles.
+    // The new context dropped the cluster's queue group: hand the next head once it settles.
+    self.queue_pushed.clear();
     self.queue_push_pending = true;
   }
 
-  /// A fetched Spotify queue is stored: compares its queue group with the own queue and fixes a
-  /// difference (push again after a drop, adopt a phone's edit). Bounded, and silent while a push
-  /// has not echoed yet.
+  /// A fetched Spotify queue is stored: compares its queue group with the handed head. An entry
+  /// that is not ours (a phone added it) goes to the end of the own queue and the push that
+  /// follows takes it out of Spotify's queue; a vanished head is handed again. Bounded, and
+  /// silent while a hand-over has not echoed yet.
   pub(crate) fn reconcile_user_queue(&mut self) {
     if !self.queue_delegating() || self.queue_push_pending {
       return;
@@ -194,23 +201,26 @@ impl App {
     if state.currently_playing.is_none() {
       return;
     }
-    let window = queue_plan::QUEUE_WINDOW;
-    let cluster_items: Vec<&PlayableInfo> = state
+    let group: Vec<PlayableInfo> = state
       .queue
       .iter()
-      .take(self.queue_manual_count.min(window))
+      .take(self.queue_manual_count.min(queue_plan::QUEUE_WINDOW))
+      .cloned()
       .collect();
-    let cluster: Vec<String> = cluster_items
+    let cluster: Vec<String> = group
       .iter()
-      .filter_map(|item| match item {
-        PlayableInfo::Track(t) => t.uri.clone(),
-        PlayableInfo::Episode(e) => e.uri.clone(),
+      .map(|item| match item {
+        PlayableInfo::Track(t) => t.uri.clone().unwrap_or_default(),
+        PlayableInfo::Episode(e) => e.uri.clone().unwrap_or_default(),
       })
       .collect();
-    let desired_all = self.delegated_queue_uris();
-    let desired: Vec<String> = desired_all.iter().take(window).cloned().collect();
-    let pushed: Vec<String> = self.queue_pushed.iter().take(window).cloned().collect();
-    match queue_plan::reconcile(&desired, &pushed, &cluster) {
+    let own: Vec<String> = self
+      .native_queue
+      .iter()
+      .filter_map(|t| t.uri.clone())
+      .collect();
+    let handed = self.delegated_queue_uris();
+    match queue_plan::reconcile(&handed, &cluster, &own) {
       Fix::Nothing => self.queue_push_retries = 0,
       Fix::Push => {
         if self.queue_push_retries < PUSH_RETRIES {
@@ -218,22 +228,18 @@ impl App {
           self.queue_push_pending = true;
         }
       }
-      Fix::Adopt => {
-        let adopted: Option<Vec<TrackInfo>> = cluster_items
-          .iter()
-          .map(|item| match item {
-            PlayableInfo::Track(t) => Some(t.clone()),
-            PlayableInfo::Episode(_) => None,
-          })
-          .collect();
-        let Some(adopted) = adopted else {
+      Fix::Import(at) => {
+        if self.queue_push_retries >= PUSH_RETRIES {
           return;
-        };
-        let keep_from = desired_all.len().min(window);
-        let prefix = queue_plan::delegable_prefix(&self.native_queue);
-        let tail: Vec<TrackInfo> = self.native_queue[keep_from.min(prefix)..].to_vec();
-        self.queue_pushed = adopted.iter().filter_map(|t| t.uri.clone()).collect();
-        self.native_queue = adopted.into_iter().chain(tail).collect();
+        }
+        self.queue_push_retries += 1;
+        for index in at {
+          // An episode cannot join the own queue: it is only taken out of Spotify's.
+          if let Some(PlayableInfo::Track(track)) = group.get(index) {
+            self.native_queue.push(track.clone());
+          }
+        }
+        self.queue_push_pending = true;
         self
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::Queue);
@@ -289,26 +295,28 @@ mod tests {
   }
 
   #[test]
-  fn delegated_uris_are_the_leading_spotify_run() {
-    let mut app = App::default();
-    app.enable_queue_delegation();
-    app.native_queue = vec![
-      spotify("spotify:track:a"),
-      spotify("file:///x"),
-      spotify("spotify:track:b"),
-    ];
-    assert_eq!(app.delegated_queue_uris(), ["spotify:track:a"]);
-  }
-
-  #[test]
-  fn the_expected_track_starting_leaves_the_own_queue() {
+  fn only_the_head_is_handed_over() {
     let mut app = App::default();
     app.enable_queue_delegation();
     app.native_queue = vec![spotify("spotify:track:a"), spotify("spotify:track:b")];
-    app.queue_pushed = vec!["spotify:track:a".into(), "spotify:track:b".into()];
+    assert_eq!(app.delegated_queue_uris(), ["spotify:track:a"]);
+    app.native_queue = vec![spotify("file:///x"), spotify("spotify:track:b")];
+    assert!(app.delegated_queue_uris().is_empty());
+  }
+
+  #[test]
+  fn the_expected_track_starting_leaves_the_own_queue_and_hands_the_next() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a"), spotify("spotify:track:b")];
+    app.queue_pushed = vec!["spotify:track:a".into()];
     app.queue_track_started("spotify:track:a", true);
     assert_eq!(app.delegated_queue_uris(), ["spotify:track:b"]);
-    assert_eq!(app.queue_pushed, ["spotify:track:b"]);
+    assert!(app.queue_pushed.is_empty());
+    app.flush_user_queue();
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::SetUserQueue(uris)) if uris == ["spotify:track:b"]
+    ));
   }
 
   #[test]
@@ -349,133 +357,176 @@ mod tests {
     assert!(rx.try_recv().is_err());
   }
 
-  #[test]
-  fn an_edit_pushes_the_leading_spotify_run_once_per_flush() {
-    let (mut app, rx) = app_with_queue();
-    app.native_queue = vec![spotify("spotify:track:a"), spotify("file:///x")];
-    app.note_user_queue_edit();
-    app.note_user_queue_edit();
-    app.flush_user_queue();
-    app.flush_user_queue();
-    assert!(matches!(
-      rx.try_recv(),
-      Ok(IoEvent::SetUserQueue(uris)) if uris == ["spotify:track:a"]
-    ));
-    assert!(rx.try_recv().is_err());
+  fn cluster_with(app: &mut App, group: &[&str]) {
+    app.queue = Some(QueueState {
+      currently_playing: Some(PlayableInfo::Track(spotify("spotify:track:now"))),
+      queue: group
+        .iter()
+        .map(|u| PlayableInfo::Track(spotify(u)))
+        .chain([PlayableInfo::Track(spotify("spotify:track:ctx"))])
+        .collect(),
+    });
+    app.set_queue_manual_count(group.len());
+    app.queue_push_settle_until = None;
+  }
+
+  fn pushes(rx: &std::sync::mpsc::Receiver<IoEvent>) -> Vec<Vec<String>> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+      .filter_map(|e| match e {
+        IoEvent::SetUserQueue(uris) => Some(uris),
+        _ => None,
+      })
+      .collect()
+  }
+
+  fn uri_list(app: &App) -> Vec<&str> {
+    app
+      .native_queue
+      .iter()
+      .filter_map(|t| t.uri.as_deref())
+      .collect()
   }
 
   #[test]
-  fn a_dropped_cluster_group_is_pushed_again_a_bounded_number_of_times() {
+  fn an_edit_hands_only_the_head_once_per_flush() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a"), spotify("spotify:track:b")];
+    app.note_user_queue_edit();
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    app.flush_user_queue();
+    assert_eq!(pushes(&rx), [["spotify:track:a"]]);
+  }
+
+  #[test]
+  fn an_edit_that_leaves_the_head_alone_sends_nothing() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a")];
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    app.native_queue.push(spotify("spotify:track:y"));
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    assert_eq!(pushes(&rx).len(), 1);
+  }
+
+  #[test]
+  fn play_next_while_a_head_is_handed_swaps_the_handed_entry() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a")];
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    app.queue_next(spotify("spotify:track:b"));
+    app.flush_user_queue();
+    assert_eq!(uri_list(&app), ["spotify:track:b", "spotify:track:a"]);
+    // Replacing the group by [b] takes a out of Spotify's queue and hands b in one command.
+    assert_eq!(pushes(&rx), [["spotify:track:a"], ["spotify:track:b"]]);
+  }
+
+  #[test]
+  fn clearing_the_head_takes_it_out_of_spotifys_queue() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a")];
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    app.native_queue.clear();
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    let sent = pushes(&rx);
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].is_empty());
+  }
+
+  #[test]
+  fn a_phones_track_goes_to_the_end_and_leaves_spotifys_queue() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a"), spotify("spotify:track:b")];
+    app.queue_pushed = vec!["spotify:track:a".into()];
+    cluster_with(&mut app, &["spotify:track:a", "spotify:track:phone"]);
+    app.reconcile_user_queue();
+    assert_eq!(
+      uri_list(&app),
+      ["spotify:track:a", "spotify:track:b", "spotify:track:phone"]
+    );
+    app.flush_user_queue();
+    assert_eq!(pushes(&rx), [["spotify:track:a"]]);
+  }
+
+  #[test]
+  fn our_own_handed_head_is_not_imported() {
     let (mut app, rx) = app_with_queue();
     app.native_queue = vec![spotify("spotify:track:a")];
     app.queue_pushed = vec!["spotify:track:a".into()];
-    app.queue = Some(QueueState {
-      currently_playing: Some(PlayableInfo::Track(spotify("spotify:track:now"))),
-      queue: vec![PlayableInfo::Track(spotify("spotify:track:c"))],
-    });
-    app.set_queue_manual_count(0);
-    for _ in 0..5 {
-      app.reconcile_user_queue();
-      app.flush_user_queue();
-      app.queue_push_settle_until = None;
-    }
-    let pushes = std::iter::from_fn(|| rx.try_recv().ok()).count();
-    assert_eq!(pushes, PUSH_RETRIES as usize);
+    cluster_with(&mut app, &["spotify:track:a"]);
+    app.reconcile_user_queue();
+    assert_eq!(app.native_queue.len(), 1);
+    assert!(!app.queue_push_pending);
+    assert!(pushes(&rx).is_empty());
   }
 
   #[test]
-  fn a_foreign_track_in_the_queue_group_is_adopted() {
-    let (mut app, _rx) = app_with_queue();
-    app.native_queue = vec![spotify("spotify:track:a"), spotify("spotify:track:b")];
-    app.queue_pushed = vec!["spotify:track:a".into(), "spotify:track:b".into()];
-    app.queue = Some(QueueState {
-      currently_playing: Some(PlayableInfo::Track(spotify("spotify:track:now"))),
-      queue: vec![
-        PlayableInfo::Track(spotify("spotify:track:b")),
-        PlayableInfo::Track(spotify("spotify:track:phone")),
-        PlayableInfo::Track(spotify("spotify:track:a")),
-      ],
-    });
-    app.set_queue_manual_count(3);
-    app.reconcile_user_queue();
-    assert_eq!(
-      app.delegated_queue_uris(),
-      ["spotify:track:b", "spotify:track:phone", "spotify:track:a"]
-    );
-  }
-
-  /// Queue [A], play next B; the engine reports `cluster` after the push settled.
-  fn play_next_then_echo(cluster: &[&str]) -> App {
+  fn imports_are_bounded_when_spotify_keeps_the_entry() {
     let (mut app, _rx) = app_with_queue();
     app.native_queue = vec![spotify("spotify:track:a")];
-    app.queue_next(spotify("spotify:track:b"));
-    app.flush_user_queue();
-    app.queue_push_settle_until = None;
-    app.queue = Some(QueueState {
-      currently_playing: Some(PlayableInfo::Track(spotify("spotify:track:now"))),
-      queue: cluster
-        .iter()
-        .map(|u| PlayableInfo::Track(spotify(u)))
-        .collect(),
-    });
-    app.set_queue_manual_count(cluster.len());
-    app.reconcile_user_queue();
-    app
+    app.queue_pushed = vec!["spotify:track:a".into()];
+    for _ in 0..6 {
+      cluster_with(&mut app, &["spotify:track:a", "spotify:track:phone"]);
+      app.reconcile_user_queue();
+      app.flush_user_queue();
+    }
+    assert!(app.native_queue.len() <= 1 + PUSH_RETRIES as usize);
   }
 
   #[test]
-  fn play_next_keeps_its_place_when_the_cluster_echoes_the_old_order() {
-    let app = play_next_then_echo(&["spotify:track:a"]);
-    assert_eq!(
-      app.delegated_queue_uris(),
-      ["spotify:track:b", "spotify:track:a"]
-    );
-    assert!(app.queue_push_pending);
+  fn a_vanished_head_is_handed_again_a_bounded_number_of_times() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a")];
+    app.queue_pushed = vec!["spotify:track:a".into()];
+    for _ in 0..5 {
+      cluster_with(&mut app, &[]);
+      app.reconcile_user_queue();
+      app.flush_user_queue();
+    }
+    assert_eq!(pushes(&rx).len(), PUSH_RETRIES as usize);
   }
 
   #[test]
-  fn play_next_keeps_its_place_when_the_cluster_appends_it() {
-    let app = play_next_then_echo(&["spotify:track:a", "spotify:track:b"]);
-    assert_eq!(
-      app.delegated_queue_uris(),
-      ["spotify:track:b", "spotify:track:a"]
-    );
-  }
-
-  #[test]
-  fn play_next_keeps_its_place_when_the_cluster_list_is_empty() {
-    let app = play_next_then_echo(&[]);
-    assert_eq!(
-      app.delegated_queue_uris(),
-      ["spotify:track:b", "spotify:track:a"]
-    );
-  }
-
-  #[test]
-  fn the_engine_playing_the_later_entry_first_drops_only_that_one() {
-    let mut app = App::default();
-    app.enable_queue_delegation();
-    app.native_queue = vec![spotify("spotify:track:b"), spotify("spotify:track:a")];
-    app.queue_pushed = vec!["spotify:track:b".into(), "spotify:track:a".into()];
-    app.queue_track_started("spotify:track:a", true);
-    assert_eq!(app.delegated_queue_uris(), ["spotify:track:b"]);
-    assert_eq!(app.queue_pushed, ["spotify:track:b"]);
-    assert!(app.queue_push_pending);
-  }
-
-  #[test]
-  fn a_stale_fetch_right_after_a_push_is_ignored() {
+  fn a_stale_fetch_right_after_a_hand_over_is_ignored() {
     let (mut app, _rx) = app_with_queue();
     app.native_queue = vec![spotify("spotify:track:a")];
     app.note_user_queue_edit();
     app.flush_user_queue();
-    app.queue = Some(QueueState {
-      currently_playing: Some(PlayableInfo::Track(spotify("spotify:track:now"))),
-      queue: vec![PlayableInfo::Track(spotify("spotify:track:z"))],
-    });
-    app.set_queue_manual_count(1);
+    cluster_with(&mut app, &["spotify:track:z"]);
+    app.queue_push_settle_until = Some(Instant::now() + Duration::from_secs(2));
     app.reconcile_user_queue();
-    assert_eq!(app.delegated_queue_uris(), ["spotify:track:a"]);
+    assert_eq!(app.native_queue.len(), 1);
+  }
+
+  #[test]
+  fn the_old_head_echoed_after_play_next_is_not_imported() {
+    let (mut app, _rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a")];
+    app.note_user_queue_edit();
+    app.flush_user_queue();
+    app.queue_next(spotify("spotify:track:b"));
+    app.flush_user_queue();
+    cluster_with(&mut app, &["spotify:track:a"]);
+    app.reconcile_user_queue();
+    assert_eq!(app.native_queue.len(), 2);
+  }
+
+  #[test]
+  fn a_wrong_start_at_a_boundary_is_corrected_with_the_head() {
+    let (mut app, rx) = app_with_queue();
+    app.native_queue = vec![spotify("spotify:track:a"), spotify("spotify:track:b")];
+    app.queue_pushed = vec!["spotify:track:a".into()];
+    app.queue_track_started("spotify:track:ctx", true);
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::StartPlayback(None, Some(uris), Some(0))) if uris[0] == "spotify:track:a"
+    ));
+    assert!(app.queue_pushed.is_empty());
+    assert_eq!(app.native_queue.len(), 2);
   }
 
   #[test]

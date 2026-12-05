@@ -37,7 +37,7 @@ appending. This file stays in context for the whole session.
 - **cover cache** — `cache::Covers`: cover bytes on disk (size-capped LRU) plus decoded textures in memory.
 - **dynamic colour source** — which cover tints the window (`theme.rs:Source`: opened page, playing context, playing track), chosen by the `Colouring` setting.
 - **Soloist** — Spotify's own player binary, an alternative to the built-in librespot engine (`behavior.playback_engine`); see `src/infra/soloist/AGENTS.md`.
-- **own queue** — App::native_queue as the master copy of the queued tracks; its leading Spotify tracks are pushed into Spotify's/Soloist's Connect queue, which is only the transport. See src/infra/queue/AGENTS.md.
+- **own queue** — App::native_queue as the master copy of the queued tracks; Spotify/Soloist is handed only its head track (and a phone's added entries are imported to its end). See src/infra/queue/AGENTS.md.
 - **party** — the engine's listening party (host or join with a code); the window only shows it (`pages/party.rs`).
 - **offline / demo mode** — `spotagui --offline`: the window with no engine and invented data (`offline.rs`, `demo.rs`). See `superdoc/architecture/building-and-testing.md`.
 - **context switch** — a pending "play this playlist/album next": the playing track and own queue finish, then it starts (`core/app/context_switch.rs`). See `superdoc/features/pages/card-menu.md`.
