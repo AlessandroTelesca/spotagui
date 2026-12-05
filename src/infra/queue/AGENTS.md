@@ -19,11 +19,14 @@ the context's continuation stays, provider `queue`), once per tick after any edi
 interception (`handle_native_spotify_track_end` suspends the context only when the head is *not*
 delegated). Rules:
 
-- Pop on start: the driver reports every track change to `queue_track_started`; the started uri
-  leaves the queue (`check_started`).
+- Pop on start: the driver reports every track change to `queue_track_started`; only the entry
+  that started leaves the queue (`check_started`, among the first 5). An out-of-order start (the
+  engine played the second entry first) keeps the entries before it and pushes again.
 - Reconcile after each stored queue fetch (`reconcile_user_queue`): a dropped cluster group is
   pushed again (at most 2 in a row, reset by an edit or a track change, silent for 3 s after a
-  push); a different group is adopted (the phone wins). A phone *clearing* the queue cannot be told
+  push); any other difference (old order echoed, appended order, stale or short list) is pushed
+  again too: spotagui's order is the master. The group is adopted only when it holds a uri that is
+  in neither the own nor the last pushed group (a phone added a track). A phone *clearing* the queue cannot be told
   from a drop and is pushed again: Clear in spotagui is the way.
 - Check at every boundary: a started track that is not the expected head, when spotagui did not
   ask for a start itself (`dispatch` mutes the check for 12 s on a context/uri start, previous,
@@ -32,6 +35,11 @@ delegated). Rules:
 - A queue row click on a delegated head does the same corrective start.
 - Not delegated (the old queue slot path): another Connect device playing (Spotify items go to the
   end of its queue, no front insert), a parked backend, decoded owners.
+
+*Why (reconcile/pop):* "'Play next' still adds songs at the end (at least visually in the queue).
+Right now, it just skipped the song that was queued before it" (user, 2026-12-05). Adopting every
+difference turned a pushed [B, A] back into the engine's lagging/appended [A, B], and popping
+"through" a played entry then dropped A.
 
 *Why:* "Instead of using spotifys queue, add a fake queue, so spotagui controls it" (user,
 2026-12-05); a push rather than a one-track-at-a-time sequencer keeps gapless playback and
