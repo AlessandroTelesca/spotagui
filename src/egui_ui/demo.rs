@@ -245,6 +245,7 @@ pub fn queue() -> QueueView {
     manual: 2,
     loaded: true,
     editable: true,
+    origin: Vec::new(),
   }
 }
 

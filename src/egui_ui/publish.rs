@@ -1256,8 +1256,15 @@ fn history_view(app: &App) -> HistoryView {
 fn queue_view(app: &App) -> QueueView {
   let mut spotify = queue_snapshot(app);
   let mut manual = app.queue_manual_count();
-  hide_mirrored_entries(&app.delegated_queue_uris(), &mut spotify.items, &mut manual);
+  let mut origin: Vec<usize> = (0..spotify.items.len()).collect();
+  hide_mirrored_entries(
+    &app.delegated_queue_uris(),
+    &mut spotify.items,
+    &mut origin,
+    &mut manual,
+  );
   QueueView {
+    origin,
     spotify,
     native: app.queue_view().1.clone(),
     manual,
@@ -1268,10 +1275,12 @@ fn queue_view(app: &App) -> QueueView {
 
 /// Takes the rows of Spotify's queue group that the own queue mirrors out of the Spotify list, so
 /// the user group is listed once (as the own queue's rows) and "Next from <context>" follows it.
-/// A queue entry the own queue does not know (a phone's, not adopted yet) stays.
+/// A queue entry the own queue does not know (a phone's, not adopted yet) stays. `origin` holds the
+/// engine index of each item and is thinned the same way, so a row still names its engine place.
 fn hide_mirrored_entries(
   mirrored: &[String],
   items: &mut Vec<crate::core::plugin_api::QueueItemSnapshot>,
+  origin: &mut Vec<usize>,
   manual: &mut usize,
 ) {
   if mirrored.is_empty() {
@@ -1290,10 +1299,17 @@ fn hide_mirrored_entries(
     .collect();
   let hide = crate::core::queue_plan::mirrored_manual(mirrored, &uris);
   let mut at = 0;
+  let keep = |at: usize| !hide.get(at).copied().unwrap_or(false);
   items.retain(|_| {
-    let keep = !hide.get(at).copied().unwrap_or(false);
+    let kept = keep(at);
     at += 1;
-    keep
+    kept
+  });
+  let mut at = 0;
+  origin.retain(|_| {
+    let kept = keep(at);
+    at += 1;
+    kept
   });
   *manual -= hide.iter().filter(|hidden| **hidden).count();
 }
@@ -1395,7 +1411,14 @@ mod tests {
   fn the_user_group_is_listed_once_and_the_context_follows() {
     let mut items = vec![queue_item("a"), queue_item("b"), queue_item("c1")];
     let mut manual = 2;
-    hide_mirrored_entries(&["a".into(), "b".into()], &mut items, &mut manual);
+    let mut origin: Vec<usize> = (0..items.len()).collect();
+    hide_mirrored_entries(
+      &["a".into(), "b".into()],
+      &mut items,
+      &mut origin,
+      &mut manual,
+    );
+    assert_eq!(origin, [2]);
     assert_eq!(manual, 0);
     assert_eq!(items.len(), 1);
   }
@@ -1404,7 +1427,9 @@ mod tests {
   fn a_queue_entry_the_own_queue_does_not_know_stays_listed() {
     let mut items = vec![queue_item("a"), queue_item("phone"), queue_item("c1")];
     let mut manual = 2;
-    hide_mirrored_entries(&["a".into()], &mut items, &mut manual);
+    let mut origin: Vec<usize> = (0..items.len()).collect();
+    hide_mirrored_entries(&["a".into()], &mut items, &mut origin, &mut manual);
+    assert_eq!(origin, [1, 2]);
     assert_eq!(manual, 1);
     assert_eq!(items.len(), 2);
   }
@@ -1413,7 +1438,9 @@ mod tests {
   fn a_context_track_that_is_also_queued_is_not_hidden() {
     let mut items = vec![queue_item("a"), queue_item("a")];
     let mut manual = 1;
-    hide_mirrored_entries(&["a".into()], &mut items, &mut manual);
+    let mut origin: Vec<usize> = (0..items.len()).collect();
+    hide_mirrored_entries(&["a".into()], &mut items, &mut origin, &mut manual);
+    assert_eq!(origin, [1]);
     assert_eq!(items.len(), 1);
     assert_eq!(manual, 0);
   }

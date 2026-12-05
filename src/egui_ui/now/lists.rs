@@ -5,7 +5,7 @@ use crate::core::action::Action;
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu::{self, Member, Place, Subject};
-use crate::egui_ui::model::{Card, Snapshot, TrackRow};
+use crate::egui_ui::model::{Card, QueueView, Snapshot, TrackRow};
 use crate::egui_ui::style::{self, Palette};
 use crate::egui_ui::widgets::clip::{self, Keyed, Press};
 use crate::egui_ui::widgets::reorder;
@@ -60,31 +60,29 @@ pub fn remove_queue_item(row: &TrackRow, position: usize) -> Option<Command> {
 pub enum Entry {
   /// A row of the app's own queue (addressed by its position among those rows).
   Own,
-  /// An upcoming Spotify entry; the number is its place in Spotify's list, which is the row's
-  /// index less the app's own rows (the engine counts only its own list).
+  /// An upcoming Spotify entry; the number is its index in the engine's own queue list
+  /// (`QueueView::engine_index`), not its row: the rows the own queue mirrors are hidden from the
+  /// window's list, so the two differ. The engine uses it as a guard and falls back to the first
+  /// entry with the same uri.
   Spotify(usize),
 }
 
 /// Which way row `index` is addressed, or `None` when nothing can be done to it: a Spotify entry
 /// of a player that does not take edits (a decoded source or an external device).
-pub fn entry_of(index: usize, native_len: usize, editable: bool) -> Option<Entry> {
+pub fn entry_of(queue: &QueueView, index: usize) -> Option<Entry> {
+  let native_len = queue.native.len();
   if index < native_len {
     Some(Entry::Own)
-  } else if editable {
-    Some(Entry::Spotify(index - native_len))
+  } else if queue.editable {
+    Some(Entry::Spotify(queue.engine_index(index - native_len)))
   } else {
     None
   }
 }
 
 /// Starts queue row `index` now.
-pub fn play_entry(
-  row: &TrackRow,
-  index: usize,
-  native_len: usize,
-  editable: bool,
-) -> Option<Command> {
-  match entry_of(index, native_len, editable)? {
+pub fn play_entry(queue: &QueueView, row: &TrackRow, index: usize) -> Option<Command> {
+  match entry_of(queue, index)? {
     Entry::Own => play_queue_item(row, index),
     Entry::Spotify(at) => Some(Command::Call(Call::PlayQueueEntry {
       uri: row.uri.clone()?,
@@ -96,16 +94,10 @@ pub fn play_entry(
 /// Takes queue row `index` out of the queue. The own queue's rows and the Spotify entries the own
 /// queue does not know (a phone's, in front of `context_start`) can go; the context's
 /// continuation ("Next from ...") cannot: it is not a queue, it is what plays after it.
-pub fn remove_entry(
-  row: &TrackRow,
-  index: usize,
-  native_len: usize,
-  context_start: usize,
-  editable: bool,
-) -> Option<Command> {
-  match entry_of(index, native_len, editable)? {
+pub fn remove_entry(queue: &QueueView, row: &TrackRow, index: usize) -> Option<Command> {
+  match entry_of(queue, index)? {
     Entry::Own => remove_queue_item(row, index),
-    Entry::Spotify(_) if index >= context_start => None,
+    Entry::Spotify(_) if index >= queue.context_start() => None,
     Entry::Spotify(at) => Some(Command::Call(Call::RemoveQueueEntry {
       uri: row.uri.clone()?,
       index: at,
@@ -115,7 +107,7 @@ pub fn remove_entry(
 
 /// The removals for the rows `rows` of the queue, the last row first so the positions of the
 /// ones still to go stay true while the engine drops them one by one.
-pub fn remove_entries(queue: &crate::egui_ui::model::QueueView, rows: &[usize]) -> Vec<Command> {
+pub fn remove_entries(queue: &QueueView, rows: &[usize]) -> Vec<Command> {
   let mut rows = rows.to_vec();
   rows.sort_unstable_by(|a, b| b.cmp(a));
   rows.dedup();
@@ -123,13 +115,7 @@ pub fn remove_entries(queue: &crate::egui_ui::model::QueueView, rows: &[usize]) 
     .into_iter()
     .filter_map(|at| {
       let row = queue.row(at)?;
-      remove_entry(
-        &row,
-        at,
-        queue.native.len(),
-        queue.context_start(),
-        queue.editable,
-      )
+      remove_entry(queue, &row, at)
     })
     .collect()
 }
@@ -137,7 +123,7 @@ pub fn remove_entries(queue: &crate::egui_ui::model::QueueView, rows: &[usize]) 
 /// What a list key does to the selected queue `rows`: Delete takes them out of the queue (the
 /// ones that can go: see [`entry_of`]), Ctrl+C copies their tracks, Ctrl+X does both. A paste
 /// has no meaning in the queue.
-pub fn keyed(queue: &crate::egui_ui::model::QueueView, rows: &[usize], press: &Press) -> Keyed {
+pub fn keyed(queue: &QueueView, rows: &[usize], press: &Press) -> Keyed {
   let copy = || {
     let uris: Vec<String> = rows
       .iter()
@@ -538,7 +524,7 @@ pub fn queue(
       let id = Id::unique(("now-queue-row", i));
       let tip = format!("{}\n{}", row.title, row.artists);
       // What the app queued, and Spotify's own entries while the player takes edits.
-      let entry = entry_of(i, queue.native.len(), queue.editable);
+      let entry = entry_of(queue, i);
       // Play now works on every row the player takes edits for; the removal only on the queue's
       // own rows (see `remove_entry`).
       let playable = entry.is_some();
@@ -561,20 +547,12 @@ pub fn queue(
       over_row |= result.response.contains_pointer();
       rows.pointer(ui, i, &row, &result);
       drop.row(ui, palette, i, result.response.rect);
-      let play = |out: &mut Vec<Command>| {
-        out.extend(play_entry(&row, i, queue.native.len(), queue.editable))
-      };
+      let play = |out: &mut Vec<Command>| out.extend(play_entry(queue, &row, i));
       if result.cover_clicked || matches!(rows.clicked(ui, i, &result), Click::Play) {
         play(out);
       }
       if result.trailing_clicked {
-        out.extend(remove_entry(
-          &row,
-          i,
-          queue.native.len(),
-          queue.context_start(),
-          queue.editable,
-        ));
+        out.extend(remove_entry(queue, &row, i));
       }
       if result.middle_clicked && removable {
         // The whole selection when the row is part of one, else the row alone.
@@ -939,29 +917,90 @@ mod tests {
   #[test]
   fn entries_are_addressed_by_their_place_in_their_own_list_and_only_while_the_player_takes_edits()
   {
-    // Two own rows, then Spotify's: row 2 is Spotify's first entry.
-    assert_eq!(entry_of(1, 2, false), Some(Entry::Own));
-    assert_eq!(entry_of(2, 2, true), Some(Entry::Spotify(0)));
-    assert_eq!(entry_of(5, 2, true), Some(Entry::Spotify(3)));
-    assert_eq!(entry_of(5, 2, false), None);
-    let row = TrackRow::of_track(&demo::track("Song", "Artist", 7));
+    // Five own rows, then Spotify's: row 5 is Spotify's first entry.
+    let mut queue = demo::queue();
+    assert_eq!(entry_of(&queue, 1), Some(Entry::Own));
+    assert_eq!(entry_of(&queue, 5), Some(Entry::Spotify(0)));
+    assert_eq!(entry_of(&queue, 8), Some(Entry::Spotify(3)));
+    let row = queue.row(9).unwrap();
     let uri = row.uri.clone().unwrap();
     assert_eq!(
-      play_entry(&row, 4, 2, true),
+      play_entry(&queue, &row, 9),
       Some(Command::Call(Call::PlayQueueEntry {
         uri: uri.clone(),
-        index: 2
+        index: 4
       }))
     );
+    let phone = queue.row(6).unwrap();
     assert_eq!(
-      remove_entry(&row, 4, 2, 5, true),
-      Some(Command::Call(Call::RemoveQueueEntry { uri, index: 2 }))
+      remove_entry(&queue, &phone, 6),
+      Some(Command::Call(Call::RemoveQueueEntry {
+        uri: phone.uri.clone().unwrap(),
+        index: 1
+      }))
     );
-    assert_eq!(play_entry(&row, 4, 2, false), None);
-    assert_eq!(remove_entry(&row, 4, 2, 5, false), None);
+    queue.editable = false;
+    assert_eq!(play_entry(&queue, &row, 9), None);
+    assert_eq!(remove_entry(&queue, &phone, 6), None);
     assert!(matches!(
-      remove_entry(&row, 1, 2, 5, false),
+      remove_entry(&queue, &row, 1),
       Some(Command::Act(_))
+    ));
+  }
+
+  /// A queue as published when the own queue mirrors two hand-queued entries: the engine list is
+  /// `[a, b, x, y, x]` (a, b mirrored), the window lists `[x, y, x]`.
+  fn hidden_queue() -> QueueView {
+    let mut queue = demo::queue();
+    queue.native.truncate(2);
+    queue.spotify.items = [2usize, 3, 2]
+      .iter()
+      .map(|&i| queue.spotify.items[i].clone())
+      .collect();
+    queue.origin = vec![2, 3, 4];
+    queue.manual = 0;
+    queue
+  }
+
+  #[test]
+  fn play_now_on_a_continuation_row_sends_the_engine_index_of_that_row() {
+    let queue = hidden_queue();
+    let row = queue.row(3).unwrap();
+    let Some(Command::Call(Call::PlayQueueEntry { index, .. })) = play_entry(&queue, &row, 3)
+    else {
+      panic!("no play call")
+    };
+    assert_eq!(index, 3);
+  }
+
+  #[test]
+  fn duplicates_of_one_uri_address_the_right_one() {
+    let queue = hidden_queue();
+    let index_of = |row: usize| match play_entry(&queue, &queue.row(row).unwrap(), row) {
+      Some(Command::Call(Call::PlayQueueEntry { index, .. })) => index,
+      other => panic!("{other:?}"),
+    };
+    assert_eq!(queue.row(2).unwrap().uri, queue.row(4).unwrap().uri);
+    assert_eq!((index_of(2), index_of(4)), (2, 4));
+  }
+
+  #[test]
+  fn a_phone_entry_among_hidden_ones_is_removed_by_its_engine_index() {
+    // Engine list `[a, phone, c1]`, `a` mirrored and hidden: the window lists `[phone, c1]` and
+    // the phone entry is still queued by hand.
+    let mut queue = hidden_queue();
+    queue.spotify.items.truncate(2);
+    queue.origin = vec![1, 2];
+    queue.manual = 1;
+    let row = queue.row(2).unwrap();
+    assert!(matches!(
+      remove_entry(&queue, &row, 2),
+      Some(Command::Call(Call::RemoveQueueEntry { index: 1, .. }))
+    ));
+    assert_eq!(remove_entry(&queue, &queue.row(3).unwrap(), 3), None);
+    assert!(matches!(
+      play_entry(&queue, &queue.row(3).unwrap(), 3),
+      Some(Command::Call(Call::PlayQueueEntry { index: 2, .. }))
     ));
   }
 
@@ -1024,17 +1063,17 @@ mod tests {
   #[test]
   fn the_context_continuation_has_play_now_but_no_removal() {
     let queue = demo::queue();
-    let (native, start) = (queue.native.len(), queue.context_start());
+    let start = queue.context_start();
     let row = queue.row(start).unwrap();
     assert!(matches!(
-      play_entry(&row, start, native, true),
+      play_entry(&queue, &row, start),
       Some(Command::Call(Call::PlayQueueEntry { .. }))
     ));
-    assert_eq!(remove_entry(&row, start, native, start, true), None);
+    assert_eq!(remove_entry(&queue, &row, start), None);
     assert!(remove_entries(&queue, &[start, start + 1]).is_empty());
     // A Spotify entry in front of it (a phone's) and the own rows keep theirs.
-    assert!(remove_entry(&row, start - 1, native, start, true).is_some());
-    assert!(remove_entry(&row, 0, native, start, true).is_some());
+    assert!(remove_entry(&queue, &row, start - 1).is_some());
+    assert!(remove_entry(&queue, &row, 0).is_some());
   }
 
   #[test]
