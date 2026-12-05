@@ -1,5 +1,5 @@
-//! The context menu of a track row, in Spotify's order: Add to playlist, Like, Add to queue, the
-//! removals, then Go to artist, Go to album and Share. [`entries`] decides what the menu lists
+//! The context menu of a track row, in Spotify's order: Add to playlist, Like, Play next, Add to
+//! queue, the removals, then Go to artist, Go to album and Share. [`entries`] decides what the menu lists
 //! for a row and where it is; [`run`] says what an entry sends. Both are plain functions, tested
 //! without a window; `draw` paints the list with egui's own popup and submenu machinery.
 //!
@@ -165,6 +165,8 @@ pub enum Entry {
   Like {
     liked: bool,
   },
+  /// The own queue's front: the track plays right after the current one.
+  PlayNext,
   AddToQueue,
   RemoveFromPlaylist,
   RemoveFromQueue,
@@ -194,6 +196,7 @@ impl Entry {
       Entry::AddToPlaylist => "Add to playlist",
       Entry::Like { liked: false } => "Add to Liked Songs",
       Entry::Like { liked: true } => "Remove from Liked Songs",
+      Entry::PlayNext => "Play next",
       Entry::AddToQueue => "Add to queue",
       Entry::RemoveFromPlaylist => "Remove from this playlist",
       Entry::RemoveFromQueue => "Remove from queue",
@@ -210,6 +213,7 @@ impl Entry {
       Entry::AddToPlaylist => Icon::Plus,
       Entry::Like { liked: false } => Icon::Heart,
       Entry::Like { liked: true } => Icon::HeartFilled,
+      Entry::PlayNext => Icon::Next,
       Entry::AddToQueue => Icon::AddToQueue,
       Entry::RemoveFromPlaylist => Icon::Minus,
       Entry::RemoveFromQueue => Icon::Close,
@@ -269,6 +273,10 @@ pub fn entries(subject: &Subject, place: &Place) -> Vec<Entry> {
     list.push(Entry::Like {
       liked: subject.liked,
     });
+  }
+  // Not on the playing track's own menu: it is the one playing, there is no "next" for it.
+  if subject.track.is_some() && subject.uri.is_some() && *place != Place::Playing {
+    list.push(Entry::PlayNext);
   }
   if subject.uri.is_some() {
     list.push(Entry::AddToQueue);
@@ -339,6 +347,12 @@ fn group_entries(members: &[Member], place: &Place) -> Vec<Entry> {
       liked: spotify.iter().all(|member| member.subject.liked),
     });
   }
+  if members
+    .iter()
+    .any(|member| queue_next_track(&member.subject).is_some())
+  {
+    list.push(Entry::PlayNext);
+  }
   if members.iter().any(|member| member.subject.uri.is_some()) {
     list.push(Entry::AddToQueue);
   }
@@ -375,6 +389,8 @@ pub enum Act {
   /// A new playlist named after the track, holding it.
   NewPlaylist,
   Like,
+  /// Play next: the track(s) go in front of the own queue.
+  PlayNext,
   Queue,
   RemoveFromPlaylist,
   RemoveFromQueue,
@@ -408,6 +424,11 @@ fn queue_command(subject: &Subject) -> Option<Command> {
     track: subject.track.clone(),
     ..TrackRow::default()
   })
+}
+
+/// The track Play next puts in front: a whole track with a URI (an episode has none).
+fn queue_next_track(subject: &Subject) -> Option<TrackInfo> {
+  subject.track.clone().filter(|track| track.uri.is_some())
 }
 
 /// What `act` sends for `subject` at `place`.
@@ -458,6 +479,9 @@ pub fn run(act: &Act, subject: &Subject, place: &Place) -> Outcome {
         .extend(uri.map(|track| Command::act(Action::ToggleSaveTrack(track))));
     }
     Act::Queue => out.commands.extend(queue_command(subject)),
+    Act::PlayNext => out
+      .commands
+      .extend(queue_next_track(subject).map(|track| Command::Call(Call::QueueNext(vec![track])))),
     Act::RemoveFromPlaylist => {
       if let (
         Some(track),
@@ -566,6 +590,17 @@ fn run_group(act: &Act, members: &[Member], place: &Place) -> Outcome {
           name: name.clone(),
           uris,
         }));
+      }
+    }
+    // One call with the tracks in row order: `queue_next_many` inserts last to first, so the
+    // selection plays in the order it is listed.
+    Act::PlayNext => {
+      let tracks: Vec<TrackInfo> = members
+        .iter()
+        .filter_map(|member| queue_next_track(&member.subject))
+        .collect();
+      if !tracks.is_empty() {
+        out.commands.push(Command::Call(Call::QueueNext(tracks)));
       }
     }
     Act::AddTo(_) | Act::Queue => {

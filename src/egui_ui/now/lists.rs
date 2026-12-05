@@ -93,15 +93,19 @@ pub fn play_entry(
   }
 }
 
-/// Takes queue row `index` out of the queue.
+/// Takes queue row `index` out of the queue. The own queue's rows and the Spotify entries the own
+/// queue does not know (a phone's, in front of `context_start`) can go; the context's
+/// continuation ("Next from ...") cannot: it is not a queue, it is what plays after it.
 pub fn remove_entry(
   row: &TrackRow,
   index: usize,
   native_len: usize,
+  context_start: usize,
   editable: bool,
 ) -> Option<Command> {
   match entry_of(index, native_len, editable)? {
     Entry::Own => remove_queue_item(row, index),
+    Entry::Spotify(_) if index >= context_start => None,
     Entry::Spotify(at) => Some(Command::Call(Call::RemoveQueueEntry {
       uri: row.uri.clone()?,
       index: at,
@@ -119,7 +123,13 @@ pub fn remove_entries(queue: &crate::egui_ui::model::QueueView, rows: &[usize]) 
     .into_iter()
     .filter_map(|at| {
       let row = queue.row(at)?;
-      remove_entry(&row, at, queue.native.len(), queue.editable)
+      remove_entry(
+        &row,
+        at,
+        queue.native.len(),
+        queue.context_start(),
+        queue.editable,
+      )
     })
     .collect()
 }
@@ -529,7 +539,13 @@ pub fn queue(
       let tip = format!("{}\n{}", row.title, row.artists);
       // What the app queued, and Spotify's own entries while the player takes edits.
       let entry = entry_of(i, queue.native.len(), queue.editable);
-      let removable = entry.is_some();
+      // Play now works on every row the player takes edits for; the removal only on the queue's
+      // own rows (see `remove_entry`).
+      let playable = entry.is_some();
+      let removable = match entry {
+        Some(Entry::Spotify(_)) => i < queue.context_start(),
+        other => other.is_some(),
+      };
       let selected = rows.contains(ui.ctx(), i, &row);
       let result = track_row_with(
         ui,
@@ -540,7 +556,7 @@ pub fn queue(
         queue_trailing(removable, always_remove),
         selected,
         &tip,
-        removable,
+        playable,
       );
       over_row |= result.response.contains_pointer();
       rows.pointer(ui, i, &row, &result);
@@ -552,7 +568,13 @@ pub fn queue(
         play(out);
       }
       if result.trailing_clicked {
-        out.extend(remove_entry(&row, i, queue.native.len(), queue.editable));
+        out.extend(remove_entry(
+          &row,
+          i,
+          queue.native.len(),
+          queue.context_start(),
+          queue.editable,
+        ));
       }
       if result.middle_clicked && removable {
         // The whole selection when the row is part of one, else the row alone.
@@ -576,7 +598,7 @@ pub fn queue(
           };
           let place = Place::Queue {
             position: i,
-            removable,
+            removable: i < queue.native.len(),
           };
           match rows.subject(&ctx, view, i, &row, member) {
             Some(group) => (group, place),
@@ -932,13 +954,13 @@ mod tests {
       }))
     );
     assert_eq!(
-      remove_entry(&row, 4, 2, true),
+      remove_entry(&row, 4, 2, 5, true),
       Some(Command::Call(Call::RemoveQueueEntry { uri, index: 2 }))
     );
     assert_eq!(play_entry(&row, 4, 2, false), None);
-    assert_eq!(remove_entry(&row, 4, 2, false), None);
+    assert_eq!(remove_entry(&row, 4, 2, 5, false), None);
     assert!(matches!(
-      remove_entry(&row, 1, 2, false),
+      remove_entry(&row, 1, 2, 5, false),
       Some(Command::Act(_))
     ));
   }
@@ -985,7 +1007,8 @@ mod tests {
         other => format!("{other:?}"),
       })
       .collect();
-    assert_eq!(indexes, ["s2", "s0", "n0"]);
+    // The continuation row (`native + 2`) has no removal; the phone-added ones do.
+    assert_eq!(indexes, ["s0", "n0"]);
     queue.editable = false;
     assert_eq!(remove_entries(&queue, &[native, 0]).len(), 1);
   }
@@ -996,6 +1019,22 @@ mod tests {
     assert_eq!(queue_trailing(true, true), Trailing::RemoveShown);
     assert_eq!(queue_trailing(false, false), Trailing::Blank);
     assert_eq!(queue_trailing(false, true), Trailing::Blank);
+  }
+
+  #[test]
+  fn the_context_continuation_has_play_now_but_no_removal() {
+    let queue = demo::queue();
+    let (native, start) = (queue.native.len(), queue.context_start());
+    let row = queue.row(start).unwrap();
+    assert!(matches!(
+      play_entry(&row, start, native, true),
+      Some(Command::Call(Call::PlayQueueEntry { .. }))
+    ));
+    assert_eq!(remove_entry(&row, start, native, start, true), None);
+    assert!(remove_entries(&queue, &[start, start + 1]).is_empty());
+    // A Spotify entry in front of it (a phone's) and the own rows keep theirs.
+    assert!(remove_entry(&row, start - 1, native, start, true).is_some());
+    assert!(remove_entry(&row, 0, native, start, true).is_some());
   }
 
   #[test]
