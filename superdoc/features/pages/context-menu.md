@@ -1,6 +1,6 @@
 # Context menu — the right-click menu of a track or episode row
 
-Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the removals, then Go to artist, Go to album and Share. What the menu lists and what each entry sends are plain functions; `draw.rs` only paints them with egui's popup and submenu machinery.
+Spotify's row menu in Spotify's order: Add to playlist, Like, Play next, Add to queue, the removals, then Go to artist, Go to album and Share. What the menu lists and what each entry sends are plain functions; `draw.rs` only paints them with egui's popup and submenu machinery.
 
 ## How it works
 
@@ -9,12 +9,13 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the 
 - Call sites: the [track table](track-table.md) (`table.rs` `menu_of`: `Place::Playlist { uri, editable, position }`, `Album(id)`, `Liked`, `Artist`, `Show`), the Queue and History lists of the now column (`src/egui_ui/now/lists.rs`: `Place::Queue { position, removable }`, `Place::History`), search result tracks in the [omnibox](omnibox.md) (`Place::Search`, key flag always false), and the playing track's cover and title in the left column, the bar and the small layout (`Place::Playing`, `now/playing.rs:song_menu`; no list entries).
 - Entry list (`entries`), in this order and only when they apply:
   1. Add to playlist (submenu) and Like / Remove from Liked Songs: only for a Spotify track (`spotify:track:` URI).
-  2. Add to queue: any row with a URI.
-  3. Remove from this playlist: a track in a `Place::Playlist` that is `editable` with a known `position`.
-  4. Remove from queue: `Place::Queue { removable: true }` (only what the app queued itself, i.e. the native queue; the Spotify queue is not removable).
-  5. Go to artist: artists that carry an id; one is a plain line, several a submenu. Go to album: when the track has an album id, but not on that album's own page (`Place::Album(own)` hides it).
-  6. Track info: opens the [Track info](track-info.md) dialog; only for a Spotify track. In group 1, after Go to album.
-  7. Share (submenu with "Copy song link" / "Copy episode link"): `share_link` builds `https://open.spotify.com/track|episode/<id>` and rejects local files and other sources.
+  2. Play next (`Icon::Next`): a row that carries a whole `TrackInfo` with a URI, so no episode; not on `Place::Playing`. Directly above Add to queue. *Why there:* it is the sooner of the two, so it reads first. Spotify's desktop client has no Play next entry that could be checked, so the spot is our choice. *Why not on the playing track:* it is the track that plays now; "next" for it would only replay it, and the Queue and History rows cover that case.
+  3. Add to queue: any row with a URI.
+  4. Remove from this playlist: a track in a `Place::Playlist` that is `editable` with a known `position`.
+  5. Remove from queue: `Place::Queue { removable: true }` (only what the app queued itself, i.e. the native queue; the Spotify queue is not removable).
+  6. Go to artist: artists that carry an id; one is a plain line, several a submenu. Go to album: when the track has an album id, but not on that album's own page (`Place::Album(own)` hides it).
+  7. Track info: opens the [Track info](track-info.md) dialog; only for a Spotify track. In group 1, after Go to album.
+  8. Share (submenu with "Copy song link" / "Copy episode link"): `share_link` builds `https://open.spotify.com/track|episode/<id>` and rejects local files and other sources.
   A divider separates group 0 (library changes) from group 1 (where to go). An empty list shows "Nothing to do with this one."
 - What each choice sends (`run`):
 
@@ -23,16 +24,17 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Add to queue, the 
 | Add to playlist -> a playlist | `Action::AddTrackToPlaylist { playlist, track }` |
 | Add to playlist -> New playlist | `Action::CreatePlaylist { name: <track title>, track_uris: [track] }` |
 | Like | `Action::ToggleSaveTrack(uri)` either way |
+| Play next | `Call::QueueNext(vec![track])` (`App::queue_next_many`: the track goes in front of the [own queue](../../../src/infra/queue/AGENTS.md)) |
 | Add to queue | `middle_click_command`: `Action::QueueTrack(track)` when the whole track is known, else `Action::AddToQueue(uri)` |
 | Remove from this playlist | `Action::RemoveTrackFromPlaylist { playlist, track, position }` |
 | Remove from queue | `Action::RemoveFromQueue { uri, position }` |
 | Go to artist / album | no command: `Outcome.open` is a `Card` (kind Artist with sub "Artist", or Album with the track's cover) |
-| A group (several selected rows) | the single-track command per row, in list order; removals last position first; see [selection](../shell/selection.md) |
+| A group (several selected rows) | the single-track command per row, in list order (Play next: one `Call::QueueNext` with the tracks in row order, episodes left out); removals last position first; see [selection](../shell/selection.md) |
 | Copy link | clipboard only; the row reads "Copied" for 0.7 s (`FLASH`) and then the menu closes |
 
-- Several selected rows: `Subject::group` (`Member { subject, position, removable }`, `Subject::of_group`) makes the menu a list menu headed "N tracks": Add to playlist, Like (Remove from Liked when all are liked), Add to queue, Remove from this playlist, Remove from queue; nothing about one track (no Go to, Cover, Share). `entries` and `run` branch on `group` first. Details in [selection](../shell/selection.md).
+- Several selected rows: `Subject::group` (`Member { subject, position, removable }`, `Subject::of_group`) makes the menu a list menu headed "N tracks": Add to playlist, Like (Remove from Liked when all are liked), Play next (when any row is a track), Add to queue, Remove from this playlist, Remove from queue; nothing about one track (no Go to, Cover, Share). `entries` and `run` branch on `group` first. Details in [selection](../shell/selection.md).
 - Ctrl+click on a playlist in "Add to playlist" (`keeps_open`): adds (or removes, on a checked one) and keeps the menu open; a check mark means the playlist holds the track(s), a dim one some of them (membership record, see [playlist-editing](playlist-editing.md)). A plain click on a full check mark adds another copy; only Ctrl+click takes the track out (`draw.rs:pick_for`). *Why:* a History or Queue row usually comes from the playing playlist, so that playlist is always fully checked, and the plain click used to remove the track: "I can't add to the playing playlist". Spotify allows duplicates. Every call site (History, Queue, Playing, Search, tables, "N tracks", the collection picker) shares `playlist_row`, so all had it; the submenu never hid the playing playlist (only a table's own page).
-- Icons (`Entry::icon`): Add to playlist `Plus`, Like a heart, Add to queue `AddToQueue`, removals `Minus` / `Close`, Go to artist `Users`, Go to album `Folder` (the row's hover action uses it too), Share `Share` (generated, an arrow leaving a box: `icons.rs:share_paths`) so it differs from its child "Copy song link" (`Copy`).
+- Icons (`Entry::icon`): Add to playlist `Plus`, Like a heart, Play next `Next`, Add to queue `AddToQueue`, removals `Minus` / `Close`, Go to artist `Users`, Go to album `Folder` (the row's hover action uses it too), Share `Share` (generated, an arrow leaving a box: `icons.rs:share_paths`) so it differs from its child "Copy song link" (`Copy`).
 - Narrow windows (`draw.rs` `narrow`, `NARROW_BELOW` = both popups' widths, their gap and margins, about 550 px): a submenu has no room beside its parent and used to open on top of it. Then the submenu replaces the list in the same popup: clicking (or Enter on) an entry with a submenu stores its index (`level_id`), `drilled_ui` draws a first row "‹ Back" and the submenu's content (`sub_body`); Escape (consumed in `drilled_ui` before the popup sees it) or Back returns to the list, a second Escape closes the menu. Wider windows keep the submenus beside the list.
 - Keyboard: arrow keys walk the list through egui's own menu navigation. An arrow landing on "Add to playlist" opens its submenu without entering it, and the filter must not take the focus then (`by_arrow` in `entry_ui`: the row has focus and the pointer is not on it); Right or Enter enter the submenu (egui focuses its first widget, the filter), a pointer opening it focuses the filter at once. Left closes it.
 - The playlist submenu (`playlists`): a "Find a playlist" field focused on open (when `grab`), "New playlist" first, then the playlists in `LibraryView.editable` (own and collaborative) minus the page's own, scrolling at 260 px; "You have no playlist to add to." / "No playlist matches." when empty (inset like the rows' labels).
@@ -48,11 +50,11 @@ Add to playlist: the filter also matches folder names (`menu/draw.rs:filter_matc
 
 ## Left out on purpose
 
-Not listed, because nothing in the engine backs them: Hide in this album, Exclude from your taste profile, Start a Jam, Sleep timer, View credits. Go to song radio is also absent: the engine can seed radio from a track, but only the terminal UI has a page that shows the result (module doc of `menu/mod.rs`). An episode subject has no `TrackInfo`, so it has no artist, album or show id to go to and its menu is only queue and its own link; episodes also get no Like or playlist entries.
+Not listed, because nothing in the engine backs them: Hide in this album, Exclude from your taste profile, Start a Jam, Sleep timer, View credits. Go to song radio is also absent: the engine can seed radio from a track, but only the terminal UI has a page that shows the result (module doc of `menu/mod.rs`). An episode subject has no `TrackInfo`, so it has no artist, album or show id to go to and its menu is only Add to queue and its own link (no Play next: the own queue holds tracks); episodes also get no Like or playlist entries.
 
 ## States and invariants
 
-- `tests.rs` pins: `a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_order`, `a_row_of_a_playlist_that_cannot_be_edited_has_no_removal`, `an_albums_row_has_no_go_to_album_on_that_albums_own_page_only`, `a_row_without_an_album_target_or_artist_ids_hides_those_lines`, `the_liked_line_follows_the_tracks_liked_state`, `a_queue_row_offers_its_removal_only_when_the_app_queued_it`, `a_history_row_has_no_removal_at_all`, `an_episode_offers_the_queue_and_its_own_link_and_nothing_for_playlists_or_likes`, `one_artist_is_a_plain_line_and_several_are_a_submenu`, `share_links_are_built_from_the_uri_and_skipped_for_local_and_other_sources`, plus one test per `run` result (add, new playlist, like, queue, remove, queue removal, go to, copy link sends nothing).
+- `tests.rs` pins: `a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_order`, `a_row_of_a_playlist_that_cannot_be_edited_has_no_removal`, `an_albums_row_has_no_go_to_album_on_that_albums_own_page_only`, `a_row_without_an_album_target_or_artist_ids_hides_those_lines`, `the_liked_line_follows_the_tracks_liked_state`, `a_queue_row_offers_its_removal_only_when_the_app_queued_it`, `a_history_row_has_no_removal_at_all`, `play_next_sits_right_above_add_to_queue_at_every_place_but_the_playing_track`, `an_episode_has_no_play_next`, `play_next_sends_the_whole_track_in_one_call`, `a_group_plays_next_in_one_call_with_its_tracks_in_row_order_and_skips_episodes`, `an_episode_offers_the_queue_and_its_own_link_and_nothing_for_playlists_or_likes`, `one_artist_is_a_plain_line_and_several_are_a_submenu`, `share_links_are_built_from_the_uri_and_skipped_for_local_and_other_sources`, plus one test per `run` result (add, new playlist, like, queue, remove, queue removal, go to, copy link sends nothing).
 - `draw_tests.rs` (headless context, injected key events): `a_window_narrower_than_both_popups_side_by_side_is_narrow`, `arrow_keys_walk_past_add_to_playlist_without_the_filter_taking_the_focus`, `right_opens_the_playlist_submenu_and_the_filter_takes_the_typing`, `a_narrow_window_shows_the_submenu_in_place_with_back_and_escape_goes_back_first`, `a_wide_window_keeps_the_submenu_beside_the_list`. `widgets/icons.rs` `tests`: `the_share_icons_box_and_arrow_are_centred_together_on_the_viewbox`.
 - `table.rs` `tests` `a_row_menu_knows_its_place_and_its_removal_position`.
 

@@ -441,6 +441,7 @@ fn entry_ui(
       sub_body(ui, env, id, entry, place, !by_arrow, false)
     }),
     Entry::Like { .. } => response.clicked().then_some(Act::Like),
+    Entry::PlayNext => response.clicked().then_some(Act::PlayNext),
     Entry::AddToQueue => response.clicked().then_some(Act::Queue),
     Entry::RemoveFromPlaylist => response.clicked().then_some(Act::RemoveFromPlaylist),
     Entry::RemoveFromQueue => response.clicked().then_some(Act::RemoveFromQueue),

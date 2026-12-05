@@ -67,6 +67,7 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
     [
       "Add to playlist",
       "Add to Liked Songs",
+      "Play next",
       "Add to queue",
       "Remove from this playlist",
       "Go to artist",
@@ -78,7 +79,7 @@ fn a_row_of_an_editable_playlist_offers_the_removal_after_the_queue_in_spotifys_
   // Two groups: what changes the library, then where to go.
   assert_eq!(
     list.iter().map(Entry::group).collect::<Vec<_>>(),
-    [0, 0, 0, 0, 1, 1, 1, 1]
+    [0, 0, 0, 0, 0, 1, 1, 1, 1]
   );
 }
 
@@ -111,6 +112,7 @@ fn a_row_without_an_album_target_or_artist_ids_hides_those_lines() {
     [
       "Add to playlist",
       "Add to Liked Songs",
+      "Play next",
       "Add to queue",
       "Track info",
       "Share"
@@ -148,6 +150,7 @@ fn a_history_row_has_no_removal_at_all() {
     [
       "Add to playlist",
       "Remove from Liked Songs",
+      "Play next",
       "Add to queue",
       "Go to artist",
       "Go to album",
@@ -370,6 +373,7 @@ fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
     [
       "Add to playlist",
       "Add to Liked Songs",
+      "Play next",
       "Add to queue",
       "Remove from this playlist"
     ]
@@ -377,7 +381,12 @@ fn a_group_is_named_by_its_size_and_lists_only_what_works_on_many_tracks() {
   // Another person's playlist, an album: nothing to remove from.
   assert_eq!(
     labels(&entries(&subject, &playlist(false, Some(1)))),
-    ["Add to playlist", "Add to Liked Songs", "Add to queue",]
+    [
+      "Add to playlist",
+      "Add to Liked Songs",
+      "Play next",
+      "Add to queue",
+    ]
   );
   assert_eq!(group(&[false], &[0]).heading(), None);
 }
@@ -543,4 +552,80 @@ fn track_info_is_listed_for_a_spotify_track_only_and_asks_for_that_track() {
   assert_eq!(request.uri, "spotify:track:abc123");
   assert_eq!(request.title, "Song");
   assert!(out.commands.is_empty(), "the dialog asks the engine itself");
+}
+
+fn track_at(n: u32) -> TrackInfo {
+  let mut t = track(&[], None);
+  t.uri = Some(format!("spotify:track:t{n}"));
+  t
+}
+
+#[test]
+fn play_next_sits_right_above_add_to_queue_at_every_place_but_the_playing_track() {
+  let s = subject(&[], None, false);
+  let places = [
+    playlist(true, Some(1)),
+    Place::Album("alb".into()),
+    Place::Liked,
+    Place::Artist,
+    Place::Show,
+    Place::Queue {
+      position: 0,
+      removable: true,
+    },
+    Place::History,
+    Place::Search,
+  ];
+  for place in places {
+    let list = labels(&entries(&s, &place));
+    let at = list
+      .iter()
+      .position(|l| *l == "Play next")
+      .unwrap_or_else(|| panic!("{place:?}"));
+    assert_eq!(list[at + 1], "Add to queue", "{place:?}");
+  }
+  assert!(!labels(&entries(&s, &Place::Playing)).contains(&"Play next"));
+}
+
+#[test]
+fn an_episode_has_no_play_next() {
+  assert!(!labels(&entries(&episode(), &Place::Show)).contains(&"Play next"));
+}
+
+#[test]
+fn play_next_sends_the_whole_track_in_one_call() {
+  let s = subject(&[], None, false);
+  let out = run(&Act::PlayNext, &s, &Place::Liked);
+  assert_eq!(
+    out.commands,
+    [Command::Call(Call::QueueNext(vec![s
+      .track
+      .clone()
+      .unwrap()]))]
+  );
+  assert!(run(&Act::PlayNext, &episode(), &Place::Show)
+    .commands
+    .is_empty());
+}
+
+#[test]
+fn a_group_plays_next_in_one_call_with_its_tracks_in_row_order_and_skips_episodes() {
+  let member = |subject: Subject| Member {
+    subject,
+    ..Member::default()
+  };
+  let (a, b) = (track_at(1), track_at(2));
+  let members = vec![
+    member(Subject::of_track(&a, false)),
+    member(episode()),
+    member(Subject::of_track(&b, false)),
+  ];
+  let g = Subject::of_group(members);
+  assert!(labels(&entries(&g, &Place::Liked)).contains(&"Play next"));
+  assert_eq!(
+    run(&Act::PlayNext, &g, &Place::Liked).commands,
+    [Command::Call(Call::QueueNext(vec![a, b]))]
+  );
+  let only_episodes = Subject::of_group(vec![member(episode()), member(episode())]);
+  assert!(!labels(&entries(&only_episodes, &Place::Show)).contains(&"Play next"));
 }
