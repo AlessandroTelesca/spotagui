@@ -2025,6 +2025,8 @@ mod tests {
     reported: egui::Modifiers,
     /// How soon the last frame asked to be drawn again.
     repaint_delay: std::time::Duration,
+    /// Whether the table is an own playlist in its own order (rows can be dragged to a line).
+    reorder: bool,
   }
 
   impl Rig {
@@ -2038,6 +2040,7 @@ mod tests {
         modifiers: egui::Modifiers::NONE,
         reported: egui::Modifiers::NONE,
         repaint_delay: std::time::Duration::MAX,
+        reorder: false,
       }
     }
 
@@ -2077,7 +2080,7 @@ mod tests {
           menu_key: false,
           select_all: false,
           keys: &[],
-          reorder: false,
+          reorder: self.reorder,
         };
         out = show(ui, &Palette::NEUTRAL, &Covers::off(), &props, selected);
       });
@@ -2404,6 +2407,34 @@ mod tests {
     let carried = dnd::payload(&rig.ctx).expect("a drag is going on");
     assert_eq!(carried.uris, [view.tracks[4].uri.clone().unwrap()]);
     assert_eq!(picked(&rig, &view), [4]);
+  }
+
+  #[test]
+  fn dragging_a_row_down_in_a_reordering_table_reports_the_gap_on_the_frame_of_the_release() {
+    let mut view = long();
+    view.kind = Kind::Playlist;
+    view.editable = true;
+    let mut rig = Rig::new();
+    rig.reorder = true;
+    let button = |pressed, pos| egui::Event::PointerButton {
+      pos,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: egui::Modifiers::NONE,
+    };
+    let start = title_of(&view, 1);
+    rig.frame(&view, None, vec![egui::Event::PointerMoved(start)]);
+    rig.frame(&view, None, vec![button(true, start)]);
+    let mut at = start;
+    for _ in 0..6 {
+      at += vec2(0.0, 12.0);
+      rig.frame(&view, None, vec![egui::Event::PointerMoved(at)]);
+    }
+    let over = rig.frame(&view, None, vec![]);
+    assert!(over.drop_gap.is_some(), "the line follows the pointer");
+    assert!(dnd::payload(&rig.ctx).is_some(), "a drag is going on");
+    let out = rig.frame(&view, None, vec![button(false, at)]);
+    assert!(out.drop_gap.is_some(), "the release frame names the gap");
   }
 
   #[test]

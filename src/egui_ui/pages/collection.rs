@@ -1926,4 +1926,107 @@ mod tests {
       assert!(height > 14.0 + 150.0 + 16.0 + 40.0, "{height}");
     }
   }
+
+  /// Drags one row of an own playlist page down by `dy` points through whole frames of `show`,
+  /// starting `y` points from the top; the commands of the release frame.
+  fn drag_on_page(view: CollectionView, y: f32, dy: f32, scrolled: f32) -> Vec<Command> {
+    let open = page("playlist", &view.key);
+    let snapshot = snapshot(Some(view), None);
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let mut state = State::default();
+    let mut time = 1.0;
+    let mut frame = |events: Vec<egui::Event>| {
+      time += 0.1;
+      let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))),
+        time: Some(time),
+        events,
+        ..Default::default()
+      };
+      let mut commands = Vec::new();
+      let mut output = ctx.run_ui(input, |ui| {
+        let mut picks = Vec::new();
+        show(
+          ui,
+          &open,
+          &snapshot,
+          &mut state,
+          &Covers::off(),
+          &Palette::NEUTRAL,
+          &mut picks,
+          &mut commands,
+        );
+      });
+      output.textures_delta.clear();
+      commands
+    };
+    let button = |pressed, pos| egui::Event::PointerButton {
+      pos,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: egui::Modifiers::NONE,
+    };
+    let start = pos2(300.0, y);
+    frame(vec![]);
+    if scrolled != 0.0 {
+      frame(vec![egui::Event::PointerMoved(start)]);
+      for _ in 0..3 {
+        frame(vec![egui::Event::MouseWheel {
+          unit: egui::MouseWheelUnit::Point,
+          delta: vec2(0.0, -scrolled / 3.0),
+          modifiers: egui::Modifiers::NONE,
+          phase: egui::TouchPhase::Move,
+          source: egui::MouseWheelSource::Unknown,
+        }]);
+      }
+      for _ in 0..30 {
+        frame(vec![]);
+      }
+    }
+    frame(vec![egui::Event::PointerMoved(start)]);
+    frame(vec![button(true, start)]);
+    let mut at = start;
+    for _ in 0..8 {
+      at += vec2(0.0, dy / 8.0);
+      frame(vec![egui::Event::PointerMoved(at)]);
+    }
+    frame(vec![]);
+    frame(vec![button(false, at)])
+  }
+
+  #[test]
+  fn dragging_a_row_down_the_open_own_playlist_page_sends_a_move() {
+    let mut view = own_playlist_of(12);
+    view.editable = true;
+    let moves = |view: &CollectionView, dy: f32, scrolled: f32| {
+      (150..500).step_by(8).find_map(|y| {
+        let commands = drag_on_page(view.clone(), y as f32, dy, scrolled);
+        commands
+          .iter()
+          .any(|command| matches!(command, Command::Call(Call::MovePlaylistItems { .. })))
+          .then_some((y, commands))
+      })
+    };
+    assert!(moves(&view, 70.0, 0.0).is_some(), "down");
+    assert!(moves(&view, -70.0, 0.0).is_some(), "up");
+    let long = own_playlist_of(200);
+    assert!(moves(&long, 70.0, 0.0).is_some(), "down in a long list");
+    assert!(moves(&long, 70.0, 900.0).is_some(), "down, scrolled");
+    assert!(moves(&long, -70.0, 900.0).is_some(), "up, scrolled");
+  }
+
+  fn own_playlist_of(rows: usize) -> CollectionView {
+    CollectionView {
+      kind: Kind::Playlist,
+      key: "spotify:playlist:mine".into(),
+      title: "Mine".into(),
+      editable: true,
+      tracks: (0..rows)
+        .map(|n| demo::track(&format!("Song {n}"), "Artist", n as u32))
+        .collect(),
+      total: rows as u32,
+      ..CollectionView::default()
+    }
+  }
 }

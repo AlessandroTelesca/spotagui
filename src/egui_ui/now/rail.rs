@@ -300,7 +300,11 @@ fn drag_feedback(
       commands.push(library_order::command(&uri, before, into));
     }
     ctx.data_mut(|data| data.remove::<(String, Option<String>, Option<String>)>(last_hot_id()));
-    egui::DragAndDrop::clear_payload(ctx);
+    // Only a drag of this list's own rows ends here: the payload of a track drag is the page's
+    // to read on the frame of the release (a drop on the open playlist moves its rows).
+    if egui::DragAndDrop::has_payload_of_type::<Dragged>(ctx) {
+      egui::DragAndDrop::clear_payload(ctx);
+    }
     return;
   }
   let Some(item) = dragged else {
@@ -537,6 +541,75 @@ fn click_of(folder: bool, double: bool, click_plays: bool) -> Act {
 mod tests {
   use super::*;
   use crate::egui_ui::pages::Sort;
+
+  /// Runs one frame with the primary button released and `set` called inside it; what the
+  /// list's drag feedback leaves of the drag payload is read by `read` in the same frame.
+  fn release_frame<R>(
+    set: impl FnOnce(&egui::Context),
+    read: impl FnOnce(&egui::Context) -> R,
+  ) -> R {
+    let ctx = egui::Context::default();
+    let at = egui::pos2(10.0, 10.0);
+    let button = |pressed| egui::Event::PointerButton {
+      pos: at,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: egui::Modifiers::NONE,
+    };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)]] {
+      let input = egui::RawInput {
+        events,
+        ..Default::default()
+      };
+      ctx.run_ui(input, |_| {}).textures_delta.clear();
+    }
+    let input = egui::RawInput {
+      events: vec![button(false)],
+      ..Default::default()
+    };
+    let mut out = None;
+    let (mut set, mut read) = (Some(set), Some(read));
+    let mut output = ctx.run_ui(input, |_| {
+      set.take().expect("one frame")(&ctx);
+      drag_feedback(&ctx, None, None, &mut Vec::new());
+      out = Some(read.take().expect("one frame")(&ctx));
+    });
+    output.textures_delta.clear();
+    out.expect("the frame ran")
+  }
+
+  #[test]
+  fn a_release_does_not_take_the_payload_of_a_track_drag_from_the_page() {
+    // Regression: the list cleared any payload on release, so a row dropped on the open own
+    // playlist (a move) found nothing to drop whenever the Playlists tab was showing.
+    let kept = release_frame(
+      |ctx| {
+        egui::DragAndDrop::set_payload(
+          ctx,
+          crate::egui_ui::widgets::dnd::Tracks::one("u", "t", None),
+        )
+      },
+      |ctx| crate::egui_ui::widgets::dnd::payload(ctx).is_some(),
+    );
+    assert!(kept);
+  }
+
+  #[test]
+  fn a_release_ends_the_drag_of_the_lists_own_rows() {
+    let kept = release_frame(
+      |ctx| {
+        egui::DragAndDrop::set_payload(
+          ctx,
+          Dragged {
+            uri: "spotify:playlist:a".into(),
+            name: "A".into(),
+          },
+        )
+      },
+      |ctx| egui::DragAndDrop::has_payload_of_type::<Dragged>(ctx),
+    );
+    assert!(!kept);
+  }
 
   #[test]
   fn a_row_knows_its_level_its_siblings_and_its_place_among_them() {
