@@ -369,6 +369,7 @@ impl App {
     if count == 0 || playlist.starts_with(YOUTUBE_PLAYLIST_PREFIX) {
       return;
     }
+    self.playlist_moves_sent = self.playlist_moves_sent.wrapping_add(1);
     self.dispatch(IoEvent::MovePlaylistItems(
       playlist,
       first_uri,
@@ -376,6 +377,35 @@ impl App {
       count,
       insert_before,
     ));
+  }
+
+  /// The pump answered one move (done or failed). True when no newer move waits behind it: only
+  /// then is the playlist read again, so a quick second drop is not shown undone by the reload
+  /// of the first (`Why:` that read would miss the second move and the rows would jump back).
+  pub(crate) fn finish_playlist_move(&mut self) -> bool {
+    self.playlist_moves_answered = self.playlist_moves_answered.wrapping_add(1);
+    self.playlist_moves_answered == self.playlist_moves_sent
+  }
+
+  /// The spotagui window's answer to an add (done or failed): the open playlist is read again
+  /// from its first page, because the new row sits at the END, on a page the table may not hold
+  /// (the terminal keeps its single-page refresh). Skipped when this playlist's reload is still
+  /// waiting for its first page (an add after another one in a row): that read runs after this
+  /// add and already holds it. True when the window's reload path handled it.
+  #[cfg(feature = "spotagui")]
+  pub(crate) fn reload_playlist_after_add(&mut self, playlist_id: &PlaylistId<'_>) -> bool {
+    if !self.is_playlist_track_table_active_for(playlist_id) {
+      return false;
+    }
+    if self.pending_playlist_open.as_deref() != Some(playlist_id.id()) {
+      self.reload_playlist_tracks(playlist_id.clone_static());
+    }
+    true
+  }
+
+  #[cfg(not(feature = "spotagui"))]
+  pub(crate) fn reload_playlist_after_add(&mut self, _playlist_id: &PlaylistId<'_>) -> bool {
+    false
   }
 
   /// Change a Spotify playlist's name and, when given, its description (an
@@ -718,6 +748,18 @@ mod tests {
       }
       _other => panic!("expected MovePlaylistItems (IoEvent is not Debug)"),
     }
+  }
+
+  #[test]
+  fn only_the_last_of_several_queued_moves_asks_for_the_reload() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.move_playlist_items("p1".to_string(), "spotify:track:a".to_string(), 4, 2, 0);
+    app.move_playlist_items("p1".to_string(), "spotify:track:b".to_string(), 1, 1, 5);
+    assert!(!app.finish_playlist_move(), "a newer move still waits");
+    assert!(app.finish_playlist_move());
+    app.move_playlist_items("p1".to_string(), "spotify:track:a".to_string(), 4, 2, 0);
+    assert!(app.finish_playlist_move(), "a failed one counts the same");
   }
 
   #[test]

@@ -206,6 +206,8 @@ impl Default for App {
       saved_tracks_prefetch_in_flight: HashSet::new(),
       playlist_tracks_prefetch_generation: 0,
       pending_playlist_open: None,
+      playlist_moves_sent: 0,
+      playlist_moves_answered: 0,
       playlist_tracks_prefetch_in_flight: HashSet::new(),
       playlist_sort_fetch_in_flight: HashSet::new(),
       is_volume_change_in_flight: false,

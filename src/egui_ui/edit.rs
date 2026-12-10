@@ -202,6 +202,54 @@ pub fn optimistic(
   }
 }
 
+/// The row a removal by position takes off the open playlist at once (the engine's reload,
+/// which follows, is slow on a long list and would leave the row on screen meanwhile). Only a
+/// row that is at that position and is that track goes, so a stale click changes nothing.
+pub fn optimistic_action(
+  snapshot: &mut Snapshot,
+  action: &Action,
+  lookup: impl Fn(&Snapshot, &str) -> Option<TrackInfo>,
+) {
+  if let Action::AddTrackToPlaylist { playlist, track } = action {
+    // The track lands at the end. Only a page that holds the whole list can show that at once;
+    // a list still paging in gets it with the engine's reload. An unknown track waits for it too.
+    if let Some(info) = lookup(snapshot, track) {
+      on_playlist(snapshot, playlist, |view| {
+        if !view.has_more {
+          let end = view.tracks.len();
+          apply_insert(view, end, std::slice::from_ref(&info));
+        }
+      });
+    }
+  }
+  if let Action::RemoveTrackFromPlaylist {
+    playlist,
+    track,
+    position,
+  } = action
+  {
+    on_playlist(snapshot, playlist, |view| {
+      let at = match view.positions.as_ref() {
+        Some(positions) => positions.iter().position(|held| held == position),
+        None => Some(*position),
+      };
+      let Some(at) = at.filter(|at| {
+        view
+          .tracks
+          .get(*at)
+          .is_some_and(|row| row.uri.as_deref() == Some(track.as_str()))
+      }) else {
+        return;
+      };
+      view.tracks.remove(at);
+      view.total = view.total.saturating_sub(1);
+      if let Some(positions) = view.positions.as_mut() {
+        *positions = (0..view.tracks.len()).collect();
+      }
+    });
+  }
+}
+
 /// Tells the membership record (the "Add to playlist" check marks) about an add or a removal the
 /// moment the window sends it, so the mark changes at once and is right when the engine confirms.
 /// Every route counts: the picker's check mark, a drop, the collection page's remove action.
@@ -611,5 +659,79 @@ mod move_tests {
     assert!(!move_node(&mut t, "ghost", None, None));
     assert!(!move_node(&mut t, "a", Some("ghost"), None));
     assert_eq!(flat(&t), flat(&tree()));
+  }
+
+  #[test]
+  fn a_removal_by_position_takes_the_row_off_the_page_at_once_but_only_that_row() {
+    let mut snapshot = Snapshot::default();
+    let tracks: Vec<TrackInfo> = (0..3)
+      .map(|n| crate::egui_ui::demo::track(&format!("S{n}"), "A", n))
+      .collect();
+    let uri = |n: usize| tracks[n].uri.clone().unwrap();
+    let view = CollectionView {
+      kind: Kind::Playlist,
+      key: "p".into(),
+      total: 3,
+      tracks: tracks.clone(),
+      ..CollectionView::default()
+    };
+    Arc::make_mut(&mut snapshot.collections).playlist = Some(Arc::new(view));
+    let remove = |position, track| Action::RemoveTrackFromPlaylist {
+      playlist: "p".into(),
+      track,
+      position,
+    };
+    optimistic_action(&mut snapshot, &remove(0, uri(1)), |_, _| None);
+    assert_eq!(
+      snapshot.collections.playlist.as_ref().unwrap().tracks.len(),
+      3
+    );
+    optimistic_action(&mut snapshot, &remove(1, uri(1)), |_, _| None);
+    let held = snapshot.collections.playlist.as_ref().unwrap();
+    assert_eq!(held.tracks.len(), 2);
+    assert_eq!(held.total, 2);
+  }
+
+  #[test]
+  fn an_added_track_shows_at_the_end_of_a_whole_page_but_not_of_one_still_paging_in() {
+    let mut snapshot = Snapshot::default();
+    let tracks: Vec<TrackInfo> = (0..2)
+      .map(|n| crate::egui_ui::demo::track(&format!("S{n}"), "A", n))
+      .collect();
+    let new = crate::egui_ui::demo::track("New", "A", 9);
+    let uri = new.uri.clone().unwrap();
+    let view = CollectionView {
+      kind: Kind::Playlist,
+      key: "p".into(),
+      total: 2,
+      tracks,
+      ..CollectionView::default()
+    };
+    Arc::make_mut(&mut snapshot.collections).playlist = Some(Arc::new(view));
+    let add = Action::AddTrackToPlaylist {
+      playlist: "p".into(),
+      track: uri,
+    };
+    optimistic_action(&mut snapshot, &add, |_, _| None);
+    assert_eq!(
+      snapshot.collections.playlist.as_ref().unwrap().tracks.len(),
+      2
+    );
+    optimistic_action(&mut snapshot, &add, |_, _| Some(new.clone()));
+    let held = snapshot.collections.playlist.as_ref().unwrap();
+    assert_eq!(held.tracks.len(), 3);
+    assert_eq!(held.total, 3);
+    Arc::make_mut(
+      Arc::make_mut(&mut snapshot.collections)
+        .playlist
+        .as_mut()
+        .unwrap(),
+    )
+    .has_more = true;
+    optimistic_action(&mut snapshot, &add, |_, _| Some(new.clone()));
+    assert_eq!(
+      snapshot.collections.playlist.as_ref().unwrap().tracks.len(),
+      3
+    );
   }
 }

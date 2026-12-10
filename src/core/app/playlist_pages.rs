@@ -652,6 +652,23 @@ mod tests {
     assert!(app.radio_result_is_current());
   }
 
+  #[cfg(feature = "spotagui")]
+  #[test]
+  fn adds_in_a_row_read_the_open_playlist_once_and_an_unopened_one_not_at_all() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.playlist_track_table_id = Some(playlist_id("37i9dQZF1DXcBWIGoYBM5M"));
+    app.track_table.context = Some(TrackTableContext::MyPlaylists);
+    let open = playlist_id("37i9dQZF1DXcBWIGoYBM5M");
+    assert!(app.reload_playlist_after_add(&open));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetPlaylistItems(_, 0))));
+    // The second add of a multi-selection: that read is still on its way and will hold it.
+    assert!(app.reload_playlist_after_add(&open));
+    assert!(rx.try_recv().is_err());
+    assert!(!app.reload_playlist_after_add(&playlist_id("1111111111111111111111")));
+    assert!(rx.try_recv().is_err());
+  }
+
   #[test]
   fn a_remove_from_another_playlist_or_a_filtered_table_refetches_nothing() {
     let (tx, rx) = channel();

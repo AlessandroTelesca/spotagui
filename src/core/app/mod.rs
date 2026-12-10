@@ -610,6 +610,10 @@ pub struct App {
   /// playlist doesn't queue duplicate full fetches. Cleared when the response
   /// (or its error) lands.
   pub pending_playlist_open: Option<String>,
+  /// Playlist moves handed to the pump, and those it has answered (`playlists.rs`): the reload
+  /// after a move waits for the last one.
+  playlist_moves_sent: u32,
+  playlist_moves_answered: u32,
   /// Tracks whether a ChangeVolume request is on its way to Spotify.
   /// When true, we hold off on sending another one — rapid key presses
   /// just update `pending_volume` and the latest value wins.

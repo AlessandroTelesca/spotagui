@@ -240,6 +240,9 @@ pub struct Publisher {
   info_key: Option<InfoKey>,
   /// The `search_page_revision` the search page's lists were last built at.
   search_page_revision: Option<u64>,
+  /// Since when a playlist's reload (after a move, add or removal) shows fewer rows than the
+  /// page held: the held rows stay up meanwhile (`collections`).
+  reload_hold: Option<Instant>,
 }
 
 /// What [`InfoView`] depends on, cheap to compare.
@@ -268,6 +271,7 @@ impl Publisher {
       info_watch: Vec::new(),
       info_key: None,
       search_page_revision: None,
+      reload_hold: None,
       shared,
       pages,
       seen: None,
@@ -497,26 +501,26 @@ impl Publisher {
   }
 
   pub fn publish(&mut self, app: &App, now: Instant) {
-    self.publish_views(app);
+    self.publish_views(app, now);
     self.publish_info(app);
     self.publish_search_page(app);
     self.publish_position(app, now);
   }
 
-  fn publish_views(&mut self, app: &App) {
+  fn publish_views(&mut self, app: &App, now: Instant) {
     let seen = Seen::of(&app.display_revisions());
     let mut changes = Changes::between(self.seen.as_ref(), &seen);
     self.seen = Some(seen);
     if std::mem::take(&mut self.credits_moved) {
       changes.playback = true;
     }
-    if !changes.any() && !self.mosaics_moved && !self.recents_moved {
+    if !changes.any() && !self.mosaics_moved && !self.recents_moved && self.reload_hold.is_none() {
       return;
     }
     self.note_playing_context(app, changes.playback);
     // First: an opened playlist's rows may give it a mosaic, which every view that shows the
     // playlist's cover then carries.
-    let collections = self.collections(app, &changes);
+    let collections = self.collections(app, &changes, now);
     if std::mem::take(&mut self.recents_moved) {
       changes.library = true;
       self.recents.save(&self.pages);
@@ -723,14 +727,19 @@ impl Publisher {
   /// The collection pages' content when one of the five views moved (a builder that finds nothing
   /// it can vouch for leaves the published one in place). Each changed view is saved as a page
   /// snapshot under its own key.
-  fn collections(&mut self, app: &App, changes: &Changes) -> Option<Arc<Collections>> {
+  fn collections(
+    &mut self,
+    app: &App,
+    changes: &Changes,
+    now: Instant,
+  ) -> Option<Arc<Collections>> {
     // A liked mark or a library list moving touches the header facts and hearts of every kind.
     let shared = changes.lists || changes.marks;
     type Builder = fn(&App) -> Option<CollectionView>;
     let builders: [(Kind, bool, Builder); 5] = [
       (
         Kind::Playlist,
-        changes.table || shared,
+        changes.table || shared || self.reload_hold.is_some(),
         collections::playlist_view,
       ),
       (
@@ -760,12 +769,34 @@ impl Publisher {
       if !wanted {
         continue;
       }
-      let Some(mut view) = build(app) else { continue };
+      let Some(mut view) = build(app) else {
+        if kind == Kind::Playlist {
+          self.reload_hold = None;
+        }
+        continue;
+      };
       if kind == Kind::Playlist {
         self.mosaics_moved |= collections::dress_playlist(&mut view, &mut self.mosaics);
       }
       if current.slot(kind).is_some_and(|held| **held == view) {
         continue;
+      }
+      if kind == Kind::Playlist {
+        let reloading = current.slot(kind).is_some_and(|held| {
+          held.key == view.key && view.has_more && view.tracks.len() < held.tracks.len()
+        });
+        if reloading {
+          // After a move, add or removal the engine reads the playlist again from its first
+          // page. Its first pages are shorter than the list the page shows: publishing them
+          // would shrink the table, the scroll area would clamp its offset and the page would
+          // stay thrown up the list while the rest arrives. Keep the held rows until the reload
+          // is as long (or whole), but not for ever: a read that stalls must not freeze the page.
+          let since = *self.reload_hold.get_or_insert(now);
+          if now.saturating_duration_since(since) < RELOAD_HOLD {
+            continue;
+          }
+        }
+        self.reload_hold = None;
       }
       // A list that is still paging in is saved when it opens (its first rows) and again once
       // complete, not after each of its pages: a long playlist would be encoded dozens of times.
@@ -811,6 +842,9 @@ impl Publisher {
     }
   }
 }
+
+/// How long a playlist's reload may keep the page's held rows up before its partial rows show.
+const RELOAD_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many hits of each kind are published: the dropdown lists a few of each.
 const SEARCH_KEEP: usize = 10;
@@ -2040,6 +2074,139 @@ mod tests {
     let mut publisher = Publisher::new(Arc::clone(&second), Arc::new(reopened));
     publisher.publish(&open_playlist(5), Instant::now());
     assert!(matches!(content_of(&page, &second.snapshot()), Content::Live(v) if v.len() == 5));
+  }
+
+  /// The engine's open playlist `a` shows `rows` songs, `more` of them still to come.
+  fn playlist_rows(app: &mut App, rows: &[usize], more: bool) {
+    use crate::core::app::TrackTableContext;
+    *app.all_playlists_mut() = vec![crate::core::test_helpers::playlist_info(
+      "a", "Mine", "me", false,
+    )];
+    let tracks = rows
+      .iter()
+      .map(|n| crate::egui_ui::demo::track(&format!("Song {n}"), "Artist", *n as u32))
+      .collect();
+    app.set_track_table(tracks, TrackTableContext::MyPlaylists);
+    app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("a").ok();
+    app.playlist_tracks = Some(crate::core::pagination::Paged {
+      items: Vec::new(),
+      offset: 0,
+      limit: 100,
+      total: 0,
+      next: more.then(|| "next".to_owned()),
+      previous: None,
+    });
+    app.note_display_changes();
+  }
+
+  fn shown_rows(shared: &Arc<Shared>) -> Vec<String> {
+    let snapshot = shared.snapshot();
+    snapshot
+      .collections
+      .playlist
+      .as_ref()
+      .map(|view| view.tracks.iter().map(|t| t.name.clone()).collect())
+      .unwrap_or_default()
+  }
+
+  #[test]
+  fn a_reload_after_a_move_keeps_the_held_rows_until_it_is_as_long_then_replaces_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let t0 = Instant::now();
+    let mut app = App::default();
+    // The page holds 6 rows, already in the order the user dropped them.
+    playlist_rows(&mut app, &[5, 0, 1, 2, 3, 4], false);
+    publisher.publish(&app, t0);
+    let held = shown_rows(&shared);
+    assert_eq!(held.len(), 6);
+    // The reload's first page: shorter, more to come. The page keeps its rows (and so its scroll).
+    playlist_rows(&mut app, &[5, 0], true);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared), held);
+    playlist_rows(&mut app, &[5, 0, 1, 2], true);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared), held);
+    // As long as the held list: replaced, though more may come.
+    playlist_rows(&mut app, &[5, 0, 1, 2, 3, 4], true);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).len(), 6);
+    assert!(
+      shared
+        .snapshot()
+        .collections
+        .playlist
+        .as_ref()
+        .unwrap()
+        .has_more
+    );
+  }
+
+  #[test]
+  fn a_reload_that_ends_shorter_after_a_removal_is_published_once_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let t0 = Instant::now();
+    let mut app = App::default();
+    playlist_rows(&mut app, &[0, 1, 2, 3, 4, 5], false);
+    publisher.publish(&app, t0);
+    playlist_rows(&mut app, &[0, 1, 2], true);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).len(), 6, "held while paging in");
+    playlist_rows(&mut app, &[0, 1, 2, 3, 4], false);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).len(), 5, "complete: the removal shows");
+  }
+
+  #[test]
+  fn a_reload_that_stalls_does_not_freeze_the_page_on_the_old_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let t0 = Instant::now();
+    let mut app = App::default();
+    playlist_rows(&mut app, &[0, 1, 2, 3, 4, 5], false);
+    publisher.publish(&app, t0);
+    playlist_rows(&mut app, &[0, 1], true);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).len(), 6);
+    // Nothing changes in the engine any more (the prefetch failed): the tick still lets go.
+    publisher.publish(&app, t0 + RELOAD_HOLD + std::time::Duration::from_secs(1));
+    assert_eq!(shown_rows(&shared).len(), 2);
+  }
+
+  #[test]
+  fn a_list_that_grew_by_an_added_track_is_published_when_its_reload_reaches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let t0 = Instant::now();
+    let mut app = App::default();
+    playlist_rows(&mut app, &[0, 1, 2, 3, 4, 5], true);
+    publisher.publish(&app, t0);
+    // The reload reads the first page again (held), then the rest with the new row at its end.
+    playlist_rows(&mut app, &[0, 1, 2], true);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).len(), 6);
+    playlist_rows(&mut app, &[0, 1, 2, 3, 4, 5, 6], false);
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).last().unwrap(), "Song 6");
+  }
+
+  #[test]
+  fn another_playlist_opening_shorter_is_not_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let t0 = Instant::now();
+    let mut app = App::default();
+    playlist_rows(&mut app, &[0, 1, 2, 3, 4, 5], false);
+    publisher.publish(&app, t0);
+    playlist_rows(&mut app, &[0, 1], true);
+    *app.all_playlists_mut() = vec![crate::core::test_helpers::playlist_info(
+      "b", "Other", "me", false,
+    )];
+    app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("b").ok();
+    app.note_display_changes();
+    publisher.publish(&app, t0);
+    assert_eq!(shown_rows(&shared).len(), 2);
   }
 
   fn app_with_playlists(images: &[Option<&str>]) -> App {
