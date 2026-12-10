@@ -1632,6 +1632,133 @@ mod tests {
     snapshot
   }
 
+  /// The user's complaint: a long own playlist scrolled past its first page; a move is dropped
+  /// and the engine reloads it page by page. The page must stay where it is, whatever the
+  /// publisher shows meanwhile. `later` lets the hold run out between the frames (the control).
+  fn offset_after_a_reload(later: bool) -> (f32, f32) {
+    use crate::core::app::{App, TrackTableContext};
+    use crate::egui_ui::cache::Pages;
+    use crate::egui_ui::link::Shared;
+    use crate::egui_ui::publish::Publisher;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let shared = Shared::new(ctx.clone());
+    let pages = Pages::open(
+      dir.path().to_path_buf(),
+      1 << 20,
+      std::time::Duration::from_millis(1),
+    );
+    let mut publisher = Publisher::new(Arc::clone(&shared), Arc::new(pages));
+    let mut app = App::default();
+    let rows = |app: &mut App, n: usize, more: bool| {
+      *app.all_playlists_mut() = vec![crate::core::test_helpers::playlist_info(
+        "a", "Mine", "me", false,
+      )];
+      let tracks = (0..n)
+        .map(|n| demo::track(&format!("Song {n}"), "Artist", n as u32))
+        .collect();
+      app.set_track_table(tracks, TrackTableContext::MyPlaylists);
+      app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("a").ok();
+      app.playlist_tracks = Some(crate::core::pagination::Paged {
+        items: Vec::new(),
+        offset: 0,
+        limit: 100,
+        total: 0,
+        next: more.then(|| "next".to_owned()),
+        previous: None,
+      });
+      app.note_display_changes();
+    };
+    let open = page("playlist", "spotify:playlist:a");
+    let mut state = State::default();
+    let mut time = 1.0;
+    let ui_id = std::cell::Cell::new(None);
+    let seen = std::cell::Cell::new(-1.0f32);
+    let mut frame = |events: Vec<egui::Event>| {
+      time += 0.1;
+      let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))),
+        time: Some(time),
+        events,
+        ..Default::default()
+      };
+      let snapshot = shared.snapshot();
+      let mut output = ctx.run_ui(input, |ui| {
+        ui_id.set(Some(ui.make_persistent_id(egui::IdSalt::new((
+          "page-scroll",
+          "collection-spotify:playlist:a",
+        )))));
+        let (mut picks, mut commands) = (Vec::new(), Vec::new());
+        show(
+          ui,
+          &open,
+          &snapshot,
+          &mut state,
+          &Covers::off(),
+          &Palette::NEUTRAL,
+          &mut picks,
+          &mut commands,
+        );
+        seen.set(
+          egui::scroll_area::State::load(ui.ctx(), ui_id.get().unwrap())
+            .map_or(-1.0, |state| state.clamped_offset().y),
+        );
+      });
+      output.textures_delta.clear();
+    };
+    let mut now = std::time::Instant::now();
+    rows(&mut app, 300, false);
+    publisher.publish(&app, now);
+    frame(vec![]);
+    frame(vec![egui::Event::PointerMoved(pos2(300.0, 300.0))]);
+    for _ in 0..4 {
+      frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -3000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+      }]);
+    }
+    for _ in 0..40 {
+      frame(vec![]);
+    }
+    let before = seen.get();
+    // The drop: the engine reads the playlist again, 100 rows a page.
+    for n in [100, 200] {
+      rows(&mut app, n, true);
+      publisher.publish(&app, now);
+      if later {
+        now += crate::egui_ui::publish::RELOAD_HOLD * 2;
+        publisher.publish(&app, now);
+      }
+      for _ in 0..3 {
+        frame(vec![]);
+      }
+    }
+    rows(&mut app, 300, false);
+    publisher.publish(&app, now);
+    for _ in 0..40 {
+      frame(vec![]);
+    }
+    (before, seen.get())
+  }
+
+  #[test]
+  fn a_playlist_reload_after_a_drop_leaves_the_page_scrolled_where_it_was() {
+    let (before, after) = offset_after_a_reload(false);
+    assert!(before > 3000.0, "scrolled past the first page: {before}");
+    assert!((after - before).abs() < 1.0, "{before} -> {after}");
+  }
+
+  #[test]
+  fn without_the_hold_the_partial_reload_throws_the_page_up_the_list() {
+    // The control: a reload whose hold ran out shows the short list and the offset clamps.
+    let (before, after) = offset_after_a_reload(true);
+    assert!(after < before - 100.0, "{before} -> {after}");
+  }
+
   #[test]
   fn a_page_shows_the_engines_content_for_its_key_and_otherwise_its_snapshot_then_nothing() {
     let open = page("playlist", "spotify:playlist:a");

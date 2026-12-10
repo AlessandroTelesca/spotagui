@@ -803,6 +803,10 @@ impl Network {
         if matches!(io_event, IoEvent::GetMadeForYou) {
           app.end_discover_fetch(None);
         }
+        if matches!(io_event, IoEvent::MovePlaylistItems(..)) {
+          // Dropped here: count it answered, or no later move would reload.
+          app.finish_playlist_move();
+        }
         if pending_playlist_id
           .as_deref()
           .is_some_and(|id| app.pending_playlist_open.as_deref() == Some(id))
@@ -1005,6 +1009,8 @@ impl Network {
           self
             .move_playlist_items(pid, first_uri, from, count, insert_before)
             .await;
+        } else {
+          self.app.lock().await.finish_playlist_move();
         }
       }
       IoEvent::MoveLibraryItem(item, before, into) => {
@@ -2539,6 +2545,36 @@ mod tests {
       .await;
 
     assert!(app.lock().await.pending_playlist_open.is_none());
+  }
+
+  #[tokio::test]
+  async fn a_move_dropped_at_the_auth_gate_or_with_a_bad_id_still_counts_as_answered() {
+    let (io_tx, _io_rx) = std::sync::mpsc::channel();
+    let app = Arc::new(Mutex::new(App::new(
+      io_tx,
+      UserConfig::new(),
+      Some(SystemTime::now()),
+    )));
+    let mut network = Network::new(None, &app);
+    for _ in 0..2 {
+      app
+        .lock()
+        .await
+        .move_playlist_items("p".into(), "spotify:track:a".into(), 0, 1, 2);
+      network
+        .handle_network_event(IoEvent::MovePlaylistItems(
+          "p".into(),
+          "spotify:track:a".into(),
+          0,
+          1,
+          2,
+        ))
+        .await;
+    }
+    // Nothing is left unanswered: the next move's answer reloads.
+    let mut guard = app.lock().await;
+    guard.move_playlist_items("p".into(), "spotify:track:a".into(), 0, 1, 2);
+    assert!(guard.finish_playlist_move());
   }
 
   fn session_free_network(app: &Arc<Mutex<App>>) -> Network {

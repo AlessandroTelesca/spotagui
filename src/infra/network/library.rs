@@ -2061,7 +2061,9 @@ impl LibraryNetwork for Network {
           // or an agent leaves the cached pages behind too.
           app.mark_playlist_track_pages_stale(&playlist_id);
 
-          if app.is_current_route_playlist_track_table_for(&playlist_id) {
+          if app.reload_playlist_after_add(&playlist_id) {
+            // The window's list was read again from its first page (it holds the tail).
+          } else if app.is_current_route_playlist_track_table_for(&playlist_id) {
             let playlist_offset = app.playlist_offset;
             // Refresh the page the user is looking at. It doesn't make the
             // rest of the cache current, which is why the mark above stays.
@@ -2077,7 +2079,15 @@ impl LibraryNetwork for Network {
         };
         self.show_status_message(status_message, 3).await;
       }
-      Err(e) => self.handle_error(anyhow!(e)).await,
+      Err(e) => {
+        self.handle_error(anyhow!(e)).await;
+        // The window may already show the row: read the true list back.
+        self
+          .app
+          .lock()
+          .await
+          .reload_playlist_after_add(&playlist_id);
+      }
     }
   }
 
@@ -2186,9 +2196,18 @@ impl LibraryNetwork for Network {
       Ok(_) => {
         let mut app = self.app.lock().await;
         app.mark_playlist_track_pages_stale(&playlist_id);
-        app.reload_playlist_tracks(playlist_id);
+        if app.finish_playlist_move() {
+          app.reload_playlist_tracks(playlist_id);
+        }
       }
-      Err(e) => self.handle_error(anyhow!(e)).await,
+      Err(e) => {
+        self.handle_error(anyhow!(e)).await;
+        // The window already shows the move: read the true order back.
+        let mut app = self.app.lock().await;
+        if app.finish_playlist_move() {
+          app.reload_playlist_tracks(playlist_id);
+        }
+      }
     }
   }
 

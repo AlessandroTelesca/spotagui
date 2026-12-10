@@ -626,6 +626,15 @@ impl Window {
                 .update(|settings| settings.keep_librespot = true);
             }
           }
+          if matches!(
+            &*action,
+            Action::RemoveTrackFromPlaylist { .. } | Action::AddTrackToPlaylist { .. }
+          ) {
+            self
+              .link
+              .shared
+              .update(|snapshot| edit::optimistic_action(snapshot, &action, now::playing::known));
+          }
           let _ = self.link.inbox.send(Inbound::Action(action));
         }
         Command::Answer { seq, yes } => self.link.questions.answer(seq, yes),
