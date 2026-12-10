@@ -779,6 +779,10 @@ impl Publisher {
         self.mosaics_moved |= collections::dress_playlist(&mut view, &mut self.mosaics);
       }
       if current.slot(kind).is_some_and(|held| **held == view) {
+        if kind == Kind::Playlist {
+          // The reload ended on what the page shows (a move's echo was right): its hold is over.
+          self.reload_hold = None;
+        }
         continue;
       }
       if kind == Kind::Playlist {
@@ -844,7 +848,7 @@ impl Publisher {
 }
 
 /// How long a playlist's reload may keep the page's held rows up before its partial rows show.
-const RELOAD_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const RELOAD_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many hits of each kind are published: the dropdown lists a few of each.
 const SEARCH_KEEP: usize = 10;
@@ -2189,6 +2193,28 @@ mod tests {
     playlist_rows(&mut app, &[0, 1, 2, 3, 4, 5, 6], false);
     publisher.publish(&app, t0);
     assert_eq!(shown_rows(&shared).last().unwrap(), "Song 6");
+  }
+
+  #[test]
+  fn a_reload_that_ends_equal_to_the_held_rows_ends_its_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let t0 = Instant::now();
+    let mut app = App::default();
+    let six = [0, 1, 2, 3, 4, 5];
+    playlist_rows(&mut app, &six, false);
+    publisher.publish(&app, t0);
+    playlist_rows(&mut app, &[0, 1], true);
+    publisher.publish(&app, t0);
+    assert!(publisher.reload_hold.is_some());
+    playlist_rows(&mut app, &six, false);
+    publisher.publish(&app, t0 + std::time::Duration::from_secs(1));
+    assert!(publisher.reload_hold.is_none(), "no stale hold is left");
+    // A later reload starts its own 30 s, not the old one's.
+    let later = t0 + RELOAD_HOLD * 3;
+    playlist_rows(&mut app, &[0, 1], true);
+    publisher.publish(&app, later);
+    assert_eq!(shown_rows(&shared).len(), 6);
   }
 
   #[test]
