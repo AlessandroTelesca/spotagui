@@ -131,17 +131,102 @@ pub fn order(view: &CollectionView, sort: Sort, query: &str, added: &[Option<&st
     Column::Number => {}
     Column::Title => rows.sort_by_cached_key(|&index| text(index, false)),
     Column::Album => rows.sort_by_cached_key(|&index| text(index, true)),
-    // RFC 3339 UTC stamps sort as text; a row with no date goes last when ascending.
-    Column::Added => rows.sort_by_key(|&index| {
-      let at = added.get(index).copied().flatten();
-      (at.is_none(), at.unwrap_or("").to_owned())
-    }),
+    // RFC 3339 UTC stamps sort as text. A row with no date goes last in either direction
+    // (it has no place in time, and "most recently added" must not open on such rows), so this
+    // column reverses its dated rows itself.
+    Column::Added => {
+      let (mut dated, undated): (Vec<usize>, Vec<usize>) = rows
+        .iter()
+        .partition(|&&index| added.get(index).copied().flatten().is_some());
+      dated.sort_by_key(|&index| added.get(index).copied().flatten().unwrap_or(""));
+      if !sort.ascending {
+        dated.reverse();
+      }
+      dated.extend(undated);
+      return dated;
+    }
     Column::Time => rows.sort_by_key(|&index| view.line(index).map_or(0, |l| l.duration_ms)),
   }
   if !sort.ascending {
     rows.reverse();
   }
   rows
+}
+
+/// What the sort menu on a playlist or the Liked Songs offers besides the header's columns: the
+/// engine's own order, newest first, oldest first. A menu value is one of these, or [`OTHER`].
+pub const MENU_CUSTOM: &str = "custom";
+pub const MENU_RECENT: &str = "recent";
+pub const MENU_OLDEST: &str = "oldest";
+/// The menu's value while the table is sorted by a header column the menu does not name.
+pub const MENU_OTHER: &str = "other";
+
+/// Whether a page of `kind` has the date-added sort menu: a playlist (it has dates) and the Liked
+/// Songs (the engine lists them newest saved first, so its own order is "recently added").
+pub fn has_date_menu(kind: Kind) -> bool {
+  matches!(kind, Kind::Playlist | Kind::Liked)
+}
+
+/// The sort of a menu entry. A playlist's newest-first sort reads each row's added-on date; the
+/// Liked Songs carry none, but arrive newest saved first, so newest first is their own order
+/// and oldest first is that order reversed (`#` descending).
+pub fn menu_sort(kind: Kind, value: &str) -> Sort {
+  let (column, ascending) = match (kind, value) {
+    (Kind::Liked, MENU_OLDEST) => (Column::Number, false),
+    (Kind::Playlist, MENU_RECENT) => (Column::Added, false),
+    (Kind::Playlist, MENU_OLDEST) => (Column::Added, true),
+    _ => return Sort::default(),
+  };
+  Sort { column, ascending }
+}
+
+/// The menu entry that stands for `sort` on a page of `kind`.
+pub fn menu_value(kind: Kind, sort: Sort) -> &'static str {
+  if sort.is_original() {
+    return if kind == Kind::Liked {
+      MENU_RECENT
+    } else {
+      MENU_CUSTOM
+    };
+  }
+  [MENU_RECENT, MENU_OLDEST]
+    .into_iter()
+    .find(|&value| menu_sort(kind, value) == sort)
+    .unwrap_or(MENU_OTHER)
+}
+
+/// The menu's entries (value, label) for a page of `kind`; while the table is sorted by a header
+/// column the menu does not name, a first entry says which.
+pub fn menu_options(kind: Kind, sort: Sort) -> Vec<(String, String)> {
+  let entry = |value: &str, label: &str| (value.to_owned(), label.to_owned());
+  let mut options = Vec::new();
+  if menu_value(kind, sort) == MENU_OTHER {
+    let name = match sort.column {
+      Column::Number => "#",
+      Column::Title => "Title",
+      Column::Album => "Album",
+      Column::Added => "Added",
+      Column::Time => "Time",
+    };
+    let way = if sort.ascending {
+      "ascending"
+    } else {
+      "descending"
+    };
+    options.push((MENU_OTHER.to_owned(), format!("Sorted by {name}, {way}")));
+  }
+  if kind != Kind::Liked {
+    options.push(entry(MENU_CUSTOM, "Custom order"));
+  }
+  options.push(entry(MENU_RECENT, "Recently added"));
+  options.push(entry(MENU_OLDEST, "Least recently added"));
+  options
+}
+
+/// Whether a sort that is not the engine's order needs every row of the list: with pages still
+/// to come, a sort of the loaded ones would put the unloaded ones in the wrong place.
+pub fn sort_needs_all_rows(kind: Kind, sort: Sort) -> bool {
+  has_date_menu(kind) && !sort.is_original()
 }
 
 /// The commands that play the row at `at` of `shown`: a playlist or an album untouched plays
@@ -1910,7 +1995,7 @@ mod tests {
   }
 
   #[test]
-  fn sorting_by_added_puts_the_oldest_first_and_rows_without_a_date_last() {
+  fn sorting_by_added_puts_the_oldest_first_and_rows_without_a_date_last_in_either_direction() {
     let (view, info) = dated("spotify:playlist:p", &[5, 0, 9]);
     let added = added_dates(&view, &info);
     let by = |ascending| {
@@ -1925,7 +2010,114 @@ mod tests {
       )
     };
     assert_eq!(by(true), [0, 1, 2]);
-    assert_eq!(by(false), [2, 1, 0]);
+    // Newest first still ends on the row with no date.
+    assert_eq!(by(false), [1, 0, 2]);
+  }
+
+  #[test]
+  fn rows_added_at_the_same_moment_keep_their_playlist_order_oldest_first_and_reverse_it_newest_first(
+  ) {
+    let (view, _) = dated("spotify:playlist:p", &[0, 1, 2]);
+    let stamp = "2024-05-05T10:00:00Z";
+    let added = [Some(stamp), Some(stamp), Some("2023-01-01T00:00:00Z")];
+    let by = |ascending| {
+      order(
+        &view,
+        Sort {
+          column: Column::Added,
+          ascending,
+        },
+        "",
+        &added,
+      )
+    };
+    assert_eq!(by(true), [2, 0, 1]);
+    assert_eq!(by(false), [1, 0, 2]);
+  }
+
+  #[test]
+  fn the_sort_menu_maps_each_entry_to_a_sort_and_back() {
+    for kind in [Kind::Playlist, Kind::Liked] {
+      assert!(has_date_menu(kind));
+      for value in [MENU_RECENT, MENU_OLDEST] {
+        assert_eq!(
+          menu_value(kind, menu_sort(kind, value)),
+          value,
+          "{kind:?} {value}"
+        );
+      }
+    }
+    assert!(!has_date_menu(Kind::Album) && !has_date_menu(Kind::Podcast));
+    // A playlist: its own order, then the added-on dates; the Liked Songs: newest saved first is
+    // their own order and oldest first is that reversed.
+    assert_eq!(menu_sort(Kind::Playlist, MENU_CUSTOM), Sort::default());
+    assert_eq!(
+      menu_sort(Kind::Playlist, MENU_RECENT),
+      Sort {
+        column: Column::Added,
+        ascending: false
+      }
+    );
+    assert_eq!(
+      menu_sort(Kind::Playlist, MENU_OLDEST),
+      Sort {
+        column: Column::Added,
+        ascending: true
+      }
+    );
+    assert_eq!(menu_sort(Kind::Liked, MENU_RECENT), Sort::default());
+    assert_eq!(
+      menu_sort(Kind::Liked, MENU_OLDEST),
+      Sort {
+        column: Column::Number,
+        ascending: false
+      }
+    );
+    assert_eq!(menu_value(Kind::Playlist, Sort::default()), MENU_CUSTOM);
+    assert_eq!(menu_value(Kind::Liked, Sort::default()), MENU_RECENT);
+  }
+
+  #[test]
+  fn the_sort_menu_names_a_header_sort_it_has_no_entry_for_and_liked_has_no_custom_order() {
+    let title = Sort::default().clicked(Column::Title);
+    assert_eq!(menu_value(Kind::Playlist, title), MENU_OTHER);
+    let options = menu_options(Kind::Playlist, title);
+    assert_eq!(
+      options[0],
+      (
+        MENU_OTHER.to_owned(),
+        "Sorted by Title, ascending".to_owned()
+      )
+    );
+    let values = |kind, sort| -> Vec<String> {
+      menu_options(kind, sort)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect()
+    };
+    assert_eq!(
+      values(Kind::Playlist, Sort::default()),
+      [MENU_CUSTOM, MENU_RECENT, MENU_OLDEST]
+    );
+    assert_eq!(
+      values(Kind::Liked, Sort::default()),
+      [MENU_RECENT, MENU_OLDEST]
+    );
+    // Sorting by the time column of Liked, then back, shows the entry only while it applies.
+    assert_eq!(menu_options(Kind::Liked, title)[0].0, MENU_OTHER);
+  }
+
+  #[test]
+  fn only_a_sorted_playlist_or_liked_list_needs_every_row_loaded() {
+    let title = Sort::default().clicked(Column::Title);
+    assert!(sort_needs_all_rows(Kind::Playlist, title));
+    assert!(sort_needs_all_rows(
+      Kind::Liked,
+      menu_sort(Kind::Liked, MENU_OLDEST)
+    ));
+    assert!(!sort_needs_all_rows(Kind::Playlist, Sort::default()));
+    assert!(!sort_needs_all_rows(Kind::Album, title));
+    assert!(!sort_needs_all_rows(Kind::Podcast, title));
   }
 
   #[test]

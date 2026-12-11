@@ -29,6 +29,7 @@ The sticky-header table under the hero of a [collection page](collection.md): 54
 | Minus button | `Action::RemoveTrackFromPlaylist { playlist, track, position }`, only when `view.editable` and the row has a position |
 | Secondary click, Menu key, Shift+F10 | the [context menu](context-menu.md) |
 | Click a header cell | sorts by that column: a new column ascending, the same column flips direction (`Sort::clicked`); `Sort::default()` (number, ascending) is the engine's order |
+| Sort menu (playlist, Liked Songs) | "Custom order", "Recently added", "Least recently added": sets the same sort, see [playlist-sort.md](playlist-sort.md) |
 
 - `play(view, shown, at, reordered)`: an untouched playlist or album plays the track inside its context (`Action::PlayTrackInContext { context, track }`, so the rest follows, even with shuffle on); a sorted or filtered list, an artist's top tracks (the whole list, not only the 5 or 10 rows drawn), Liked and a show play the shown URIs from the row (`Action::PlayUris { uris, offset }`, the offset counts only rows that have a URI). *Why:* a reordered list has no context the engine could continue in (`play` doc comment).
 - Filter: every whitespace-separated word must occur in title, artists or album, case-insensitive; it composes with sort. Title and album sort case-insensitively; time sorts by duration.
@@ -56,7 +57,7 @@ thumbnail keeps the song menu and has "Show cover" in it (`menu/mod.rs:Entry::Sh
 
 ## Known limits
 
-- Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in.
+- Sorting is local to the loaded rows on an album, a show and a search table. A playlist and the Liked Songs load every page first when sorted, see [playlist-sort.md](playlist-sort.md).
 - Drag reordering of an own playlist's rows (insertion line, move on drop): see [playlist-editing](playlist-editing.md).
 - A middle click on a row queues it (`table::queue`); on a row that is one of several selected, it queues every selected row in list order (`table::queue_rows`, `select::middle_targets`). The History list does the same.
 

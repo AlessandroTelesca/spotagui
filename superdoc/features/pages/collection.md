@@ -25,6 +25,7 @@ Action row (`actions`, wrapped, filter pushed to the right edge when 262 px (`FI
 | Heart (album, show) | `save_command`: `SaveAlbum`/`UnsaveAlbum`, `SaveShow`/`UnsaveShow` |
 | Follow / Following pill (artist) | `save_command`: `FollowArtist(id)` / `UnfollowArtist(id)` ([artist.md](artist.md)) |
 | More (…) | opens the popup below |
+| Sort menu (playlist, Liked Songs) | local: sets `State.sort`; a sort loads every page (`next_page(.., all)`), see [playlist-sort.md](playlist-sort.md) |
 | Filter pill ("Filter in playlist/album", "Filter episodes", "Filter songs") | local only, see [track table](track-table.md); Ctrl+F focuses it (`FILTER_ID`). Not on an artist page (`has_filter`): a short Popular list has nothing to filter, and Ctrl+F does nothing there (`State::focus_filter`) |
 
 The "More" popup (244 px, `menu::MENU_WIDTH`, hangs from the button's left) is drawn with the context menu's own `row()` (`menu::menu_row`): the same icons, hover fill and 36 px rows. "Play next" (`play_next_all`: the same rows in one `Call::QueueNext`, page order, not for a podcast), "Add all to queue" (`queue_all`: the loaded rows, at most `QUEUE_ALL = 100`, each through `table::queue`) and "Copy link" (`link_of`: the open.spotify.com address; Liked is `/collection/tracks`). It is shown for every kind, not only playlists.

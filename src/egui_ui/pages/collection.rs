@@ -353,6 +353,22 @@ pub fn play_all(view: &CollectionView, shuffle: bool) -> Vec<Command> {
   commands
 }
 
+/// The Play button on a page the user has sorted: the rows as the table lists them, from the first
+/// (the Spotify app plays a sorted playlist in the order shown). `None` when the order is the
+/// engine's own, or the rows shown were made for another view or sort: the page then plays its
+/// context as always.
+fn play_sorted(view: &Arc<CollectionView>, shown: &Shown, sort: Sort) -> Option<Vec<Command>> {
+  let fresh = shown
+    .view
+    .as_ref()
+    .is_some_and(|held| Arc::ptr_eq(held, view))
+    && shown.sort == sort;
+  if sort.is_original() || !fresh || shown.rows.is_empty() {
+    return None;
+  }
+  Some(table::play(view, &shown.rows, 0, true))
+}
+
 /// The room above the table: the action row (18 above a 40 point pill, 14 below).
 const ACTIONS_BLOCK: f32 = 18.0 + 40.0 + 14.0;
 /// How many placeholder rows a page with nothing cached shows.
@@ -424,6 +440,7 @@ pub fn next_page(
   built_to: usize,
   shown: usize,
   asked_at: &mut usize,
+  all: bool,
 ) -> Option<Command> {
   let target = match view.kind {
     Kind::Playlist => ListTarget::PlaylistTracks,
@@ -432,7 +449,8 @@ pub fn next_page(
     Kind::Album | Kind::Artist => return None,
   };
   let len = view.len();
-  if !view.has_more || built_to + 10 < shown || *asked_at == len {
+  // `all`: a sort needs every row, so the next page is asked for wherever the table is scrolled.
+  if !view.has_more || (!all && built_to + 10 < shown) || *asked_at == len {
     return None;
   }
   *asked_at = len;
@@ -629,6 +647,7 @@ pub fn show(
           out.built_to,
           shown.len(),
           &mut state.asked_at,
+          table::sort_needs_all_rows(view.kind, state.sort),
         ));
       }
     }
@@ -968,7 +987,9 @@ fn actions(
   ui.horizontal_wrapped(|ui| {
     ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
     if pill(ui, palette, Some(Icon::Play), "Play", Look::Primary).clicked() {
-      commands.extend(play_all(view, false));
+      commands.extend(
+        play_sorted(view, &state.shown, state.sort).unwrap_or_else(|| play_all(view, false)),
+      );
     }
     if view.kind != Kind::Podcast
       && pill(ui, palette, Some(Icon::Shuffle), "Shuffle", Look::Secondary).clicked()
@@ -1037,6 +1058,7 @@ fn actions(
         state.popup = Some(Popup::More(more.rect));
       }
     }
+    sort_menu(ui, palette, view, state);
     // `.acts .field{margin-left:auto}`: the filter goes to the right edge when it fits.
     let fits = ui.available_size_before_wrap().x >= FILTER_WIDTH;
     // How many rows are selected (and that a long list holds only the pages loaded so far).
@@ -1074,6 +1096,38 @@ fn actions(
     }
   });
   ui.add_space(14.0);
+}
+
+/// The sort menu of a playlist or the Liked Songs: the engine's order, recently added, least
+/// recently added. While the list is still loading for a sort, a note says how far it is.
+fn sort_menu(ui: &mut Ui, palette: &Palette, view: &CollectionView, state: &mut State) {
+  if !table::has_date_menu(view.kind) {
+    return;
+  }
+  let current = table::menu_value(view.kind, state.sort);
+  let options = table::menu_options(view.kind, state.sort);
+  let picked = prefs::select(
+    ui,
+    palette,
+    &options,
+    current,
+    true,
+    Id::unique("collection-sort"),
+  );
+  if let Some(value) = picked.filter(|value| value != table::MENU_OTHER) {
+    state.sort = table::menu_sort(view.kind, &value);
+  }
+  if view.has_more && table::sort_needs_all_rows(view.kind, state.sort) {
+    ui.label(
+      RichText::new(format!(
+        "Loading every track to sort: {} of {}",
+        view.len(),
+        (view.total as usize).max(view.len())
+      ))
+      .font(style::regular(12.5))
+      .color(palette.text_2),
+    );
+  }
 }
 
 /// "5 selected"; for a long list that has not loaded every page, how many are loaded (Ctrl+A
@@ -1827,16 +1881,68 @@ mod tests {
     let mut view = view_of(Kind::Playlist, "p", 100);
     view.has_more = true;
     let mut asked = 0;
-    assert_eq!(next_page(&view, 20, 100, &mut asked), None);
+    assert_eq!(next_page(&view, 20, 100, &mut asked, false), None);
     assert_eq!(
-      next_page(&view, 95, 100, &mut asked),
+      next_page(&view, 95, 100, &mut asked, false),
       Some(Command::act(Action::LoadMore(ListTarget::PlaylistTracks)))
     );
-    assert_eq!(next_page(&view, 100, 100, &mut asked), None);
+    assert_eq!(next_page(&view, 100, 100, &mut asked, false), None);
     view.has_more = false;
     view.tracks.push(demo::track("More", "A", 999));
-    assert_eq!(next_page(&view, 101, 101, &mut asked), None);
-    assert_eq!(next_page(&view_of(Kind::Album, "a", 3), 3, 3, &mut 0), None);
+    assert_eq!(next_page(&view, 101, 101, &mut asked, false), None);
+    assert_eq!(
+      next_page(&view_of(Kind::Album, "a", 3), 3, 3, &mut 0, false),
+      None
+    );
+  }
+
+  #[test]
+  fn a_sort_asks_for_every_page_wherever_the_table_is_scrolled() {
+    let mut view = view_of(Kind::Playlist, "p", 100);
+    view.has_more = true;
+    let mut asked = 0;
+    // Scrolled to the top: a plain list waits, a sort does not.
+    assert_eq!(next_page(&view, 5, 100, &mut asked, false), None);
+    assert_eq!(
+      next_page(&view, 5, 100, &mut asked, true),
+      Some(Command::act(Action::LoadMore(ListTarget::PlaylistTracks)))
+    );
+    // The same length is asked once; the next page's arrival asks again.
+    assert_eq!(next_page(&view, 5, 100, &mut asked, true), None);
+    view.tracks.push(demo::track("More", "A", 999));
+    assert!(next_page(&view, 5, 101, &mut asked, true).is_some());
+    view.has_more = false;
+    view.tracks.push(demo::track("Last", "A", 1000));
+    assert_eq!(next_page(&view, 5, 102, &mut asked, true), None);
+  }
+
+  #[test]
+  fn play_follows_the_sorted_order_only_when_the_rows_shown_belong_to_the_view_and_sort() {
+    let view = Arc::new(view_of(Kind::Playlist, "spotify:playlist:p", 3));
+    let oldest = table::menu_sort(Kind::Playlist, table::MENU_OLDEST);
+    let mut shown = Shown {
+      view: Some(Arc::clone(&view)),
+      sort: oldest,
+      rows: vec![2, 0, 1],
+      ..Shown::default()
+    };
+    let uris: Vec<String> = [2, 0, 1]
+      .iter()
+      .map(|&n| view.tracks[n].uri.clone().unwrap())
+      .collect();
+    assert_eq!(
+      play_sorted(&view, &shown, oldest),
+      Some(vec![Command::act(Action::PlayUris {
+        uris,
+        offset: Some(0)
+      })])
+    );
+    // The engine's own order, or rows made for another sort or view, play the context.
+    assert_eq!(play_sorted(&view, &shown, Sort::default()), None);
+    let recent = table::menu_sort(Kind::Playlist, table::MENU_RECENT);
+    assert_eq!(play_sorted(&view, &shown, recent), None);
+    shown.view = Some(Arc::new(view_of(Kind::Playlist, "spotify:playlist:p", 3)));
+    assert_eq!(play_sorted(&view, &shown, oldest), None);
   }
 
   #[test]

@@ -66,7 +66,7 @@ Press `?` in the window for the help overlay; it lists every key.
 ## What is not there compared to Spotify
 
 - Only line-synced lyrics move; plain-text lyrics are shown still, and episodes have no lyrics page.
-- No multi-select and no drag reordering in track lists; sorting and filtering only see what is loaded.
+- No multi-select and no drag reordering in track lists; filtering only sees what is loaded, and so does sorting on albums and shows (a sorted playlist or Liked Songs loads every page first).
 - Home shelves hold six cards with no "show all"; search covers loaded items plus Spotify's top hits, with no "show more".
 - Cards on Home and Library have no context menu; podcast pages have no Shuffle and no add-to-playlist.
 - Only the page the engine holds (one album, artist, playlist or show) is live; other pages show their saved copy until reopened.
