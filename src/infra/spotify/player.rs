@@ -551,7 +551,14 @@ fn play_command(body: Option<&Value>) -> Option<Value> {
       .filter_map(Value::as_str)
       .map(|track| json!({ "uri": track }))
       .collect();
-    json!({ "uri": uri, "url": format!("context://{uri}"), "metadata": {}, "pages": [{ "tracks": tracks }] })
+    // Why: the official clients mark a sorted list with `sorting.criteria` (and an empty
+    // `filtering.predicate`) in the context metadata; with the playlist's own uri alone a player
+    // that resolves the context ignores the pages and continues in the playlist's order.
+    let metadata = match body["sorting_criteria"].as_str() {
+      Some(sort) => json!({ "sorting.criteria": sort, "filtering.predicate": "" }),
+      None => json!({}),
+    };
+    json!({ "uri": uri, "url": format!("context://{uri}"), "metadata": metadata, "pages": [{ "tracks": tracks }] })
   } else if let Some(uri) = body["context_uri"].as_str() {
     json!({ "uri": uri, "url": format!("context://{uri}"), "metadata": {} })
   } else {
@@ -1033,6 +1040,28 @@ mod tests {
         "pages": [{ "tracks": [{ "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }] }] })
     );
     assert_eq!(list["options"]["skip_to"], json!({ "track_index": 1 }));
+  }
+
+  #[test]
+  fn a_sorted_list_carries_its_sort_criteria_in_the_context_metadata() {
+    let command = play_command(Some(&json!({
+      "context_uri": "spotify:playlist:x",
+      "uris": ["spotify:track:c", "spotify:track:a", "spotify:track:b"],
+      "offset": { "position": 0 },
+      "sorting_criteria": "added_at DESC",
+    })))
+    .unwrap();
+    assert_eq!(
+      command["context"],
+      json!({
+        "uri": "spotify:playlist:x",
+        "url": "context://spotify:playlist:x",
+        "metadata": { "sorting.criteria": "added_at DESC", "filtering.predicate": "" },
+        "pages": [{ "tracks": [
+          { "uri": "spotify:track:c" }, { "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }
+        ] }],
+      })
+    );
   }
 
   #[test]

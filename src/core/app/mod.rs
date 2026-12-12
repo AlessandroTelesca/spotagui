@@ -710,8 +710,9 @@ pub struct App {
     Option<tokio::sync::mpsc::UnboundedSender<crate::infra::player::StreamingRecoveryRequest>>,
   /// The context behind the next URI-list start: the list the window sorted or filtered and the
   /// playlist/album it came from. Read by `start_playback` only when the list it is starting is
-  /// this exact one, so a stale entry can never colour another start.
-  ordered_start: Option<(String, Vec<String>)>,
+  /// this exact one, so a stale entry can never colour another start. The third part is the
+  /// sort criteria of the window's table (`sorting.criteria`), `None` for a filter alone.
+  ordered_start: Option<(String, Vec<String>, Option<String>)>,
   /// The track a guest last started because the host played it, and when: the 2 s sync repeats
   /// the same state, so a start still settling is not issued again (`party.rs:sync_start_due`).
   party_sync_start: Option<(String, Instant)>,

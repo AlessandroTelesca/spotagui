@@ -1538,6 +1538,7 @@ mod tests {
         context: text(),
         uris: vec![],
         offset: None,
+        sort: None,
       },
       Action::PlayContext {
         uri: text(),

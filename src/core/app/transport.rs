@@ -517,20 +517,22 @@ impl App {
     context: String,
     uris: Vec<String>,
     offset: Option<usize>,
+    sort: Option<String>,
   ) {
     if !uris.is_empty() {
-      self.ordered_start = Some((context, uris.clone()));
+      self.ordered_start = Some((context, uris.clone(), sort));
     }
     self.start_playback_uris(uris, offset);
   }
 
-  /// The context [`Self::start_playback_uris_in_context`] stored for exactly this list.
-  pub(crate) fn ordered_start_context(&self, uris: &[String]) -> Option<String> {
+  /// The context and sort criteria [`Self::start_playback_uris_in_context`] stored for exactly
+  /// this list.
+  pub(crate) fn ordered_start_context(&self, uris: &[String]) -> Option<(String, Option<String>)> {
     self
       .ordered_start
       .as_ref()
-      .filter(|(_, list)| list.as_slice() == uris)
-      .map(|(context, _)| context.clone())
+      .filter(|(_, list, _)| list.as_slice() == uris)
+      .map(|(context, _, sort)| (context.clone(), sort.clone()))
   }
 
   /// Start playback of a Spotify context URI, optionally from a 0-based track

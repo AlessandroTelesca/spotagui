@@ -73,10 +73,11 @@ impl App {
         context,
         uris,
         offset,
+        sort,
       } => {
         let pick = uris.get(offset.unwrap_or(0)).cloned();
         if !self.party_guest_pick(pick) {
-          self.start_playback_uris_in_context(context, uris, offset);
+          self.start_playback_uris_in_context(context, uris, offset, sort);
         }
       }
       Action::PlayContext { uri, offset } => self.start_playback_context(uri, offset),

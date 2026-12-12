@@ -144,11 +144,34 @@ pub fn order(view: &CollectionView, sort: Sort, query: &str, added: &[Option<&st
   rows
 }
 
+/// The table's sort as Spotify's `sorting.criteria` value (`title`, `added_at DESC`), `None` for
+/// the playlist's own order and for the duration column (no spelling known for it). Why: a
+/// remote player that resolves the playlist context itself needs the sort to keep the order.
+pub fn sort_criteria(sort: Sort) -> Option<String> {
+  let key = match sort.column {
+    Column::Number | Column::Time => return None,
+    Column::Title => "title",
+    Column::Album => "album_title",
+    Column::Added => "added_at",
+  };
+  Some(if sort.ascending {
+    key.to_owned()
+  } else {
+    format!("{key} DESC")
+  })
+}
+
 /// The commands that play the row at `at` of `shown`: a playlist or an album untouched plays
 /// the track inside its context (so the rest of the list follows, even with shuffle on); a
 /// sorted or filtered list, an artist's top tracks, the liked songs and a show play the URIs
 /// as they are listed.
-pub fn play(view: &CollectionView, shown: &[usize], at: usize, reordered: bool) -> Vec<Command> {
+pub fn play(
+  view: &CollectionView,
+  shown: &[usize],
+  at: usize,
+  reordered: bool,
+  sort: Sort,
+) -> Vec<Command> {
   let Some(uri) = shown
     .get(at)
     .and_then(|&index| view.line(index))
@@ -178,6 +201,7 @@ pub fn play(view: &CollectionView, shown: &[usize], at: usize, reordered: bool) 
       context,
       uris,
       offset: Some(offset),
+      sort: sort_criteria(sort),
     })];
   }
   vec![Command::act(Action::PlayUris {
@@ -1658,12 +1682,26 @@ mod tests {
     let shown = order(&view, Sort::default(), "", &[]);
     let track = view.tracks[1].uri.clone().unwrap();
     assert_eq!(
-      only(play(&view, &shown, 1, false)),
+      only(play(&view, &shown, 1, false, Sort::default())),
       Action::PlayTrackInContext {
         context: "spotify:playlist:p".into(),
         track
       }
     );
+  }
+
+  #[test]
+  fn the_sort_becomes_spotifys_sorting_criteria() {
+    let sort = |column, ascending| sort_criteria(Sort { column, ascending });
+    assert_eq!(sort(Column::Added, false).as_deref(), Some("added_at DESC"));
+    assert_eq!(sort(Column::Added, true).as_deref(), Some("added_at"));
+    assert_eq!(
+      sort(Column::Album, false).as_deref(),
+      Some("album_title DESC")
+    );
+    assert_eq!(sort(Column::Title, true).as_deref(), Some("title"));
+    assert_eq!(sort(Column::Time, true), None);
+    assert_eq!(sort_criteria(Sort::default()), None);
   }
 
   #[test]
@@ -1683,11 +1721,21 @@ mod tests {
       .map(|&i| view.tracks[i].uri.clone().unwrap())
       .collect();
     assert_eq!(
-      only(play(&view, &shown, 2, true)),
+      only(play(
+        &view,
+        &shown,
+        2,
+        true,
+        Sort {
+          column: Column::Title,
+          ascending: true
+        }
+      )),
       Action::PlayUrisInContext {
         context: "spotify:playlist:p".into(),
         uris,
-        offset: Some(2)
+        offset: Some(2),
+        sort: Some("title".into()),
       }
     );
     // An artist's top tracks and the liked songs have no context to play inside.
@@ -1697,7 +1745,7 @@ mod tests {
       ..sample()
     };
     assert!(matches!(
-      only(play(&liked, &[0, 1, 2], 0, false)),
+      only(play(&liked, &[0, 1, 2], 0, false, Sort::default())),
       Action::PlayUris {
         offset: Some(0),
         ..
@@ -2177,7 +2225,7 @@ mod tests {
     assert!(out.commands.is_empty());
     let shown = [0, 1, 2];
     assert_eq!(
-      only(play(&view, &shown, 1, false)),
+      only(play(&view, &shown, 1, false, Sort::default())),
       Action::PlayTrackInContext {
         context: "spotify:playlist:p".into(),
         track: view.tracks[1].uri.clone().unwrap()

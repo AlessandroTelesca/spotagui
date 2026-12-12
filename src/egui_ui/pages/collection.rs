@@ -347,7 +347,7 @@ pub fn play_all(view: &CollectionView, shuffle: bool) -> Vec<Command> {
     Some(uri) => commands.push(Command::act(Action::PlayContext { uri, offset: None })),
     None => {
       let all: Vec<usize> = (0..view.len()).collect();
-      commands.extend(table::play(view, &all, 0, true));
+      commands.extend(table::play(view, &all, 0, true, Sort::default()));
     }
   }
   commands
@@ -616,7 +616,7 @@ pub fn show(
           .flatten()
       });
       if let Some(at) = play_at {
-        commands.extend(table::play(view, all, at, reordered));
+        commands.extend(table::play(view, all, at, reordered, state.sort));
       }
       if artist
         && !filtering
