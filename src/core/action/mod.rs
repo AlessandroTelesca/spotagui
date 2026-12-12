@@ -96,6 +96,14 @@ pub enum Action {
     uris: Vec<String>,
     offset: Option<usize>,
   },
+  /// Play a sorted or filtered playlist/album list: the URIs in shown order, from `offset`,
+  /// inside the context they belong to. A remote device gets the context uri with the list as
+  /// its pages; the built-in player plays the list as it is.
+  PlayUrisInContext {
+    context: String,
+    uris: Vec<String>,
+    offset: Option<usize>,
+  },
   /// Play a Spotify context URI (album/playlist/artist/show), optionally
   /// from a 0-based track offset.
   PlayContext {

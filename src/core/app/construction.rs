@@ -248,6 +248,7 @@ impl Default for App {
       decoded_sink_claim: None,
       #[cfg(feature = "streaming")]
       streaming_recovery_tx: None,
+      ordered_start: None,
       #[cfg(feature = "streaming")]
       pending_start_playback: None,
       #[cfg(feature = "streaming")]

@@ -507,6 +507,32 @@ impl App {
     self.dispatch(IoEvent::StartPlayback(None, Some(uris), offset));
   }
 
+  /// Play a list the user reordered (sorted or filtered) inside the playlist or album it came
+  /// from. Starts exactly like [`Self::start_playback_uris`] (so every source router, the
+  /// librespot native load and the 100-uri trim see the same event); the context is remembered
+  /// for `start_playback`, which hands it to a remote device (Soloist) with the list in shown
+  /// order. Why: Soloist silently drops a context-less track list.
+  pub(crate) fn start_playback_uris_in_context(
+    &mut self,
+    context: String,
+    uris: Vec<String>,
+    offset: Option<usize>,
+  ) {
+    if !uris.is_empty() {
+      self.ordered_start = Some((context, uris.clone()));
+    }
+    self.start_playback_uris(uris, offset);
+  }
+
+  /// The context [`Self::start_playback_uris_in_context`] stored for exactly this list.
+  pub(crate) fn ordered_start_context(&self, uris: &[String]) -> Option<String> {
+    self
+      .ordered_start
+      .as_ref()
+      .filter(|(_, list)| list.as_slice() == uris)
+      .map(|(context, _)| context.clone())
+  }
+
   /// Start playback of a Spotify context URI, optionally from a 0-based track
   /// offset. The context twin of [`Self::start_playback_uris`].
   #[cfg_attr(not(feature = "scripting"), allow(dead_code))]

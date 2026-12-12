@@ -708,6 +708,10 @@ pub struct App {
   #[cfg(feature = "streaming")]
   pub streaming_recovery_tx:
     Option<tokio::sync::mpsc::UnboundedSender<crate::infra::player::StreamingRecoveryRequest>>,
+  /// The context behind the next URI-list start: the list the window sorted or filtered and the
+  /// playlist/album it came from. Read by `start_playback` only when the list it is starting is
+  /// this exact one, so a stale entry can never colour another start.
+  ordered_start: Option<(String, Vec<String>)>,
   /// A StartPlayback request parked while no usable backend exists (native
   /// session recovering, or startup init still materializing one). Replayed
   /// once the backend is ready so the user's press isn't silently dropped.

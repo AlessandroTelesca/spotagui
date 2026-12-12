@@ -158,6 +158,15 @@ fn api_playback_body(
   }
 }
 
+/// Adds the context a reordered list belongs to to its `uris` body. Only this path produces a
+/// body with both fields; `infra/spotify/player.rs:play_command` turns it into a context with
+/// that uri and the list as its pages. Why: Soloist silently drops a context-less track list.
+fn with_context_uri(body: &mut Value, context_uri: &str) {
+  if body.get("uris").is_some() {
+    body["context_uri"] = json!(context_uri);
+  }
+}
+
 fn playable_item_id(item: &PlayableItem) -> Option<String> {
   match item {
     PlayableItem::Track(track) => track.id.as_ref().map(|id| id.id().to_string()),
@@ -1591,6 +1600,15 @@ impl PlaybackNetwork for Network {
         }
       }
     }
+    // The playlist/album a reordered list came from (`Action::PlayUrisInContext`); only a remote
+    // device (Soloist) uses it, the native branches above and below keep the plain list.
+    let ordered_context = match (&context_id, &uris) {
+      (None, Some(track_uris)) => {
+        let shown: Vec<String> = track_uris.iter().map(|uri| uri.uri()).collect();
+        self.app.lock().await.ordered_start_context(&shown)
+      }
+      _ => None,
+    };
     let (uris, offset) = if context_id.is_none() {
       match uris {
         Some(track_uris) => {
@@ -1891,7 +1909,10 @@ impl PlaybackNetwork for Network {
       return;
     }
 
-    let body = api_playback_body(context_id.as_ref(), uris.as_deref(), offset);
+    let mut body = api_playback_body(context_id.as_ref(), uris.as_deref(), offset);
+    if let (Some(body), Some(context)) = (body.as_mut(), ordered_context) {
+      with_context_uri(body, &context);
+    }
     // WS `play` takes no offset, so Soloist starts go over connect-state, aimed at its id.
     #[cfg(feature = "soloist")]
     let query: Vec<(&str, String)> = soloist
@@ -3497,6 +3518,33 @@ mod tests {
   #[cfg(feature = "streaming")]
   fn queued_track(uri: &str) -> crate::core::plugin_api::TrackInfo {
     crate::core::test_helpers::queued_track(uri, "Queued")
+  }
+
+  #[test]
+  fn the_unsorted_playlist_body_is_unchanged_and_a_reordered_list_adds_its_context() {
+    let context = crate::infra::network::ids::play_context_id("spotify:playlist:p").unwrap();
+    let track = playable_track("0000000000000000000001");
+    let unsorted = api_playback_body(Some(&context), Some(std::slice::from_ref(&track)), Some(0));
+    assert_eq!(
+      unsorted.unwrap().to_string(),
+      r#"{"context_uri":"spotify:playlist:p","offset":{"uri":"spotify:track:0000000000000000000001"}}"#
+    );
+    let uris = [track.clone(), playable_track("0000000000000000000002")];
+    let mut sorted = api_playback_body(None, Some(&uris), Some(1)).unwrap();
+    assert!(sorted.get("context_uri").is_none());
+    with_context_uri(&mut sorted, "spotify:playlist:p");
+    assert_eq!(
+      sorted,
+      json!({
+        "uris": ["spotify:track:0000000000000000000001", "spotify:track:0000000000000000000002"],
+        "offset": { "position": 1 },
+        "context_uri": "spotify:playlist:p",
+      })
+    );
+    // A body without a uri list (a resume or a context start) is never touched.
+    let mut plain = json!({ "context_uri": "spotify:album:a" });
+    with_context_uri(&mut plain, "spotify:playlist:p");
+    assert_eq!(plain, json!({ "context_uri": "spotify:album:a" }));
   }
 
   #[test]

@@ -658,7 +658,7 @@ pub fn echo(snapshot: &mut Snapshot, action: &Action, now: Instant) {
         start(snapshot, &track, now);
       }
     }
-    Action::PlayUris { uris, .. } => {
+    Action::PlayUris { uris, .. } | Action::PlayUrisInContext { uris, .. } => {
       let track = uris.first().and_then(|uri| {
         snapshot
           .history
