@@ -80,3 +80,13 @@ worth knowing before adding an event:
 `PartyConnection`); lifecycle logic lives in `src/infra/network/mod.rs`. Handlers
 dispatch `StartParty` / `JoinParty` / `SetPartyControlMode` / `LeaveParty`;
 `SyncPlayback` is fired by `App::on_tick` every 2s while hosting, not by a handler.
+
+A guest follows the host's `SyncState` (every 2 s) with `start_playback_uris`; the start is
+deduped per track for 6 s (`App::take_party_sync_start`, `core/app/party.rs:sync_start_due`)
+because the same state repeats while a start settles. A guest's own pick (`Action::PlayUris`,
+`PlayUrisInContext`, `PlayTrackInContext`) in Everyone controls with a fresh host state is sent
+as `PlaybackAction::PlayTrack` (`App::relay_party_play_track`) and the host plays it; in Host
+controls it is refused with a status (`App::party_guest_pick`). Why: a local start would be
+overwritten by the next sync state. Soloist drops a play with an empty context uri, so a
+uris-only play gets its first track as context uri (`infra/spotify/player.rs:play_command`).
+Debug logs are prefixed `[party]` (`RUST_LOG=spotatui=debug`-style filter).

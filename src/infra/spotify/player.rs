@@ -561,7 +561,16 @@ fn play_command(body: Option<&Value>) -> Option<Value> {
       .filter_map(Value::as_str)
       .map(|uri| json!({ "uri": uri }))
       .collect();
-    json!({ "uri": "", "url": "", "metadata": {}, "pages": [{ "tracks": tracks }] })
+    // Why: Soloist drops a play whose context uri is empty (200, then "stopped", nothing
+    // plays). Spotify resolves a track uri as a one-track context, so the first track names the
+    // context while the explicit pages still define the list.
+    let first = body["uris"][0].as_str().unwrap_or_default();
+    let url = if first.is_empty() {
+      String::new()
+    } else {
+      format!("context://{first}")
+    };
+    json!({ "uri": first, "url": url, "metadata": {}, "pages": [{ "tracks": tracks }] })
   };
   let mut skip_to = skip_to;
   if body["context_uri"].is_string() && skip_to["track_uri"].is_null() {
@@ -1020,9 +1029,8 @@ mod tests {
     .unwrap();
     assert_eq!(
       list["context"],
-      json!({ "uri": "", "url": "", "metadata": {}, "pages": [{ "tracks": [
-        { "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }
-      ] }] })
+      json!({ "uri": "spotify:track:a", "url": "context://spotify:track:a", "metadata": {},
+        "pages": [{ "tracks": [{ "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }] }] })
     );
     assert_eq!(list["options"]["skip_to"], json!({ "track_index": 1 }));
   }

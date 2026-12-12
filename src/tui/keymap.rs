@@ -1354,6 +1354,7 @@ mod tests {
     "OpenChangelogLink",
     "Pause",
     "Play",
+    "PlayUrisInContext",
     "QueueTracks",
     "RefreshDevices",
     "RefreshQueue",
@@ -1530,6 +1531,11 @@ mod tests {
       Action::CycleRepeat,
       Action::SetRepeat(RepeatSetting::Off),
       Action::PlayUris {
+        uris: vec![],
+        offset: None,
+      },
+      Action::PlayUrisInContext {
+        context: text(),
         uris: vec![],
         offset: None,
       },

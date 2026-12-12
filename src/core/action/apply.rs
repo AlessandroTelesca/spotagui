@@ -63,15 +63,27 @@ impl App {
         };
         self.dispatch_spotify_fallback(IoEvent::Repeat(state));
       }
-      Action::PlayUris { uris, offset } => self.start_playback_uris(uris, offset),
+      Action::PlayUris { uris, offset } => {
+        let pick = uris.get(offset.unwrap_or(0)).cloned();
+        if !self.party_guest_pick(pick) {
+          self.start_playback_uris(uris, offset);
+        }
+      }
       Action::PlayUrisInContext {
         context,
         uris,
         offset,
-      } => self.start_playback_uris_in_context(context, uris, offset),
+      } => {
+        let pick = uris.get(offset.unwrap_or(0)).cloned();
+        if !self.party_guest_pick(pick) {
+          self.start_playback_uris_in_context(context, uris, offset);
+        }
+      }
       Action::PlayContext { uri, offset } => self.start_playback_context(uri, offset),
       Action::PlayTrackInContext { context, track } => {
-        self.start_playback_track_in_context(context, track);
+        if !self.party_guest_pick(Some(track.clone())) {
+          self.start_playback_track_in_context(context, track);
+        }
       }
       Action::TransferPlayback { device_id, persist } => {
         self.transfer_playback_to_device(device_id, persist);
