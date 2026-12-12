@@ -171,6 +171,15 @@ pub fn play(view: &CollectionView, shown: &[usize], at: usize, reordered: bool) 
     .iter()
     .filter(|&&index| view.line(index).is_some_and(|line| line.uri.is_some()))
     .count();
+  // A sorted or filtered playlist or album plays inside its own context, so Soloist (which drops
+  // a context-less track list) takes it and next/previous follow the shown order.
+  if let (Kind::Playlist | Kind::Album, Some(context)) = (view.kind, view.context_uri()) {
+    return vec![Command::act(Action::PlayUrisInContext {
+      context,
+      uris,
+      offset: Some(offset),
+    })];
+  }
   vec![Command::act(Action::PlayUris {
     uris,
     offset: Some(offset),
@@ -1658,7 +1667,8 @@ mod tests {
       .collect();
     assert_eq!(
       only(play(&view, &shown, 2, true)),
-      Action::PlayUris {
+      Action::PlayUrisInContext {
+        context: "spotify:playlist:p".into(),
         uris,
         offset: Some(2)
       }

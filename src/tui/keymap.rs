@@ -742,6 +742,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       ENTER,
       "Track table / search songs / artist top tracks / recently played",
     ),
+    Action::PlayUrisInContext { .. } => Unbound("only the spotagui window plays a reordered list"),
     Action::PlayContext { .. } => literal(ENTER, "Album tracks"),
     Action::PlayTrackInContext { .. } => literal(ENTER, "Track table (playlist views)"),
     Action::TransferPlayback { .. } => literal(ENTER, "Source and device picker"),

@@ -64,6 +64,11 @@ impl App {
         self.dispatch_spotify_fallback(IoEvent::Repeat(state));
       }
       Action::PlayUris { uris, offset } => self.start_playback_uris(uris, offset),
+      Action::PlayUrisInContext {
+        context,
+        uris,
+        offset,
+      } => self.start_playback_uris_in_context(context, uris, offset),
       Action::PlayContext { uri, offset } => self.start_playback_context(uri, offset),
       Action::PlayTrackInContext { context, track } => {
         self.start_playback_track_in_context(context, track);

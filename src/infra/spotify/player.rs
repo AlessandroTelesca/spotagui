@@ -539,7 +539,20 @@ fn play_command(body: Option<&Value>) -> Option<Value> {
     (None, Some(position)) => json!({ "track_index": position }),
     (None, None) => json!({}),
   };
-  let context = if let Some(uri) = body["context_uri"].as_str() {
+  // A context AND a uri list is a reordered playlist/album (`with_context_uri` in
+  // `infra/network/playback.rs`): the context's own uri and url with the tracks in shown order
+  // as its pages, aimed at the clicked track by uri and index. Spotify's clients send this shape
+  // for a sorted playlist; an empty context uri is what Soloist drops.
+  let context = if let (Some(uri), Some(list)) =
+    (body["context_uri"].as_str(), body["uris"].as_array())
+  {
+    let tracks: Vec<Value> = list
+      .iter()
+      .filter_map(Value::as_str)
+      .map(|track| json!({ "uri": track }))
+      .collect();
+    json!({ "uri": uri, "url": format!("context://{uri}"), "metadata": {}, "pages": [{ "tracks": tracks }] })
+  } else if let Some(uri) = body["context_uri"].as_str() {
     json!({ "uri": uri, "url": format!("context://{uri}"), "metadata": {} })
   } else {
     let tracks: Vec<Value> = body["uris"]
@@ -550,6 +563,16 @@ fn play_command(body: Option<&Value>) -> Option<Value> {
       .collect();
     json!({ "uri": "", "url": "", "metadata": {}, "pages": [{ "tracks": tracks }] })
   };
+  let mut skip_to = skip_to;
+  if body["context_uri"].is_string() && skip_to["track_uri"].is_null() {
+    let clicked = offset["position"]
+      .as_u64()
+      .and_then(|position| body["uris"].get(usize::try_from(position).ok()?))
+      .and_then(Value::as_str);
+    if let Some(uri) = clicked {
+      skip_to["track_uri"] = json!(uri);
+    }
+  }
   Some(json!({
     "endpoint": "play",
     "context": context,
@@ -973,6 +996,60 @@ mod tests {
     assert_eq!(list["options"]["skip_to"]["track_index"], 1);
 
     assert!(play_command(None).is_none(), "no body is a resume");
+  }
+
+  #[test]
+  fn a_unsorted_context_body_and_a_uris_only_body_keep_their_command() {
+    let context = play_command(Some(&json!({
+      "context_uri": "spotify:playlist:x",
+      "offset": { "uri": "spotify:track:y" },
+    })))
+    .unwrap();
+    assert_eq!(
+      context["context"],
+      json!({ "uri": "spotify:playlist:x", "url": "context://spotify:playlist:x", "metadata": {} })
+    );
+    assert_eq!(
+      context["options"]["skip_to"],
+      json!({ "track_uri": "spotify:track:y" })
+    );
+    let list = play_command(Some(&json!({
+      "uris": ["spotify:track:a", "spotify:track:b"],
+      "offset": { "position": 1 },
+    })))
+    .unwrap();
+    assert_eq!(
+      list["context"],
+      json!({ "uri": "", "url": "", "metadata": {}, "pages": [{ "tracks": [
+        { "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }
+      ] }] })
+    );
+    assert_eq!(list["options"]["skip_to"], json!({ "track_index": 1 }));
+  }
+
+  #[test]
+  fn a_reordered_list_plays_as_its_context_with_the_shown_order_as_pages() {
+    let command = play_command(Some(&json!({
+      "context_uri": "spotify:playlist:x",
+      "uris": ["spotify:track:c", "spotify:track:a", "spotify:track:b"],
+      "offset": { "position": 1 },
+    })))
+    .unwrap();
+    assert_eq!(
+      command["context"],
+      json!({
+        "uri": "spotify:playlist:x",
+        "url": "context://spotify:playlist:x",
+        "metadata": {},
+        "pages": [{ "tracks": [
+          { "uri": "spotify:track:c" }, { "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }
+        ] }],
+      })
+    );
+    assert_eq!(
+      command["options"]["skip_to"],
+      json!({ "track_uri": "spotify:track:a", "track_index": 1 })
+    );
   }
 
   #[test]
