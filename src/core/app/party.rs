@@ -103,6 +103,49 @@ impl App {
     relays
   }
 
+  /// A shared-control guest sends the track it picked to the host instead of playing it, under
+  /// the same conditions as [`Self::relay_party_transport`]. Why: the host's next sync state
+  /// would overwrite a local start within 2 s, and the host is the one that must play it.
+  pub(crate) fn relay_party_play_track(&mut self, uri: String) -> bool {
+    let relayed = self.relay_party_transport(PlaybackAction::PlayTrack { uri: uri.clone() });
+    log::debug!("[party] guest pick {uri}: relayed to host = {relayed}");
+    relayed
+  }
+
+  /// A guest's pick of a track in a party: `true` when it was taken over (sent to the host in
+  /// shared control, or refused with a status in host-controls), `false` to play it locally
+  /// (no party, hosting, or the party yields to local playback). `uri` is `None` for a pick
+  /// with no track (a whole context), which always stays local.
+  pub(crate) fn party_guest_pick(&mut self, uri: Option<String>) -> bool {
+    let Some(uri) = uri else {
+      return false;
+    };
+    if self.relay_party_play_track(uri) {
+      return true;
+    }
+    let host_only_guest = self.party_session().is_some_and(|session| {
+      session.role == PartyRole::Guest && session.control_mode == ControlMode::HostOnly
+    }) && !self.party_yields_to_local_playback();
+    if host_only_guest {
+      self.set_status_message(self.strings().status.app.party_host_controls, 4);
+    }
+    host_only_guest
+  }
+
+  /// Whether a guest should start `uri` because the host plays it; records the start so the
+  /// next sync states do not repeat it while it settles.
+  pub(crate) fn take_party_sync_start(&mut self, uri: &str) -> bool {
+    let last = self
+      .party_sync_start
+      .as_ref()
+      .map(|(last, at)| (last.as_str(), at.elapsed()));
+    let due = sync_start_due(last, uri);
+    if due {
+      self.party_sync_start = Some((uri.to_string(), Instant::now()));
+    }
+    due
+  }
+
   /// An OS play (`Some(true)`), pause (`Some(false)`) or play/pause (`None`) key for a relaying guest.
   #[cfg_attr(
     not(any(
@@ -136,6 +179,16 @@ impl App {
     }
     true
   }
+}
+
+/// A guest does not repeat a sync start for the same track inside this window: Soloist and
+/// librespot take a few seconds to report the new track, and the host's state arrives every 2 s.
+const SYNC_START_DEBOUNCE: Duration = Duration::from_secs(6);
+
+/// The decision behind [`App::take_party_sync_start`]: `last` is the uri of the previous
+/// sync-issued start and how long ago it was.
+fn sync_start_due(last: Option<(&str, Duration)>, uri: &str) -> bool {
+  !matches!(last, Some((last, ago)) if last == uri && ago < SYNC_START_DEBOUNCE)
 }
 
 #[cfg(test)]
@@ -277,6 +330,101 @@ mod tests {
     app.apply(Action::NextTrack);
 
     assert!(relayed(&rx).is_empty());
+  }
+
+  fn starts(rx: &std::sync::mpsc::Receiver<IoEvent>) -> usize {
+    rx.try_iter()
+      .filter(|event| matches!(event, IoEvent::StartPlayback(..)))
+      .count()
+  }
+
+  #[test]
+  fn a_shared_control_guest_sends_a_picked_track_to_the_host() {
+    let (mut app, rx) = app_in_party(PartyRole::Guest, ControlMode::SharedControl);
+
+    app.apply(Action::PlayTrackInContext {
+      context: "spotify:playlist:x".into(),
+      track: "spotify:track:a".into(),
+    });
+    app.apply(Action::PlayUris {
+      uris: vec!["spotify:track:b".into(), "spotify:track:c".into()],
+      offset: Some(1),
+    });
+
+    let events: Vec<IoEvent> = rx.try_iter().collect();
+    let sent: Vec<&PlaybackAction> = events
+      .iter()
+      .filter_map(|e| match e {
+        IoEvent::PartyPlaybackCommand(a) => Some(a),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(
+      sent,
+      vec![
+        &PlaybackAction::PlayTrack {
+          uri: "spotify:track:a".into()
+        },
+        &PlaybackAction::PlayTrack {
+          uri: "spotify:track:c".into()
+        },
+      ]
+    );
+    assert!(!events
+      .iter()
+      .any(|e| matches!(e, IoEvent::StartPlayback(..))));
+  }
+
+  #[test]
+  fn a_host_controls_guest_cannot_start_a_track_and_is_told_so() {
+    let (mut app, rx) = app_in_party(PartyRole::Guest, ControlMode::HostOnly);
+
+    app.apply(Action::PlayUris {
+      uris: vec!["spotify:track:a".into()],
+      offset: None,
+    });
+
+    assert_eq!(starts(&rx), 0);
+    assert_eq!(app.status_message(), Some("The host controls playback"));
+  }
+
+  #[test]
+  fn a_pick_outside_a_party_or_while_hosting_plays_locally() {
+    let (mut app, rx) = session_free_app();
+    app.apply(Action::PlayUris {
+      uris: vec!["spotify:track:a".into()],
+      offset: None,
+    });
+    assert_eq!(starts(&rx), 1);
+
+    let (mut host, rx) = app_in_party(PartyRole::Host, ControlMode::SharedControl);
+    host.apply(Action::PlayUris {
+      uris: vec!["spotify:track:a".into()],
+      offset: None,
+    });
+    assert_eq!(starts(&rx), 1);
+  }
+
+  #[test]
+  fn a_guest_pick_with_a_stale_host_state_in_shared_control_plays_locally() {
+    let (mut app, rx) = app_in_party(PartyRole::Guest, ControlMode::SharedControl);
+    if let Some(session) = app.party_session.as_mut() {
+      session.host_state_at = None;
+    }
+    app.apply(Action::PlayUris {
+      uris: vec!["spotify:track:a".into()],
+      offset: None,
+    });
+    assert_eq!(starts(&rx), 1);
+  }
+
+  #[test]
+  fn a_sync_start_for_the_same_track_is_not_repeated_within_the_window() {
+    let secs = Duration::from_secs;
+    assert!(sync_start_due(None, "a"));
+    assert!(!sync_start_due(Some(("a", secs(2))), "a"));
+    assert!(sync_start_due(Some(("a", secs(7))), "a"));
+    assert!(sync_start_due(Some(("b", secs(1))), "a"));
   }
 
   #[test]

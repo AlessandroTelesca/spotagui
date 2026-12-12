@@ -712,6 +712,9 @@ pub struct App {
   /// playlist/album it came from. Read by `start_playback` only when the list it is starting is
   /// this exact one, so a stale entry can never colour another start.
   ordered_start: Option<(String, Vec<String>)>,
+  /// The track a guest last started because the host played it, and when: the 2 s sync repeats
+  /// the same state, so a start still settling is not issued again (`party.rs:sync_start_due`).
+  party_sync_start: Option<(String, Instant)>,
   /// A StartPlayback request parked while no usable backend exists (native
   /// session recovering, or startup init still materializing one). Replayed
   /// once the backend is ready so the user's press isn't silently dropped.

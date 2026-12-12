@@ -1826,7 +1826,17 @@ impl Network {
       };
       // The relay closes a room after 5 minutes without a message, so a host
       // playing nothing a guest can follow still keeps the room open.
-      followable.unwrap_or(sync::SyncMessage::Heartbeat)
+      let message = followable.unwrap_or(sync::SyncMessage::Heartbeat);
+      log::debug!(
+        "[party] host sends {}: yields_to_local={}",
+        if matches!(message, sync::SyncMessage::Heartbeat) {
+          "heartbeat"
+        } else {
+          "state"
+        },
+        app.party_yields_to_local_playback()
+      );
+      message
     };
 
     if let Some(conn) = &mut self.party_connection {
@@ -1854,6 +1864,7 @@ impl Network {
   }
 
   async fn party_playback_command(&mut self, action: sync::PlaybackAction) {
+    log::debug!("[party] guest sends command {action:?}");
     let msg = sync::SyncMessage::PlaybackCommand { action, from: None };
     if let Some(conn) = &mut self.party_connection {
       if let Err(e) = conn.send(&msg).await {
@@ -2007,6 +2018,10 @@ impl Network {
       Some(s) if s.role == sync::PartyRole::Guest
     ) && !app.party_yields_to_local_playback();
     if !follows_host {
+      log::debug!(
+        "[party] guest sync ignored: not a following guest (yields={})",
+        app.party_yields_to_local_playback()
+      );
       return;
     }
     app.note_host_state();
@@ -2046,7 +2061,12 @@ impl Network {
 
     // Track change takes priority
     let switched_track = current_uri != track_uri;
-    if switched_track {
+    // The same state arrives every 2 s; a start still settling is not issued again.
+    let deduped = switched_track && !app.take_party_sync_start(&track_uri);
+    log::debug!(
+      "[party] guest sync: host_track={track_uri} current={current_uri} switched={switched_track} deduped={deduped} playing={is_playing}"
+    );
+    if switched_track && !deduped {
       app.start_playback_uris(vec![track_uri], None);
     }
 
@@ -2079,6 +2099,7 @@ impl Network {
       Some(s) if s.role == sync::PartyRole::Host
         && s.control_mode == sync::ControlMode::SharedControl
     ) && !app.party_yields_to_local_playback();
+    log::debug!("[party] host got command {action:?}: accepted={relays}");
     if !relays {
       return;
     }
