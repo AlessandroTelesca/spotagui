@@ -556,6 +556,8 @@ pub struct Out {
   pub commands: Vec<Command>,
   /// The header column that was clicked.
   pub sort: Option<Column>,
+  /// A secondary click on the header bar: back to the list's own order.
+  pub reset_sort: bool,
   /// The row (an index into the view) whose "add to playlist" button was pressed, and the button.
   pub add_to: Option<(usize, Rect)>,
   /// The row that was double clicked or whose play was asked for (an index into `shown`).
@@ -979,7 +981,8 @@ fn row(
       selection.contains(props.id, index, line_key)
     })
   };
-  if response.contains_pointer()
+  // `hovered`, not `contains_pointer`: the latter also holds a row under the sticky header.
+  if response.hovered()
     && ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary))
     && !in_selection(ui)
   {
@@ -1154,6 +1157,11 @@ fn row(
   };
   let key = props.menu_key && *selected == Some(index);
   let liked = is_liked(&line, props);
+  // A row under the sticky header must not open its menu from a press that lands on the header.
+  let covered = pointer.is_some_and(|p| header.contains(p)) && !key && !menu::is_open(&response);
+  if covered {
+    return;
+  }
   if let Some(chosen) = menu::show(&response, key, &env, || menu_for(ui, props, index, liked)) {
     out.commands.extend(chosen.commands);
     out.open.extend(chosen.open);
@@ -1415,6 +1423,12 @@ fn head_row(ui: &mut Ui, palette: &Palette, props: &Props, cols: &Cols, rect: Re
     rect.bottom() - 0.5,
     Stroke::new(1.0, Color32::from_white_alpha(20)),
   );
+  // The whole bar takes the pointer (gaps included), registered after the rows so it is on top of
+  // any row scrolled under the sticky header; the cells below sit above it.
+  let bar = ui.interact(rect, props.id.with("head-bar"), Sense::click());
+  if bar.secondary_clicked() {
+    out.reset_sort = true;
+  }
   let cells = cols.cells(rect);
   let headers = [
     (Column::Number, "#", cells.number, Align::Max),
@@ -1436,6 +1450,9 @@ fn head_row(ui: &mut Ui, palette: &Palette, props: &Props, cols: &Cols, rect: Re
     // The whole cell clicks; the arrow sits after the label (before it, right aligned).
     let id = props.id.with(("head", label));
     let response = ui.interact(cell, id, Sense::click());
+    if response.secondary_clicked() {
+      out.reset_sort = true;
+    }
     let lit = props.sort.column == column;
     let hover = ui
       .ctx()
@@ -2037,6 +2054,8 @@ mod tests {
     repaint_delay: std::time::Duration,
     /// Whether the table is an own playlist in its own order (rows can be dragged to a line).
     reorder: bool,
+    /// The top of the visible area: below 0 the table is scrolled and the header sticks there.
+    clip_top: f32,
   }
 
   impl Rig {
@@ -2051,6 +2070,7 @@ mod tests {
         reported: egui::Modifiers::NONE,
         repaint_delay: std::time::Duration::MAX,
         reorder: false,
+        clip_top: 0.0,
       }
     }
 
@@ -2075,7 +2095,11 @@ mod tests {
       let library = LibraryView::default();
       let selected = &mut self.selected;
       let mut out = Out::default();
+      let clip_top = self.clip_top;
       let mut output = self.ctx.run_ui(input, |ui| {
+        let mut clip = ui.clip_rect();
+        clip.min.y = clip_top;
+        ui.set_clip_rect(clip);
         let props = Props {
           added: &[],
           view,
@@ -2097,6 +2121,26 @@ mod tests {
       output.textures_delta.clear();
       self.repaint_delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
       out
+    }
+
+    /// A click of `button` at `at`: the pointer arrives, then goes down and up.
+    fn press(
+      &mut self,
+      view: &CollectionView,
+      at: egui::Pos2,
+      button: egui::PointerButton,
+    ) -> Vec<Out> {
+      let event = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+      };
+      vec![
+        self.frame(view, None, vec![egui::Event::PointerMoved(at)]),
+        self.frame(view, None, vec![event(true)]),
+        self.frame(view, None, vec![event(false)]),
+      ]
     }
 
     /// A click at `at`: the pointer arrives, then goes down and up.
@@ -2176,6 +2220,51 @@ mod tests {
       Place::Album("alb".into())
     );
     assert!(menu_of(&view, 9, false).is_none());
+  }
+
+  fn header_asks_reset(rig: &mut Rig, view: &CollectionView, at: egui::Pos2) -> bool {
+    rig
+      .press(view, at, egui::PointerButton::Secondary)
+      .iter()
+      .any(|out| out.reset_sort)
+  }
+
+  #[test]
+  fn a_right_click_anywhere_on_the_header_bar_resets_the_sort_and_one_on_a_row_does_not() {
+    let view = sample();
+    let mut rig = Rig::new();
+    let on_title = pos2(title_of(&view, 0).x, HEAD / 2.0);
+    // The left padding is no label's cell: a gap of the bar.
+    let on_gap = pos2(PAD / 2.0, HEAD / 2.0);
+    assert!(header_asks_reset(&mut rig, &view, on_title));
+    assert!(header_asks_reset(&mut rig, &view, on_gap));
+    assert!(!Sort::default().clicked(Column::Title).is_original());
+    assert!(!header_asks_reset(&mut rig, &view, title_of(&view, 1)));
+  }
+
+  #[test]
+  fn a_click_on_the_header_over_scrolled_rows_reaches_no_row() {
+    let view = long();
+    let mut rig = Rig::new();
+    // Scrolled four rows down: the sticky header sits at the clip top, over row 3 and 4.
+    rig.clip_top = HEAD + 3.5 * ROW;
+    let sticky = rig.clip_top;
+    for at in [
+      pos2(title_of(&view, 0).x, sticky + HEAD / 2.0),
+      pos2(PAD / 2.0, sticky + HEAD / 2.0),
+      pos2(PAD + number_width(view.len()) / 2.0, sticky + HEAD / 2.0),
+    ] {
+      for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        for out in rig.press(&view, at, button) {
+          assert!(out.commands.is_empty() && out.play.is_none() && out.open.is_empty());
+        }
+        assert_eq!(rig.selected, None, "{at:?} {button:?} touched a row");
+        assert!(
+          !egui::Popup::is_any_open(&rig.ctx),
+          "{at:?} {button:?} opened a row menu"
+        );
+      }
+    }
   }
 
   /// The title cell of row `at` (a click there selects; the number slot plays).

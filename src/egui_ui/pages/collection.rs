@@ -589,6 +589,9 @@ pub fn show(
         }
       }
       picks.extend(out.open.into_iter().map(Pick::Open));
+      if out.reset_sort {
+        state.sort = Sort::default();
+      }
       if let Some(column) = out.sort {
         state.sort = state.sort.clicked(column);
       }
