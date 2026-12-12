@@ -13,6 +13,9 @@ never the repo's own `target/`.
 # release build of the window
 cargo build --release --no-default-features --features spotagui --bin spotagui
 
+# small, fully optimized build (fat LTO, one codegen unit, size-optimized, stripped); output in <build folder>/optimized/
+cargo build --profile optimized --no-default-features --features spotagui --bin spotagui
+
 # lint (the bin target only, as upstream CI does)
 cargo clippy --no-default-features --features spotagui --bin spotagui -- -D warnings
 
@@ -22,6 +25,8 @@ cargo test --no-default-features --features spotagui,self-update
 # upstream still builds without the fork's feature (the fast upstream gate)
 cargo check --locked --no-default-features --features telemetry,tui
 ```
+
+Why: `--release` uses cargo's defaults so everyday builds are fast; the slow optimized settings moved to their own profile at the user's request.
 
 Regenerate `Cargo.lock` after any `Cargo.toml` edit (CI passes `--locked`). Upstream's other
 gates, the CI legs and the `gui/` and `desktop/` checks are in the root `AGENTS.md`; no workflow in
