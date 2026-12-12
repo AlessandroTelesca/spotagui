@@ -331,7 +331,10 @@ path = "src/bin/spotagui.rs"
 name = "spotagui"
 required-features = ["spotagui"]
 
-[profile.release]
+# `--release` uses cargo's default release values: fast to build. The small, fully
+# optimized build is `--profile optimized`.
+[profile.optimized]
+inherits = "release"
 codegen-units = 1  # Better optimization
 lto = true         # Link-time optimization
 opt-level = "s"    # Prioritize small binary size

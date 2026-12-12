@@ -10,7 +10,7 @@ What sits in the repository root so the owner's installer tool can install spota
 - **The icon** is the owner's `icon.png` (1024 x 1024; `icon.svg` is the master). No agent draws, edits or resizes the files. `egui_ui/icon.rs` embeds the PNG (`include_bytes!`), decodes it and scales it to 256 x 256 in memory on a thread started in the creation closure, and sends it as `ViewportCommand::Icon`. *Why a command and not `with_icon`:* the builder needs the pixels before the window exists, which would put the decode on the first-frame path. This icon serves X11, Windows and macOS.
 - **On Wayland the icon comes from the desktop entry**: the compositor looks up the app id `spotagui` as `spotagui.desktop`, and `Icon=spotagui` then names an icon-theme entry. For it to show, the entry must be in an applications folder and `icon.png` installed as `spotagui` (for example `~/.local/share/icons/hicolor/1024x1024/apps/spotagui.png`); nothing in the repo does either yet.
 - **`SPOTAGUI.md`** is user-facing and short: what spotagui is, build and run, tests, the headless-compositor pointer, the shortcut overlay, what is missing compared to Spotify, how to pull upstream (conflicting files measured in [../../architecture/performance.md](../../architecture/performance.md)).
-- **The release profile is upstream's** (`Cargo.toml` `[profile.release]`); it is not edited, because every `Cargo.toml` edit is a future merge conflict.
+- **`--release` uses cargo's defaults**; upstream's old release settings (fat LTO, one codegen unit, `opt-level = "s"`, strip) live in `[profile.optimized]` (`Cargo.toml`), changed at the user's request so everyday builds are fast.
 
 ## Known limits
 
