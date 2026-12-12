@@ -539,7 +539,7 @@ fn songs_table(
       .flatten()
   });
   if let Some(at) = play_at {
-    commands.extend(table::play(&view, &shown, at, !sort.is_original()));
+    commands.extend(table::play(&view, &shown, at, !sort.is_original(), sort));
   }
   collection::show_picker(ui, palette, snapshot, &view, &mut state.songs, commands);
   view.has_more && out.built_to + 10 >= shown.len()

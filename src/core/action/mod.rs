@@ -103,6 +103,9 @@ pub enum Action {
     context: String,
     uris: Vec<String>,
     offset: Option<usize>,
+    /// The table's sort as Spotify's `sorting.criteria` (`title`, `album_title DESC`, ...); `None`
+    /// for a filter alone or a column Spotify has no criteria for.
+    sort: Option<String>,
   },
   /// Play a Spotify context URI (album/playlist/artist/show), optionally
   /// from a 0-based track offset.

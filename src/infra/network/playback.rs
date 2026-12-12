@@ -161,9 +161,13 @@ fn api_playback_body(
 /// Adds the context a reordered list belongs to to its `uris` body. Only this path produces a
 /// body with both fields; `infra/spotify/player.rs:play_command` turns it into a context with
 /// that uri and the list as its pages. Why: Soloist silently drops a context-less track list.
-fn with_context_uri(body: &mut Value, context_uri: &str) {
+/// `sort` (the table's `sorting.criteria`) rides along as `sorting_criteria`.
+fn with_context_uri(body: &mut Value, context_uri: &str, sort: Option<&str>) {
   if body.get("uris").is_some() {
     body["context_uri"] = json!(context_uri);
+    if let Some(sort) = sort {
+      body["sorting_criteria"] = json!(sort);
+    }
   }
 }
 
@@ -1910,8 +1914,8 @@ impl PlaybackNetwork for Network {
     }
 
     let mut body = api_playback_body(context_id.as_ref(), uris.as_deref(), offset);
-    if let (Some(body), Some(context)) = (body.as_mut(), ordered_context) {
-      with_context_uri(body, &context);
+    if let (Some(body), Some((context, sort))) = (body.as_mut(), ordered_context) {
+      with_context_uri(body, &context, sort.as_deref());
     }
     // WS `play` takes no offset, so Soloist starts go over connect-state, aimed at its id.
     #[cfg(feature = "soloist")]
@@ -3532,7 +3536,7 @@ mod tests {
     let uris = [track.clone(), playable_track("0000000000000000000002")];
     let mut sorted = api_playback_body(None, Some(&uris), Some(1)).unwrap();
     assert!(sorted.get("context_uri").is_none());
-    with_context_uri(&mut sorted, "spotify:playlist:p");
+    with_context_uri(&mut sorted, "spotify:playlist:p", None);
     assert_eq!(
       sorted,
       json!({
@@ -3541,9 +3545,11 @@ mod tests {
         "context_uri": "spotify:playlist:p",
       })
     );
+    with_context_uri(&mut sorted, "spotify:playlist:p", Some("added_at DESC"));
+    assert_eq!(sorted["sorting_criteria"], "added_at DESC");
     // A body without a uri list (a resume or a context start) is never touched.
     let mut plain = json!({ "context_uri": "spotify:album:a" });
-    with_context_uri(&mut plain, "spotify:playlist:p");
+    with_context_uri(&mut plain, "spotify:playlist:p", Some("title"));
     assert_eq!(plain, json!({ "context_uri": "spotify:album:a" }));
   }
 
