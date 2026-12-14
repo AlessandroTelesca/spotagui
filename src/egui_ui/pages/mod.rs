@@ -27,6 +27,7 @@ pub use collection::Content;
 pub use library::{arrange, Order, Sort, LIKED_URI};
 pub use lyrics::Env as LyricsEnv;
 pub use lyrics::{sync as lyrics_sync, timing as lyrics_timing};
+pub use table::Sort as TrackSort;
 pub use visualizer::Env as VizEnv;
 
 use super::cache::Covers;
@@ -139,6 +140,11 @@ impl State {
   }
 
   /// The name a guest joins with, as the settings remembered it.
+  /// Every collection page's remembered sort, from `settings.yml`; the window feeds it each frame.
+  pub fn set_remembered_sorts(&mut self, sorts: std::collections::BTreeMap<String, TrackSort>) {
+    self.collection.remembered = sorts;
+  }
+
   pub fn seed_party_name(&mut self, name: &str) {
     self.party.seed_name(name);
   }

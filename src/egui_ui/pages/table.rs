@@ -50,7 +50,8 @@ fn bars_wake(on_screen: bool) -> Option<std::time::Duration> {
   on_screen.then_some(BARS_FRAME)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Column {
   #[default]
   Number,
@@ -61,8 +62,9 @@ pub enum Column {
   Time,
 }
 
-/// The column the rows are ordered by and the direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The column the rows are ordered by and the direction. Saved per page in `settings.yml`
+/// (`collection_sorts`), so it is serialised as `{column: added, ascending: false}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Sort {
   pub column: Column,
   pub ascending: bool,

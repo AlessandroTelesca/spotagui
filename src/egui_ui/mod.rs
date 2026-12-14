@@ -302,6 +302,10 @@ impl Window {
     let saved = settings.get();
     shell.content.pages.seed_party_name(&saved.party_name);
     shell.content.pages.library.folders_first = saved.folders_first;
+    shell
+      .content
+      .pages
+      .set_remembered_sorts(saved.collection_sorts.clone());
     // The last session's page opens instead of Home; the history holds just it.
     let mut startup = Vec::new();
     let mut restores = Vec::new();
@@ -529,6 +533,15 @@ impl Window {
           self.settings.update(|settings| settings.folders_first = on);
           ctx.request_repaint();
         }
+        Command::RememberSort(key, sort) => {
+          self.settings.update(|settings| {
+            if sort.is_original() {
+              settings.collection_sorts.remove(&key);
+            } else {
+              settings.collection_sorts.insert(key, sort);
+            }
+          });
+        }
         Command::PartyName(name) => {
           self.settings.update(|settings| settings.party_name = name);
         }
@@ -673,6 +686,11 @@ impl eframe::App for Window {
     let settings = self.settings.get();
     // The settings hold the value; the Library page reads it from its own state.
     self.shell.content.pages.library.folders_first = settings.folders_first;
+    self
+      .shell
+      .content
+      .pages
+      .set_remembered_sorts(settings.collection_sorts.clone());
     let viz = pages::VizEnv {
       slot: &self.link.shared.viz,
       style: settings.viz_style,

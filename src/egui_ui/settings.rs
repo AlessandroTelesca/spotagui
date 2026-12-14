@@ -7,7 +7,9 @@
 #![allow(dead_code)]
 
 use super::nav::Page;
+use super::pages::TrackSort;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -158,6 +160,21 @@ where
   Ok(serde_yaml::from_value(value).unwrap_or_default())
 }
 
+/// The remembered sorts, each entry on its own: one that does not read is dropped, the rest kept.
+fn lenient_sorts<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<BTreeMap<String, TrackSort>, D::Error> {
+  let value = serde_yaml::Value::deserialize(deserializer)?;
+  let entries: BTreeMap<String, serde_yaml::Value> =
+    serde_yaml::from_value(value).unwrap_or_default();
+  Ok(
+    entries
+      .into_iter()
+      .filter_map(|(key, value)| Some((key, serde_yaml::from_value(value).ok()?)))
+      .collect(),
+  )
+}
+
 fn lenient_max_volume<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
   let value = serde_yaml::Value::deserialize(deserializer)?;
   Ok(serde_yaml::from_value(value).unwrap_or(100))
@@ -257,6 +274,12 @@ settings! {
   /// menu and Preferences change it).
   #[serde(deserialize_with = "lenient_true")]
   folders_first: bool = true,
+  /// The sort each collection page was left in (a playlist sorted by "Recently added", say),
+  /// keyed by `collection::sort_key` (`playlist:<uri>`, `liked`, ...). Only the window's view is
+  /// ordered: the playlist on Spotify keeps its own order. A page in its own order has no entry;
+  /// a damaged entry is dropped alone.
+  #[serde(deserialize_with = "lenient_sorts")]
+  collection_sorts: BTreeMap<String, TrackSort> = BTreeMap::new(),
   /// The name a guest joins a listening party with, remembered from the last join. The engine
   /// has no display name of its own (its terminal and web frontends ask for one each time).
   party_name: String = String::new(),
@@ -527,6 +550,35 @@ mod tests {
     handle.update(|s| s.folders_first = false);
     handle.wait_saved();
     assert!(!load(dir.path()).folders_first);
+  }
+
+  #[test]
+  fn a_remembered_sort_survives_a_round_trip_and_a_damaged_entry_is_dropped_alone() {
+    use super::super::pages::TrackSort;
+    assert!(Settings::default().collection_sorts.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join(FILE),
+      "collection_sorts:\n  liked: sideways\n  playlist:spotify:playlist:x:\n    column: added\n    ascending: false\nfolders_first: false\n",
+    )
+    .unwrap();
+    let loaded = load(dir.path());
+    assert!(!loaded.folders_first);
+    assert_eq!(loaded.collection_sorts.len(), 1);
+    let recent = loaded.collection_sorts["playlist:spotify:playlist:x"];
+    assert!(!recent.ascending);
+    let handle = SettingsHandle::new(dir.path().to_path_buf(), loaded);
+    handle.update(|s| {
+      s.collection_sorts
+        .insert("liked".to_owned(), TrackSort::default());
+    });
+    handle.wait_saved();
+    let again = load(dir.path());
+    assert_eq!(
+      again.collection_sorts["playlist:spotify:playlist:x"],
+      recent
+    );
+    assert!(again.collection_sorts.contains_key("liked"));
   }
 
   #[test]
