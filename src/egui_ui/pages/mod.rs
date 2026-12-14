@@ -27,6 +27,7 @@ pub use collection::Content;
 pub use library::{arrange, Order, Sort, LIKED_URI};
 pub use lyrics::Env as LyricsEnv;
 pub use lyrics::{sync as lyrics_sync, timing as lyrics_timing};
+pub use table::Sort as TrackSort;
 pub use visualizer::Env as VizEnv;
 
 use super::cache::Covers;
@@ -136,6 +137,11 @@ impl State {
   /// Something on the page takes Escape for itself: a popup of a collection or the search box.
   pub fn escape_taken(&self) -> bool {
     self.collection.has_popup() || self.strip.omni.is_open()
+  }
+
+  /// Every collection page's remembered sort, from `settings.yml`; the window feeds it each frame.
+  pub fn set_remembered_sorts(&mut self, sorts: std::collections::BTreeMap<String, TrackSort>) {
+    self.collection.remembered = sorts;
   }
 
   /// The name a guest joins with, as the settings remembered it.

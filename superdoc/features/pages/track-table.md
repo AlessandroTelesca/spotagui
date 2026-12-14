@@ -57,9 +57,19 @@ by the row's height in the page, so there is no darker bar on any table. The hai
 text stay. Test: `the_header_takes_the_pages_surface_colour_not_a_darker_bar`. A row's cover
 thumbnail keeps the song menu and has "Show cover" in it (`menu/mod.rs:Entry::ShowCover`).
 
+## Remembered sort
+
+Each collection page opens in the sort it was last left in (a header column and direction), across page changes and launches: a playlist sorted by Added, descending opens newest first next time, and another playlist keeps its own order. Albums, shows and the Liked Songs are remembered the same way.
+
+- Only the window's view is ordered. The playlist on Spotify is never reordered (no engine call), so other clients and the playlist's own order are untouched. *Why:* the user wants the window to remember how each playlist is shown, as Spotify's own per-playlist sort does, without changing the playlist.
+- Store: `settings.yml` `collection_sorts`, a map from `collection::sort_key` (`playlist:<uri>`, `album:<id>`, `podcast:<id>`, `liked`) to a `table::Sort` (`{column: added, ascending: false}`). A page in its own order has no entry; a damaged entry is dropped alone (`settings::lenient_sorts`). See [settings-and-remembered-state.md](../shell/settings-and-remembered-state.md).
+- Flow: the window feeds the map to the page state each frame (`pages::State::set_remembered_sorts`, from `Window::new` and `Window::ui`); `collection::State::sync` opens a page with its entry; at the end of `collection::show`, `State::remember_sort` sends `Command::RememberSort(key, sort)` once the sort differs from the stored one, and `Window::dispatch` inserts it (or removes the entry for the own order). *Why per page, not one global setting:* a global sort would apply to every playlist opened afterwards.
+- The filter is not remembered. Card Play buttons on Home and Library play the context in its own order.
+- Tests (`collection.rs`): `a_sorted_playlist_opens_again_in_its_remembered_sort_and_the_own_order_forgets_it`, `the_remembered_sorts_fed_from_the_settings_decide_how_a_page_opens`; `settings.rs`: `a_remembered_sort_survives_a_round_trip_and_a_damaged_entry_is_dropped_alone`.
+
 ## Known limits
 
-- Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in.
+- Sorting is local to the loaded rows; with `has_more` the unloaded tail is not included until paged in. This holds for a remembered sort too: a long playlist reopened newest first sorts only the pages loaded so far.
 - Drag reordering of an own playlist's rows (insertion line, move on drop): see [playlist-editing](playlist-editing.md).
 - A middle click on a row queues it (`table::queue`); on a row that is one of several selected, it queues every selected row in list order (`table::queue_rows`, `select::middle_targets`). The History list does the same.
 

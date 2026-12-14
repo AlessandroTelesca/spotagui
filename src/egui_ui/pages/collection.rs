@@ -29,6 +29,7 @@ use eframe::egui::{
   self, pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order,
   Rect, RichText, Sense, Stroke, Ui,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The window width under which the hero's cover and title shrink (the mock's 1000 px rule).
@@ -67,6 +68,20 @@ pub fn key_of(page: &Page) -> Option<(Kind, String)> {
     | Page::Party
     | Page::Search(_) => None,
   }
+}
+
+/// The key a page's sort is remembered under in `settings.yml` (`collection_sorts`):
+/// `playlist:<uri>`, `album:<id>`, `artist:<id>`, `podcast:<id>`, `liked`.
+pub fn sort_key(page: &Page) -> Option<String> {
+  let (kind, key) = key_of(page)?;
+  let kind = match kind {
+    Kind::Playlist => "playlist",
+    Kind::Album => "album",
+    Kind::Artist => "artist",
+    Kind::Podcast => "podcast",
+    Kind::Liked => return Some("liked".to_owned()),
+  };
+  Some(format!("{kind}:{key}"))
 }
 
 /// The content of `page`: the engine's when its slot holds this page, else the snapshot read
@@ -109,6 +124,12 @@ pub struct State {
   /// The page this state belongs to; another page starts it over.
   key: Option<(Kind, String)>,
   sort: Sort,
+  /// The sort `settings.yml` holds for this page: a `sort` that differs from it is saved.
+  stored: Sort,
+  /// Every page's remembered sort (`settings.yml`, `collection_sorts`), fed by the window each
+  /// frame; a page opens with its own. Only the view is ordered: the playlist itself is never
+  /// reordered on Spotify.
+  pub remembered: BTreeMap<String, Sort>,
   filter: String,
   /// The row that was clicked (an index into the view).
   selected: Option<usize>,
@@ -212,11 +233,32 @@ impl State {
   fn sync(&mut self, page: &Page) {
     let key = key_of(page);
     if self.key != key {
+      let sort = sort_key(page)
+        .and_then(|name| self.remembered.get(&name).copied())
+        .unwrap_or_default();
       *self = State {
         key,
+        sort,
+        stored: sort,
+        remembered: std::mem::take(&mut self.remembered),
         ..State::default()
       };
     }
+  }
+
+  /// The command that saves the page's sort, once it differs from the one stored for it.
+  fn remember_sort(&mut self, page: &Page) -> Option<Command> {
+    if self.sort == self.stored {
+      return None;
+    }
+    let key = sort_key(page)?;
+    self.stored = self.sort;
+    if self.sort.is_original() {
+      self.remembered.remove(&key);
+    } else {
+      self.remembered.insert(key.clone(), self.sort);
+    }
+    Some(Command::RememberSort(key, self.sort))
   }
 }
 
@@ -651,6 +693,7 @@ pub fn show(
     popups(ui, palette, snapshot, view, state, commands);
     rename_dialog(ui.ctx(), palette, view, state, commands);
   });
+  commands.extend(state.remember_sort(page));
 }
 
 /// The small footer under an album's tracks: release date, label and copyright lines. Spotify
@@ -1606,6 +1649,58 @@ mod tests {
       "podcast" => Page::Podcast(target),
       _ => Page::Playlist(target),
     }
+  }
+
+  #[test]
+  fn a_sorted_playlist_opens_again_in_its_remembered_sort_and_the_own_order_forgets_it() {
+    let mix = page("playlist", "spotify:playlist:mix");
+    let other = page("playlist", "spotify:playlist:other");
+    let recent = Sort {
+      column: table::Column::Added,
+      ascending: false,
+    };
+    let mut state = State::default();
+    state.sync(&mix);
+    assert_eq!(state.sort, Sort::default());
+    assert!(state.remember_sort(&mix).is_none());
+
+    state.sort = recent;
+    let saved = state.remember_sort(&mix);
+    assert!(
+      matches!(&saved, Some(Command::RememberSort(key, sort)) if key == "playlist:spotify:playlist:mix" && *sort == recent)
+    );
+    // Saved once: the next frame has nothing new to write.
+    assert!(state.remember_sort(&mix).is_none());
+
+    // Another playlist opens in its own order; coming back restores the sort.
+    state.sync(&other);
+    assert_eq!(state.sort, Sort::default());
+    state.sync(&mix);
+    assert_eq!(state.sort, recent);
+
+    // Back to the playlist's own order: the entry goes.
+    state.sort = Sort::default();
+    assert!(
+      matches!(state.remember_sort(&mix), Some(Command::RememberSort(_, sort)) if sort.is_original())
+    );
+    state.sync(&other);
+    state.sync(&mix);
+    assert_eq!(state.sort, Sort::default());
+  }
+
+  #[test]
+  fn the_remembered_sorts_fed_from_the_settings_decide_how_a_page_opens() {
+    let mut state = State::default();
+    let descending_title = Sort {
+      column: table::Column::Title,
+      ascending: false,
+    };
+    state
+      .remembered
+      .insert("album:abc".to_owned(), descending_title);
+    state.sync(&page("album", "abc"));
+    assert_eq!(state.sort, descending_title);
+    assert_eq!(sort_key(&Page::LikedSongs).as_deref(), Some("liked"));
   }
 
   fn view_of(kind: Kind, key: &str, rows: usize) -> CollectionView {
