@@ -274,7 +274,7 @@ settings! {
   /// menu and Preferences change it).
   #[serde(deserialize_with = "lenient_true")]
   folders_first: bool = true,
-  /// The sort each collection page was left in (a playlist sorted by "Recently added", say),
+  /// The sort each collection page was left in (a playlist sorted by Added, newest first, say),
   /// keyed by `collection::sort_key` (`playlist:<uri>`, `liked`, ...). Only the window's view is
   /// ordered: the playlist on Spotify keeps its own order. A page in its own order has no entry;
   /// a damaged entry is dropped alone.
