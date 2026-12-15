@@ -3,7 +3,7 @@
 
 use librespot_core::SpotifyUri;
 use librespot_metadata::album::AlbumType;
-use librespot_metadata::artist::Artists;
+use librespot_metadata::artist::{ActivityPeriod, Artists};
 use librespot_metadata::image::Images;
 use librespot_metadata::{Album, Artist, Episode, Show, Track};
 use serde_json::{json, Value};
@@ -158,6 +158,33 @@ pub fn artist_full(artist: &Artist) -> Value {
       "followers": { "href": null, "total": 0 },
     }),
   )
+}
+
+/// [`artist_full`] for the artist's own page: also the biography text (the first non-empty one,
+/// untrusted markup) and the active periods, which the many-artists reads leave out.
+pub fn artist_with_about(artist: &Artist) -> Value {
+  let mut value = artist_full(artist);
+  if let Value::Object(object) = &mut value {
+    let text = artist
+      .biographies
+      .iter()
+      .map(|b| b.text.trim())
+      .find(|text| !text.is_empty());
+    object.insert("biography".into(), json!(text));
+    let years: Vec<Value> = artist
+      .activity_periods
+      .iter()
+      .map(|period| match period {
+        ActivityPeriod::Timespan {
+          start_year,
+          end_year,
+        } => json!({ "start_year": start_year, "end_year": end_year }),
+        ActivityPeriod::Decade(decade) => json!({ "decade": decade }),
+      })
+      .collect();
+    object.insert("active_years".into(), json!(years));
+  }
+  value
 }
 
 pub fn album_full(album: &Album, tracks: Value) -> Value {

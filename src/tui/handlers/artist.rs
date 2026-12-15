@@ -480,6 +480,8 @@ mod tests {
       albums: Paged::default(),
       related_artists,
       top_tracks,
+      biography: String::new(),
+      active_periods: Vec::new(),
       selected_album_index: 0,
       selected_related_artist_index: 0,
       selected_top_track_index: 0,

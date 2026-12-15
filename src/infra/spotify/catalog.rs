@@ -80,7 +80,7 @@ pub async fn album_tracks(
 
 pub async fn artist(session: &SpotifySession, id: &str) -> anyhow::Result<Value> {
   let artist = get_one::<Artist>(session, &uri("artist", id)).await?;
-  Ok(json::artist_full(&artist))
+  Ok(json::artist_with_about(&artist))
 }
 
 pub async fn artists_by_ids(session: &SpotifySession, ids: &str) -> anyhow::Result<Value> {

@@ -482,6 +482,12 @@ pub struct CollectionView {
   /// menu and no page of their own (`kind` is `Liked` only so the table plays them as listed).
   #[serde(default)]
   pub from_search: bool,
+  /// An artist's biography as plain paragraphs (Spotify's markup already cleaned); empty for none.
+  #[serde(default)]
+  pub about: String,
+  /// An artist's active years as one line ("Active 1994 to 2009"); empty for none.
+  #[serde(default)]
+  pub active: String,
 }
 
 /// One row of a collection as the table draws it.
