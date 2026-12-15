@@ -32,6 +32,9 @@ const STALE_AFTER: Duration = Duration::from_secs(20);
 const FOREIGN_TICKS: u8 = 3;
 /// A Previous press this recently makes a track change the user's, not a natural end.
 const MANUAL_GRACE: Duration = Duration::from_secs(4);
+/// How long a shuffle change waits for the player to report it before the player's own report
+/// is taken again (a report that still shows the old state is then the player's answer).
+const SHUFFLE_HOLD: Duration = Duration::from_secs(5);
 /// A queue head is also started from the playlist's continuation: at most this many uris.
 const CONTINUATION_MAX: usize = 50;
 
@@ -114,7 +117,15 @@ struct Session {
   /// A queued song that plays now: the context's place stays where it was.
   queued_uri: Option<String>,
   on_queued: bool,
+  /// The playlist's one shuffle state: what the button shows while a file plays, and what the
+  /// next song is judged by. While a Spotify song plays it follows the player.
   shuffle: bool,
+  /// The shuffle state the Spotify player last reported or was told. A file's press differs from
+  /// it until the playlist resumes, which then carries the press to the player.
+  spotify_shuffle: bool,
+  /// A change the player was told and has not reported yet: the value shown meanwhile, so a poll
+  /// that still has the old state flips neither the session nor the button back.
+  shuffle_hold: Option<(bool, Instant)>,
   repeat: Repeat,
   /// The repeat state the Spotify player last reported: what the player holds while a file plays.
   spotify_repeat: Repeat,
@@ -336,6 +347,15 @@ fn repeat_of_mode(mode: RepeatMode) -> Repeat {
     RepeatMode::Off => Repeat::Off,
     RepeatMode::Context => Repeat::All,
     RepeatMode::Track => Repeat::One,
+  }
+}
+
+#[cfg(feature = "soloist")]
+fn repeat_state_of(repeat: Repeat) -> RepeatState {
+  match repeat {
+    Repeat::Off => RepeatState::Off,
+    Repeat::All => RepeatState::Context,
+    Repeat::One => RepeatState::Track,
   }
 }
 
@@ -562,6 +582,11 @@ impl App {
     self.cancel_context_switch();
     let shuffle = play.shuffle.unwrap_or_else(|| self.mixed_shuffle_now());
     let repeat = self.mixed_repeat_now();
+    // A shuffle the window passes is one it pressed in the same gesture: the player was told.
+    let player_shuffle = play.shuffle.unwrap_or_else(|| {
+      crate::infra::media_metadata::raw_playback_snapshot(self)
+        .map_or(self.runtime_state.shuffle_enabled, |s| s.shuffle)
+    });
     let session = Session {
       playlist: play.playlist.clone(),
       order: Arc::clone(&order),
@@ -578,6 +603,8 @@ impl App {
       queued_uri: None,
       on_queued: false,
       shuffle,
+      spotify_shuffle: player_shuffle,
+      shuffle_hold: None,
       repeat,
       spotify_repeat: repeat,
       resume_at: None,
@@ -664,6 +691,7 @@ impl App {
   }
 
   fn mixed_end(&mut self, why: &str) {
+    self.mixed_carry_at_end();
     if self.mixed.session.take().is_some() {
       log::info!("[mixed] session ended: {why}");
       self.mixed_drop_orphan_files();
@@ -740,6 +768,11 @@ impl App {
 
   /// Called by `dispatch` for every event: a start that is not ours ends the session.
   pub(super) fn mixed_note_dispatch(&mut self, event: &IoEvent) {
+    // A shuffle change sent to the player is the playlist's change.
+    if let IoEvent::Shuffle(on) | IoEvent::ToggleNativeShuffleSession(on) = event {
+      self.mixed_note_shuffle(*on);
+      return;
+    }
     if self.mixed.session.is_none() && self.mixed.pending.is_none() {
       return;
     }
@@ -805,7 +838,8 @@ impl App {
 
   /// Gathers what the decisions need. Cheap: one snapshot of the playback.
   fn mixed_observe_playback(&self) -> Observation {
-    let snapshot = crate::infra::media_metadata::tracking_playback_snapshot(self);
+    // The player's own report: the session's shuffle laid over the snapshot would answer itself.
+    let snapshot = crate::infra::media_metadata::raw_playback_snapshot(self);
     let owner = self.playback_owner();
     let spotify_side = matches!(owner, PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify);
     let ours = spotify_side && self.mixed_engine_is_ours();
@@ -971,6 +1005,8 @@ impl App {
       queued_uri: None,
       on_queued: false,
       shuffle: obs.shuffle,
+      spotify_shuffle: obs.shuffle,
+      shuffle_hold: None,
       repeat: obs.repeat,
       spotify_repeat: obs.repeat,
       resume_at: None,
@@ -994,7 +1030,17 @@ impl App {
     let Some(session) = self.mixed.session.as_mut() else {
       return;
     };
-    session.shuffle = obs.shuffle;
+    match session.shuffle_hold {
+      // A change the player has not reported yet: its old state is no news.
+      Some((held, at)) if obs.shuffle != held && now.duration_since(at) < SHUFFLE_HOLD => {
+        session.shuffle = held;
+      }
+      _ => {
+        session.shuffle_hold = None;
+        session.shuffle = obs.shuffle;
+        session.spotify_shuffle = obs.shuffle;
+      }
+    }
     session.repeat = obs.repeat;
     session.spotify_repeat = obs.repeat;
     if let Some((expected, at)) = session.expect.clone() {
@@ -1217,6 +1263,8 @@ impl App {
       from_uri,
     };
     session.expect = None;
+    // A change told to the player before the file is its own: nothing waits for an echo now.
+    session.shuffle_hold = None;
     let repeat = session.repeat;
     log::info!("[mixed] local start ({why})");
     // The file's own end is ours to judge: latch the old session while the new one decodes.
@@ -1253,6 +1301,160 @@ impl App {
     self.dispatch(IoEvent::Repeat(state));
   }
 
+  /// What the button shows while the session decides the shuffle: the playlist's one state while
+  /// one of its files plays, and a change the player has not reported yet. `None` means the
+  /// player's own report is the truth (and with no session, always).
+  pub(crate) fn mixed_shuffle_shown(&self) -> Option<bool> {
+    let session = self.mixed.session.as_ref()?;
+    match session.phase {
+      Phase::Local { .. } => Some(session.shuffle),
+      Phase::Spotify => session.shuffle_hold.map(|(on, _)| on),
+    }
+  }
+
+  /// A shuffle press (`None`: toggle) or an explicit setting (MPRIS) while a file of the session
+  /// plays. Returns whether the session took it; `false` leaves it to the usual paths (which is
+  /// also what runs with no session, or while a Spotify song plays).
+  ///
+  /// Why the playlist's state and not the decoded flag: "the shuffle button can be separately
+  /// activated/deactivated for local and not local songs that is not how it should be, the
+  /// shuffle button should be per playlist" (user). The Local files page keeps `decoded_shuffle`.
+  pub(crate) fn mixed_set_shuffle(&mut self, want: Option<bool>) -> bool {
+    let Some(session) = self.mixed.session.as_mut() else {
+      return false;
+    };
+    if !matches!(session.phase, Phase::Local { .. }) {
+      return false;
+    }
+    let on = want.unwrap_or(!session.shuffle);
+    session.shuffle = on;
+    // `played` and `history` stay as they are: they are kept in either mode, so a shuffle turned
+    // on mid-round goes on with what this round has not played, and one turned off follows the
+    // order after the file.
+    log::info!(
+      "[mixed] shuffle {} during a local song",
+      if on { "on" } else { "off" }
+    );
+    // A normal toggle's bookkeeping: what the next Spotify start and a restart read.
+    self.runtime_state.shuffle_enabled = on;
+    self.schedule_state_save(crate::core::state::PersistedRuntimeState::shuffle_enabled(
+      on,
+    ));
+    // Soloist takes it at once (its socket is not behind the pump, which refuses a shuffle
+    // while a file holds the sink); the resume sends it again when it did not arrive. Any other
+    // player gets it at the resume.
+    if self.mixed_soloist_send_shuffle(on) {
+      log::info!("[mixed] shuffle carried to the player now");
+    }
+    let label = if on {
+      self.strings().status.app.shuffle_on
+    } else {
+      self.strings().status.app.shuffle_off
+    };
+    self.set_status_message(label, 2);
+    self.display_revisions.bump(DisplayDomain::Playback);
+    true
+  }
+
+  /// A shuffle change was sent to the player while a Spotify song plays (a press, MPRIS, a
+  /// plugin): the playlist's state is that from now on, and the player's old report is no news
+  /// until it echoes (or [`SHUFFLE_HOLD`] passes).
+  pub(crate) fn mixed_note_shuffle(&mut self, on: bool) {
+    let Some(session) = self.mixed.session.as_mut() else {
+      return;
+    };
+    // During a file nothing reaches the player (the pump refuses it): not a report.
+    if !matches!(session.phase, Phase::Spotify) {
+      return;
+    }
+    if session.shuffle != on {
+      log::info!(
+        "[mixed] shuffle {} during a Spotify song",
+        if on { "on" } else { "off" }
+      );
+    }
+    session.shuffle = on;
+    session.spotify_shuffle = on;
+    session.shuffle_hold = Some((on, Instant::now()));
+    self.display_revisions.bump(DisplayDomain::Playback);
+  }
+
+  /// Sends the shuffle to Soloist's socket. Returns whether Soloist took it (a Soloist link that
+  /// is logged in); `false` when another player plays.
+  #[cfg(feature = "soloist")]
+  fn mixed_soloist_send_shuffle(&self, on: bool) -> bool {
+    let Some(link) = self.soloist_link().filter(|l| l.snapshot().logged_in) else {
+      return false;
+    };
+    link.send(crate::infra::soloist::protocol::Command::SetShuffle(on));
+    true
+  }
+
+  #[cfg(not(feature = "soloist"))]
+  fn mixed_soloist_send_shuffle(&self, _on: bool) -> bool {
+    false
+  }
+
+  /// The playlist resumes on the Spotify player: a shuffle state set while a file played goes
+  /// to it now, before the song that starts or the skip that follows (a shuffle newly on must
+  /// give a random next song, newly off the song after the file in order). Until the player
+  /// reports it, its old state is held back from the session and the button.
+  fn mixed_sync_shuffle(&mut self, when: &str) {
+    let Some(session) = self.mixed.session.as_mut() else {
+      return;
+    };
+    if session.shuffle == session.spotify_shuffle {
+      return;
+    }
+    let on = session.shuffle;
+    session.spotify_shuffle = on;
+    session.shuffle_hold = Some((on, Instant::now()));
+    log::info!("[mixed] shuffle carried to the player {when}");
+    if self.mixed_soloist_send_shuffle(on) {
+      return;
+    }
+    #[cfg(feature = "streaming")]
+    if self.is_native_streaming_active_for_playback() && self.streaming_player.is_some() {
+      self.set_native_recovery_shuffle(on);
+      self.dispatch(IoEvent::ToggleNativeShuffleSession(on));
+      return;
+    }
+    self.dispatch(IoEvent::Shuffle(on));
+  }
+
+  /// The session ends during a file (the user started something else, the playlist is over): the
+  /// player is left with what the button last showed. Only Soloist is reachable now (its socket
+  /// is not behind the pump, which refuses a shuffle or repeat while a file holds the sink);
+  /// another player starts from the state the app keeps (`runtime_state.shuffle_enabled`).
+  fn mixed_carry_at_end(&mut self) {
+    let repeat_now = repeat_of_mode(self.decoded_repeat);
+    let Some(session) = self.mixed.session.as_ref() else {
+      return;
+    };
+    if !matches!(session.phase, Phase::Local { .. }) {
+      return;
+    }
+    let shuffle = (session.shuffle != session.spotify_shuffle).then_some(session.shuffle);
+    let repeat = (repeat_now != session.spotify_repeat).then_some(repeat_now);
+    if let Some(on) = shuffle {
+      if self.mixed_soloist_send_shuffle(on) {
+        log::info!("[mixed] shuffle carried to the player at the end");
+      }
+    }
+    #[cfg(feature = "soloist")]
+    if let (Some(repeat), Some(link)) = (
+      repeat,
+      self.soloist_link().filter(|l| l.snapshot().logged_in),
+    ) {
+      for command in crate::infra::soloist::protocol::repeat_commands(repeat_state_of(repeat)) {
+        link.send(command);
+      }
+      log::info!("[mixed] repeat mode carried to the player at the end");
+    }
+    #[cfg(not(feature = "soloist"))]
+    let _ = repeat;
+  }
+
   /// The playlist goes on with the Spotify song at `at`: the context starts at that song, as a
   /// click on its row does.
   fn mixed_resume_context(&mut self, at: usize) {
@@ -1286,6 +1488,8 @@ impl App {
     session.expect = Some((uri.clone(), Instant::now()));
     log::info!("[mixed] resume the playlist at entry {at}");
     self.mixed_drop_local();
+    // The player's shuffle first: the context starts under whatever it holds.
+    self.mixed_sync_shuffle("at the resume");
     // Our own start: it neither ends the session nor cancels a pending context switch.
     let switch = self.context_switch.take();
     self.mixed.own_dispatch = true;
@@ -1487,6 +1691,7 @@ impl App {
       if let Some(session) = self.mixed.session.as_mut() {
         session.last_uri = None;
       }
+      self.mixed_sync_shuffle("at the resume");
       let switch = self.context_switch.take();
       self.mixed.own_dispatch = true;
       self.start_playback_context(playlist, None);
@@ -1509,6 +1714,8 @@ impl App {
         "skip, then play"
       }
     );
+    // Before the skip: with shuffle newly on the skip must land on a random song.
+    self.mixed_sync_shuffle("at the resume");
     self.mixed_sync_repeat();
     if !moved_on {
       self.dispatch_spotify_fallback(IoEvent::NextTrack);
@@ -2931,5 +3138,314 @@ mod tests {
     let revision = app.display_revisions().get(DisplayDomain::Queue);
     at(&mut app, spotify_obs("a", 300));
     assert_ne!(app.display_revisions().get(DisplayDomain::Queue), revision);
+  }
+
+  // One shuffle state for the whole playlist.
+
+  /// `a` (Spotify), a file, then two Spotify songs: the session at song `a`, the player's
+  /// shuffle `on`, and the context the window's button reads.
+  fn shuffle_app(on: bool) -> (App, Receiver<IoEvent>) {
+    let (mut app, rx) = mixed_app();
+    let order = vec![sp("a"), lo("z"), sp("b"), sp("c")];
+    let mut obs = spotify_obs("a", 120_000);
+    obs.shuffle = on;
+    at(&mut app, obs.clone());
+    assert_eq!(app.mixed_take_read().as_deref(), Some(LIST));
+    app.mixed_order_read(LIST.to_owned(), Some(order));
+    obs.remaining_ms = Some(119_000);
+    at(&mut app, obs);
+    assert_eq!(app.mixed_context(), Some(LIST));
+    app.current_playback_context = Some(player_context("a", on));
+    // What the player holds while a file plays: the song before it.
+    app.mixed.held_item_for_test = Some(Some(track("a")));
+    drain(&rx);
+    (app, rx)
+  }
+
+  fn player_context(name: &str, shuffle: bool) -> rspotify::model::CurrentPlaybackContext {
+    use crate::core::app::test_support::{full_track, make_external_context};
+    rspotify::model::CurrentPlaybackContext {
+      item: Some(rspotify::model::PlayableItem::Track(full_track(
+        &format!("{name:0>22}"),
+        name,
+      ))),
+      shuffle_state: shuffle,
+      ..make_external_context()
+    }
+  }
+
+  /// The boundary of `a` starts the file `z`; returns once it plays.
+  fn into_the_file(app: &mut App, rx: &Receiver<IoEvent>, shuffle: bool) {
+    app.mixed.dice.script = vec![0.0, 0.0];
+    let mut obs = spotify_obs("a", 300);
+    obs.shuffle = shuffle;
+    at(app, obs);
+    let events = drain(rx);
+    assert!(events.iter().any(|e| is_file_start(e, "z")));
+    at(app, file_obs("z", false, false));
+  }
+
+  fn the_file_ends(app: &mut App) {
+    at(app, file_obs("z", false, true));
+  }
+
+  fn the_player_says(app: &mut App, name: &str, shuffle: bool) {
+    let mut obs = spotify_obs(name, 100_000);
+    obs.shuffle = shuffle;
+    at(app, obs);
+  }
+
+  fn snapshot_shuffle(app: &App) -> bool {
+    crate::infra::media_metadata::current_playback_snapshot(app)
+      .expect("a playing song")
+      .shuffle
+  }
+
+  fn button_across_spotify_file_spotify(on: bool) {
+    let (mut app, rx) = shuffle_app(on);
+    assert_eq!(snapshot_shuffle(&app), on, "a Spotify song");
+    into_the_file(&mut app, &rx, on);
+    assert_eq!(
+      app.mixed_shuffle_shown(),
+      Some(on),
+      "the file shows the playlist's state"
+    );
+    the_file_ends(&mut app);
+    let events = drain(&rx);
+    assert!(
+      !events.iter().any(|e| matches!(e, IoEvent::Shuffle(_))),
+      "nothing changed, nothing is sent"
+    );
+    assert_eq!(app.mixed_shuffle_shown(), None);
+    the_player_says(&mut app, "b", on);
+    assert_eq!(snapshot_shuffle(&app), on, "a Spotify song again");
+  }
+
+  #[test]
+  fn the_shuffle_button_keeps_its_state_from_a_spotify_song_to_a_file_and_back_when_on() {
+    button_across_spotify_file_spotify(true);
+  }
+
+  #[test]
+  fn the_shuffle_button_keeps_its_state_from_a_spotify_song_to_a_file_and_back_when_off() {
+    button_across_spotify_file_spotify(false);
+  }
+
+  #[test]
+  fn the_local_files_flag_does_not_show_while_a_file_of_a_playlist_plays() {
+    let (mut app, rx) = shuffle_app(true);
+    app.decoded_shuffle = false;
+    into_the_file(&mut app, &rx, true);
+    assert_eq!(app.mixed_shuffle_shown(), Some(true));
+  }
+
+  #[test]
+  fn a_shuffle_press_during_a_file_turns_the_playlists_shuffle_on_and_the_player_gets_it_with_the_resume(
+  ) {
+    let (mut app, rx) = shuffle_app(false);
+    into_the_file(&mut app, &rx, false);
+    app.shuffle();
+    assert_eq!(app.mixed_shuffle_shown(), Some(true));
+    assert!(!app.decoded_shuffle, "the Local files page keeps its own");
+    assert!(app.runtime_state.shuffle_enabled);
+    assert!(
+      drain(&rx).is_empty(),
+      "a paused player under a file takes nothing through the pump"
+    );
+    the_file_ends(&mut app);
+    let events = drain(&rx);
+    // The shuffle goes first, so the skip lands on a random song.
+    assert!(matches!(events[0], IoEvent::Shuffle(true)));
+    assert!(matches!(events[1], IoEvent::NextTrack));
+    assert!(matches!(
+      events[2],
+      IoEvent::StartPlayback(None, None, None)
+    ));
+    assert_eq!(events.len(), 3);
+  }
+
+  #[test]
+  fn a_shuffle_press_during_a_file_turns_it_off_and_the_entry_after_the_file_follows() {
+    let (mut app, rx) = shuffle_app(true);
+    into_the_file(&mut app, &rx, true);
+    app.shuffle();
+    assert_eq!(app.mixed_shuffle_shown(), Some(false));
+    assert!(!app.runtime_state.shuffle_enabled);
+    the_file_ends(&mut app);
+    let events = drain(&rx);
+    // Off before the context starts, so what follows the start song is in order.
+    assert!(matches!(events[0], IoEvent::Shuffle(false)));
+    assert!(is_context_start(&events[1], "b"));
+    assert_eq!(events.len(), 2);
+  }
+
+  #[test]
+  fn next_during_a_file_follows_a_shuffle_pressed_during_that_file() {
+    let (mut app, rx) = shuffle_app(false);
+    into_the_file(&mut app, &rx, false);
+    app.shuffle();
+    assert!(app.mixed_transport(MixedTransport::Next));
+    let events = drain(&rx);
+    assert!(matches!(events[0], IoEvent::Shuffle(true)));
+    assert!(matches!(events[1], IoEvent::NextTrack));
+  }
+
+  #[test]
+  fn the_players_old_state_after_the_resume_flips_neither_the_session_nor_the_button() {
+    let (mut app, rx) = shuffle_app(false);
+    into_the_file(&mut app, &rx, false);
+    app.shuffle();
+    the_file_ends(&mut app);
+    drain(&rx);
+    // The player still reports its old state for a moment.
+    the_player_says(&mut app, "b", false);
+    assert_eq!(app.mixed_shuffle_shown(), Some(true));
+    assert!(app.mixed.session.as_ref().is_some_and(|s| s.shuffle));
+    assert!(snapshot_shuffle(&app));
+    // It echoes: the hold ends and the player's report is the truth again.
+    the_player_says(&mut app, "b", true);
+    assert_eq!(app.mixed_shuffle_shown(), None);
+    assert!(app.mixed.session.as_ref().is_some_and(|s| s.shuffle));
+  }
+
+  #[test]
+  fn a_player_that_never_takes_the_change_is_believed_after_a_while() {
+    let (mut app, rx) = shuffle_app(false);
+    into_the_file(&mut app, &rx, false);
+    app.shuffle();
+    the_file_ends(&mut app);
+    drain(&rx);
+    let mut obs = spotify_obs("b", 100_000);
+    obs.shuffle = false;
+    app.mixed_apply(&obs, Instant::now() + SHUFFLE_HOLD + Duration::from_secs(1));
+    assert_eq!(app.mixed_shuffle_shown(), None);
+    assert!(app.mixed.session.as_ref().is_some_and(|s| !s.shuffle));
+  }
+
+  #[test]
+  #[cfg(all(feature = "mpris", target_os = "linux", feature = "audio-decode"))]
+  fn mpris_set_shuffle_during_a_file_changes_the_playlist_and_not_the_local_page() {
+    let (mut app, rx) = shuffle_app(false);
+    into_the_file(&mut app, &rx, false);
+    assert!(app.set_decoded_shuffle(true));
+    assert_eq!(app.mixed_shuffle_shown(), Some(true));
+    assert!(!app.decoded_shuffle);
+    // The same value again changes nothing.
+    assert!(app.set_decoded_shuffle(true));
+    assert_eq!(app.mixed_shuffle_shown(), Some(true));
+    the_file_ends(&mut app);
+    assert!(matches!(drain(&rx)[0], IoEvent::Shuffle(true)));
+  }
+
+  #[test]
+  fn a_shuffle_pressed_during_a_spotify_song_reaches_the_next_boundary_before_the_player_echoes() {
+    let (mut app, rx) = adopted(vec![sp("a"), sp("b"), lo("z")], "a");
+    // The press reaches the player as an event; its report still shows the old state.
+    app.dispatch(IoEvent::Shuffle(true));
+    drain(&rx);
+    assert_eq!(app.mixed_shuffle_shown(), Some(true));
+    app.mixed.dice.script = vec![0.0, 0.0];
+    at(&mut app, spotify_obs("a", 300));
+    let events = drain(&rx);
+    assert!(
+      is_file_start(&events[0], "z"),
+      "a shuffle inserts the local song"
+    );
+  }
+
+  #[test]
+  fn with_no_session_a_shuffle_event_and_the_press_are_left_alone() {
+    let (mut app, rx) = session_free_app();
+    assert!(!app.mixed_set_shuffle(None));
+    assert_eq!(app.mixed_shuffle_shown(), None);
+    app.dispatch(IoEvent::Shuffle(true));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::Shuffle(true))));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn a_repeat_press_during_a_file_means_what_one_during_a_spotify_song_means() {
+    // During a Spotify song the player's report is the mode, and a file shows it.
+    let (mut app, rx) = shuffle_app(false);
+    let mut obs = spotify_obs("a", 300);
+    obs.repeat = Repeat::All;
+    app.mixed.dice.script = vec![0.0, 0.0];
+    at(&mut app, obs);
+    drain(&rx);
+    assert!(matches!(app.decoded_repeat, RepeatMode::Context));
+    // A press during the file sets the mode the file shows; the resume gives it to the player.
+    app.decoded_repeat = RepeatMode::Off;
+    at(&mut app, file_obs("z", false, false));
+    let mut done = file_obs("z", false, true);
+    done.decoded_repeat = Repeat::Off;
+    at(&mut app, done);
+    let events = drain(&rx);
+    assert!(events
+      .iter()
+      .any(|e| matches!(e, IoEvent::Repeat(RepeatState::Off))));
+  }
+
+  #[cfg(feature = "soloist")]
+  fn soloist_app(
+    on: bool,
+  ) -> (
+    App,
+    Receiver<IoEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<crate::infra::soloist::link::QueuedCommand>,
+  ) {
+    use crate::infra::soloist::{link::SoloistLink, protocol::Event};
+    let (mut app, rx) = shuffle_app(on);
+    let (link, commands) = SoloistLink::test_pair("dev");
+    link.apply(&Event::Auth {
+      logged_in: true,
+      is_active: true,
+    });
+    app.soloist_link = Some(link);
+    (app, rx, commands)
+  }
+
+  #[cfg(feature = "soloist")]
+  fn sent(
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<crate::infra::soloist::link::QueuedCommand>,
+  ) -> Vec<crate::infra::soloist::protocol::Command> {
+    std::iter::from_fn(|| commands.try_recv().ok().map(|c| c.command)).collect()
+  }
+
+  #[test]
+  #[cfg(feature = "soloist")]
+  fn under_soloist_a_shuffle_press_during_a_file_reaches_the_player_at_once_and_again_with_the_resume(
+  ) {
+    use crate::infra::soloist::protocol::Command;
+    let (mut app, rx, mut commands) = soloist_app(false);
+    into_the_file(&mut app, &rx, false);
+    sent(&mut commands);
+    app.shuffle();
+    assert_eq!(sent(&mut commands), vec![Command::SetShuffle(true)]);
+    the_file_ends(&mut app);
+    // Sent again at the resume, in case a paused player did not take it, and before the skip.
+    assert_eq!(sent(&mut commands), vec![Command::SetShuffle(true)]);
+    let events = drain(&rx);
+    assert!(matches!(events[0], IoEvent::NextTrack));
+  }
+
+  #[test]
+  #[cfg(feature = "soloist")]
+  fn under_soloist_the_player_has_the_buttons_state_when_the_user_starts_something_else_in_a_file()
+  {
+    use crate::infra::soloist::protocol::Command;
+    let (mut app, rx, mut commands) = soloist_app(false);
+    into_the_file(&mut app, &rx, false);
+    app.shuffle();
+    app.decoded_repeat = RepeatMode::Context;
+    sent(&mut commands);
+    app.dispatch(IoEvent::StartPlayback(
+      Some("spotify:playlist:other".into()),
+      None,
+      None,
+    ));
+    assert_eq!(app.mixed_context(), None);
+    let commands = sent(&mut commands);
+    assert!(commands.contains(&Command::SetShuffle(true)));
+    assert!(commands.contains(&Command::SetRepeatContext(true)));
   }
 }

@@ -94,6 +94,13 @@ fixtures are `pub(super) fn`s in `test_support.rs`, imported as
 - The decoded session of a file in a mixed session is latched (`advancing = true`) by the session
   before the driver's `decoded_auto_advance!` sees it: `App::mixed_tick` runs first. Anything that
   teardowns or advances a local session must leave a latched one alone.
+- A mixed playlist has **one shuffle state**: `Session.shuffle`, shown by `App::mixed_shuffle_shown()`
+  (the snapshot, the MPRIS decoded branch and `App::shuffle` read it first). A shuffle change while a
+  file plays goes through `mixed_set_shuffle` and never toggles `decoded_shuffle` (the Local files
+  page's own); one sent to the player while a Spotify song plays is noted by `mixed_note_dispatch`.
+  The session itself reads the player through `raw_playback_snapshot`, never through the snapshot
+  with the state laid over it. A new producer of a shuffle change goes through `App::shuffle` or an
+  `IoEvent::Shuffle`; one that writes the player's shuffle by another way calls `mixed_note_shuffle`.
 - With no session every hook is a no-op: `mixed_transport` returns false, `mixed_tick` returns
   before it observes anything when no library exists.
 
