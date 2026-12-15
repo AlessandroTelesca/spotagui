@@ -7,6 +7,7 @@ mod covers;
 mod disk;
 mod download;
 pub mod features;
+mod local_art;
 mod membership;
 mod mosaic;
 mod pages;
@@ -22,6 +23,8 @@ use std::sync::Arc;
 pub use backfill::EVERY as BACKFILL_EVERY;
 pub use backfill::{Backfill, Outcome};
 pub use download::{largest_url, save_unique};
+#[allow(unused_imports)]
+pub(crate) use local_art::PREFIX as LOCAL_COVER_PREFIX;
 pub use membership::{of as membership_of, share_membership, Mark, Membership};
 #[cfg(test)]
 pub use mosaic::key as mosaic_key;
