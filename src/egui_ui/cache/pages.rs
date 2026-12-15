@@ -44,6 +44,11 @@ pub enum PageKey {
   Membership,
   /// The sound features Smart DJ fetched.
   Features,
+  /// The tracks Smart DJ found Spotify has no analysis for (kept apart so an older
+  /// `features.json` still loads).
+  FeaturesMissing,
+  /// The finished Smart DJ orders, one per playlist or album.
+  DjOrders,
   Playlist(String),
   Album(String),
   Artist(String),
@@ -83,6 +88,8 @@ impl PageKey {
       PageKey::Recents => "recents.json".into(),
       PageKey::Membership => "membership.json".into(),
       PageKey::Features => "features.json".into(),
+      PageKey::FeaturesMissing => "features-missing.json".into(),
+      PageKey::DjOrders => "djorders.json".into(),
       PageKey::Playlist(id) => with_id("playlist", id),
       PageKey::Album(id) => with_id("album", id),
       PageKey::Artist(id) => with_id("artist", id),

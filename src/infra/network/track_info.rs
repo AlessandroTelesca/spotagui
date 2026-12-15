@@ -15,13 +15,17 @@ use reqwest::Method;
 use rspotify::prelude::Id;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::JoinSet;
 
-/// Pause between two requests of a features run, on top of the request's own time. Why: an
-/// analysis answer is hundreds of kilobytes of JSON and the funnel shares one rate window with
-/// everything the user does; 150 ms keeps a 300-track run to about two requests per second at
-/// most, which the shared window has absorbed so far.
-const FEATURES_PACE: Duration = Duration::from_millis(150);
+/// Requests of one features run in flight at once. Why 6: an analysis answer is hundreds of
+/// kilobytes, so one request alone is bound by the round trip and the download, not by the
+/// service; six overlap those waits (about five times the speed of one at a time) while a run
+/// still makes only about ten requests a second at the most, well inside what the shared rate
+/// window has absorbed, and the HTTP/2 session multiplexes them over its one connection.
+const FEATURES_IN_FLIGHT: usize = 6;
+/// Pause between two starts, so six slots do not open in the same instant.
+const FEATURES_STAGGER: Duration = Duration::from_millis(60);
 /// Longest wait for a rate-limit window inside a run; a longer one ends the track as failed.
 const FEATURES_MAX_RATE_WAIT: Duration = Duration::from_secs(30);
 
@@ -142,11 +146,32 @@ pub(super) async fn fetch_track_details(app: Arc<Mutex<App>>, uri: String) {
   app.lock().await.set_track_audio(&uri, status, audio);
 }
 
-/// `IoEvent::GetTrackFeatures`: one request in flight, paced, cancelled by the run generation.
+/// `IoEvent::GetTrackFeatures`: up to [`FEATURES_IN_FLIGHT`] requests at once, cancelled by the
+/// run generation.
+///
+/// The first track goes alone: it settles whether the audio-features endpoint exists (the first
+/// "not there" switches it off), so six tracks do not all probe a missing endpoint. After it each
+/// track waits for a free slot and for a rate-limit window to pass before it starts; the
+/// generation is checked after every await, so a cancelled run starts nothing more and its
+/// in-flight answers are dropped by `set_track_feature`.
 pub(super) async fn fetch_track_features(app: Arc<Mutex<App>>, uris: Vec<String>, generation: u64) {
-  for uri in uris {
-    let Some(id) = track_id(&uri) else {
+  let slots = Arc::new(Semaphore::new(FEATURES_IN_FLIGHT));
+  let mut tasks = JoinSet::new();
+  for (n, uri) in uris.into_iter().enumerate() {
+    let Some(id) = track_id(&uri).map(str::to_owned) else {
       continue;
+    };
+    if n == 1 {
+      // The first one is done (its slot is free again only once it answered).
+      while tasks.join_next().await.is_some() {}
+    }
+    // Politeness: a rate-limit window stops new starts until it is over. Why: the funnel shares
+    // one window with everything the user does, so we leave it alone while it is open.
+    while let Some(left) = shared_rate_gate().rate_limit_remaining() {
+      tokio::time::sleep(left.min(FEATURES_MAX_RATE_WAIT)).await;
+    }
+    let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
+      break;
     };
     {
       let app = app.lock().await;
@@ -157,22 +182,27 @@ pub(super) async fn fetch_track_features(app: Arc<Mutex<App>>, uris: Vec<String>
         continue;
       }
     }
-    let mut outcome = fetch_features(id).await;
-    if matches!(outcome, FeatureFetch::Failed) {
-      // One retry after a rate-limit window; any other failure is left for a later run.
-      if let Some(left) = shared_rate_gate().rate_limit_remaining() {
-        tokio::time::sleep(left.min(FEATURES_MAX_RATE_WAIT)).await;
-        outcome = fetch_features(id).await;
+    let app = Arc::clone(&app);
+    tasks.spawn(async move {
+      let mut outcome = fetch_features(&id).await;
+      if matches!(outcome, FeatureFetch::Failed) {
+        // One retry after a rate-limit window; any other failure is left for a later run.
+        if let Some(left) = shared_rate_gate().rate_limit_remaining() {
+          tokio::time::sleep(left.min(FEATURES_MAX_RATE_WAIT)).await;
+          outcome = fetch_features(&id).await;
+        }
       }
-    }
-    let entry = match outcome {
-      FeatureFetch::Found(features, _) => Some(FeatureEntry::Found(features)),
-      FeatureFetch::Missing => Some(FeatureEntry::Missing),
-      FeatureFetch::Failed => None,
-    };
-    app.lock().await.set_track_feature(generation, &uri, entry);
-    tokio::time::sleep(FEATURES_PACE).await;
+      let entry = match outcome {
+        FeatureFetch::Found(features, _) => Some(FeatureEntry::Found(features)),
+        FeatureFetch::Missing => Some(FeatureEntry::Missing),
+        FeatureFetch::Failed => None,
+      };
+      app.lock().await.set_track_feature(generation, &uri, entry);
+      drop(permit);
+    });
+    tokio::time::sleep(FEATURES_STAGGER).await;
   }
+  while tasks.join_next().await.is_some() {}
   app.lock().await.finish_track_features_run(generation);
 }
 
