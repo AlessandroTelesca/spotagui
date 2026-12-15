@@ -281,6 +281,195 @@ pub fn shuffle_pick(
     .map(|(at, _)| at)
 }
 
+/// One upcoming song of the Queue tab's continuation, in the order it will play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+  /// The item of Spotify's upcoming list at this index.
+  Spotify(usize),
+  /// The local entry at this index of the order.
+  Local(usize),
+}
+
+/// How many local songs a preview names. Past it the preview ends: a preview is always the front
+/// of what plays, never a list with a hole in it.
+pub const PREVIEW_LOCAL_MAX: usize = 100;
+
+/// The playable entries that follow `at`, in the order they play: with repeat all the walk
+/// wraps to the front and ends with `at` itself.
+fn walk_after(order: &[Entry], at: usize, wrap: bool) -> Vec<usize> {
+  let after = (at + 1..order.len()).filter(|&e| order[e].is_playable());
+  if !wrap {
+    return after.collect();
+  }
+  after
+    .chain((0..=at.min(order.len().saturating_sub(1))).filter(|&e| order[e].is_playable()))
+    .collect()
+}
+
+/// The local songs at the head of `walk`, up to the first Spotify one.
+fn leading_locals(order: &[Entry], walk: &[usize]) -> Vec<Next> {
+  walk
+    .iter()
+    .take_while(|&&e| order[e].is_local())
+    .take(PREVIEW_LOCAL_MAX)
+    .map(|&e| Next::Local(e))
+    .collect()
+}
+
+/// What plays after the song at `at` with no shuffle: the order's walk, where each item of
+/// Spotify's upcoming `list` (uris, the tail after the own queue) sits, with the local songs the
+/// order holds between them.
+///
+/// Spotify's list is the only source of the Spotify rows (title, cover), so the walk is driven by
+/// it: each item is looked up forward in the order, and the local songs passed on the way come
+/// before it. The list is never reordered or extended, so what the preview shows is a front of
+/// what plays:
+/// - `on_file` (a local song plays): the list may still start at an older place, so its first
+///   items that the order does not hold after `at` are stale and dropped, up to the first one
+///   that matches.
+/// - Nothing matches, or an item stops matching after one did (a foreign or a sorted context,
+///   Spotify's own pick): the items from there on stay as they are with no local song among
+///   them; with no match at all, only the local songs that follow `at` directly are added.
+/// - After the last item, the local songs up to the next Spotify entry (the list is shorter
+///   than the playlist, or the playlist ends with local songs).
+pub fn upcoming_in_order(
+  order: &[Entry],
+  at: usize,
+  on_file: bool,
+  repeat: Repeat,
+  list: &[String],
+) -> Vec<Next> {
+  let walk = walk_after(order, at, repeat == Repeat::All);
+  let holds = |uri: &str| {
+    walk
+      .iter()
+      .any(|&e| order[e].kind == Kind::Spotify && order[e].uri == uri)
+  };
+  let unchanged = |from: usize| (from..list.len()).map(Next::Spotify);
+  let mut j = 0;
+  if on_file {
+    match (0..list.len()).find(|&k| holds(&list[k])) {
+      Some(first) => j = first,
+      None => {
+        let mut out = leading_locals(order, &walk);
+        out.extend(unchanged(0));
+        return out;
+      }
+    }
+  }
+  let mut out = Vec::new();
+  let mut locals = 0;
+  let mut w = 0;
+  while j < list.len() {
+    let found = walk[w..]
+      .iter()
+      .position(|&e| order[e].kind == Kind::Spotify && order[e].uri == list[j]);
+    let Some(found) = found else {
+      if out.is_empty() {
+        out = leading_locals(order, &walk);
+      }
+      out.extend(unchanged(j));
+      return out;
+    };
+    for &e in &walk[w..w + found] {
+      if order[e].is_local() {
+        if locals == PREVIEW_LOCAL_MAX {
+          return out;
+        }
+        out.push(Next::Local(e));
+        locals += 1;
+      }
+    }
+    out.push(Next::Spotify(j));
+    w += found + 1;
+    j += 1;
+  }
+  let room = PREVIEW_LOCAL_MAX.saturating_sub(locals);
+  out.extend(
+    walk[w..]
+      .iter()
+      .take_while(|&&e| order[e].is_local())
+      .take(room)
+      .map(|&e| Next::Local(e)),
+  );
+  out
+}
+
+/// What plays after the song at `at` in a shuffle, with the rolls the boundaries will use.
+///
+/// The Spotify player's shuffled order is the list; what a shuffle adds is the local songs
+/// `shuffle_pick` inserts at a boundary, and the boundary draws its `roll` and `pick` from a
+/// queue that is drawn ahead (`rolls`, one pair per boundary, in order). This runs the same
+/// `shuffle_pick` over the list with the same rolls and a played set that gains each song as the
+/// playback would add it, so the preview is what the boundaries then do, by construction.
+///
+/// `roll_first`: the boundary of the song at `at` is still to come, so its roll is the first
+/// one (it is spent when that boundary already acted). The preview ends where the rolls end.
+/// After the last list item one more boundary's insert is shown: the song after it is unknown,
+/// but the local song before it is not.
+pub fn upcoming_shuffled(
+  order: &[Entry],
+  at: usize,
+  played: &HashSet<usize>,
+  roll_first: bool,
+  list: &[String],
+  rolls: &[(f64, f64)],
+) -> Vec<Next> {
+  let mut played = played.clone();
+  let mut place = at;
+  let mut out = Vec::new();
+  let mut locals = 0;
+  let mut spent = 0;
+  // The boundary before list item `k` (a boundary after the last item when `k == list.len()`).
+  let mut boundary = |played: &mut HashSet<usize>, place: &mut usize| -> Option<Option<usize>> {
+    if unplayed(order, played).0 == 0 {
+      played.clear();
+    }
+    let &(roll, pick) = rolls.get(spent)?;
+    spent += 1;
+    let entry = shuffle_pick(order, played, roll, pick);
+    if let Some(entry) = entry {
+      played.insert(entry);
+      *place = entry;
+    }
+    Some(entry)
+  };
+  for (k, uri) in list.iter().enumerate() {
+    if k > 0 || roll_first {
+      match boundary(&mut played, &mut place) {
+        None => return out,
+        Some(Some(entry)) => {
+          if locals == PREVIEW_LOCAL_MAX {
+            return out;
+          }
+          out.push(Next::Local(entry));
+          locals += 1;
+        }
+        Some(None) => {}
+      }
+    }
+    match find_from(order, uri, place + 1) {
+      Some(found) => {
+        played.insert(found);
+        place = found;
+        out.push(Next::Spotify(k));
+      }
+      None => {
+        // The player left the playlist: the session ends there, and what follows is Spotify's.
+        out.extend((k..list.len()).map(Next::Spotify));
+        return out;
+      }
+    }
+  }
+  // The last song's boundary (or the present one's, with no list): only when it is still ahead.
+  if (!list.is_empty() || roll_first) && locals < PREVIEW_LOCAL_MAX {
+    if let Some(Some(entry)) = boundary(&mut played, &mut place) {
+      out.push(Next::Local(entry));
+    }
+  }
+  out
+}
+
 /// What played, newest last, for Previous in a shuffle (where the playlist's order says nothing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Played {
@@ -588,5 +777,249 @@ mod tests {
     }
     assert_eq!(history.len(), HISTORY_MAX);
     assert_eq!(history.last(), Some(&Played::Local(HISTORY_MAX + 9)));
+  }
+
+  // The preview of what follows the song at a place.
+
+  fn uris(names: &[&str]) -> Vec<String> {
+    names
+      .iter()
+      .map(|name| format!("spotify:track:{name}"))
+      .collect()
+  }
+
+  /// r1 r2 (Spotify), r3 r4 (local), r5 r6 (Spotify).
+  fn r_order() -> Vec<Entry> {
+    vec![sp("r1"), sp("r2"), lo("r3"), lo("r4"), sp("r5"), sp("r6")]
+  }
+
+  use Next::{Local as L, Spotify as S};
+
+  #[test]
+  fn playing_the_song_before_two_local_songs_lists_them_between_the_spotify_songs() {
+    let list = uris(&["r5", "r6"]);
+    let next = upcoming_in_order(&r_order(), 1, false, Repeat::Off, &list);
+    assert_eq!(next, [L(2), L(3), S(0), S(1)]);
+  }
+
+  #[test]
+  fn playing_a_local_song_lists_what_follows_it_and_not_what_passed() {
+    let list = uris(&["r5", "r6"]);
+    assert_eq!(
+      upcoming_in_order(&r_order(), 2, true, Repeat::Off, &list),
+      [L(3), S(0), S(1)]
+    );
+    assert_eq!(
+      upcoming_in_order(&r_order(), 3, true, Repeat::Off, &list),
+      [S(0), S(1)]
+    );
+  }
+
+  #[test]
+  fn a_stale_list_head_is_dropped_while_a_local_song_plays() {
+    // Spotify still lists the songs of before the file started.
+    let list = uris(&["r2", "r5", "r6"]);
+    assert_eq!(
+      upcoming_in_order(&r_order(), 3, true, Repeat::Off, &list),
+      [S(1), S(2)]
+    );
+  }
+
+  #[test]
+  fn a_list_that_matches_nothing_after_a_file_keeps_its_rows_and_adds_only_the_certain_songs() {
+    let list = uris(&["x", "y"]);
+    // r3 plays: r4 follows directly, whatever Spotify lists.
+    assert_eq!(
+      upcoming_in_order(&r_order(), 2, true, Repeat::Off, &list),
+      [L(3), S(0), S(1)]
+    );
+  }
+
+  #[test]
+  fn a_list_that_does_not_match_the_order_gets_no_local_song_among_its_rows() {
+    // r5 matches, then Spotify goes somewhere the playlist does not (a pick of its own).
+    let list = uris(&["r5", "zz", "r6"]);
+    let order = vec![sp("r1"), sp("r5"), lo("l"), sp("r6")];
+    assert_eq!(
+      upcoming_in_order(&order, 0, false, Repeat::Off, &list),
+      [S(0), S(1), S(2)]
+    );
+  }
+
+  #[test]
+  fn an_empty_list_still_shows_the_local_songs_that_follow_directly() {
+    assert_eq!(
+      upcoming_in_order(&r_order(), 1, false, Repeat::Off, &[]),
+      [L(2), L(3)]
+    );
+  }
+
+  #[test]
+  fn local_songs_after_the_last_listed_song_are_shown_up_to_the_next_spotify_entry() {
+    let order = vec![sp("a"), sp("b"), lo("x"), lo("y"), sp("c"), lo("z")];
+    let list = uris(&["b"]);
+    assert_eq!(
+      upcoming_in_order(&order, 0, false, Repeat::Off, &list),
+      [S(0), L(2), L(3)]
+    );
+    // The playlist ends with a local song.
+    let list = uris(&["c"]);
+    assert_eq!(
+      upcoming_in_order(&order, 3, true, Repeat::Off, &list),
+      [S(0), L(5)]
+    );
+  }
+
+  #[test]
+  fn repeat_all_wraps_to_the_front_of_the_playlist() {
+    let order = vec![lo("x"), sp("a"), sp("b")];
+    let list = uris(&["a"]);
+    // b plays last, then the playlist starts again with x, then a.
+    assert_eq!(
+      upcoming_in_order(&order, 2, false, Repeat::All, &list),
+      [L(0), S(0)]
+    );
+    // Without repeat the wrapped part is not part of what follows: the list stays as it is.
+    assert_eq!(
+      upcoming_in_order(&order, 2, false, Repeat::Off, &list),
+      [S(0)]
+    );
+  }
+
+  #[test]
+  fn a_song_twice_in_the_playlist_is_found_at_its_next_place_each_time() {
+    let order = vec![sp("a"), lo("x"), sp("a"), lo("y"), sp("b")];
+    let list = uris(&["a", "b"]);
+    assert_eq!(
+      upcoming_in_order(&order, 0, false, Repeat::Off, &list),
+      [L(1), S(0), L(3), S(1)]
+    );
+  }
+
+  #[test]
+  fn a_local_entry_with_no_file_is_not_listed() {
+    let order = vec![sp("a"), missing("m"), lo("x"), sp("b")];
+    let list = uris(&["b"]);
+    assert_eq!(
+      upcoming_in_order(&order, 0, false, Repeat::Off, &list),
+      [L(2), S(0)]
+    );
+  }
+
+  #[test]
+  fn a_long_local_stretch_is_cut_where_the_preview_ends_not_with_a_hole() {
+    let mut order = vec![sp("a")];
+    order.extend((0..PREVIEW_LOCAL_MAX + 20).map(|n| lo(&format!("l{n}"))));
+    order.push(sp("b"));
+    let next = upcoming_in_order(&order, 0, false, Repeat::Off, &uris(&["b"]));
+    assert_eq!(next.len(), PREVIEW_LOCAL_MAX);
+    assert!(next.iter().all(|item| matches!(item, L(_))));
+    let empty = upcoming_in_order(&order, 0, false, Repeat::Off, &[]);
+    assert_eq!(empty.len(), PREVIEW_LOCAL_MAX);
+  }
+
+  fn sh_order() -> Vec<Entry> {
+    vec![sp("a"), sp("b"), sp("c"), lo("x"), lo("y")]
+  }
+
+  #[test]
+  fn a_shuffle_inserts_where_the_rolls_say_and_with_the_same_odds_as_a_boundary() {
+    let order = sh_order();
+    let played: HashSet<usize> = [0].into();
+    let list = uris(&["b", "c"]);
+    // Boundary 1 rolls high (nothing), 2 rolls low and picks the first local song.
+    let rolls = [(0.99, 0.0), (0.0, 0.0), (0.99, 0.0)];
+    let next = upcoming_shuffled(&order, 0, &played, true, &list, &rolls);
+    // After c the one local song left is certain to come (one of one unplayed songs).
+    assert_eq!(next, [S(0), L(3), S(1), L(4)]);
+  }
+
+  #[test]
+  fn a_shuffle_whose_boundary_already_acted_starts_with_the_listed_song() {
+    let order = sh_order();
+    let played: HashSet<usize> = [0].into();
+    let list = uris(&["b"]);
+    // roll_first false: the first roll belongs to the boundary after b.
+    let rolls = [(0.0, 0.0), (0.99, 0.0)];
+    let next = upcoming_shuffled(&order, 0, &played, false, &list, &rolls);
+    assert_eq!(next, [S(0), L(3)]);
+  }
+
+  #[test]
+  fn a_shuffle_preview_ends_where_the_rolls_end() {
+    let order = sh_order();
+    let played: HashSet<usize> = [0].into();
+    let list = uris(&["b", "c"]);
+    let next = upcoming_shuffled(&order, 0, &played, true, &list, &[(0.99, 0.0)]);
+    assert_eq!(next, [S(0)]);
+  }
+
+  #[test]
+  fn a_shuffle_never_lists_a_local_song_twice_in_a_round() {
+    let order = sh_order();
+    let played: HashSet<usize> = [0].into();
+    let list = uris(&["b", "c"]);
+    // Every boundary rolls "insert" and picks the first unplayed local song.
+    let rolls = [(0.0, 0.0); 8];
+    let next = upcoming_shuffled(&order, 0, &played, true, &list, &rolls);
+    // Then the round is over, and the boundary after c starts a new one.
+    assert_eq!(next, [L(3), S(0), L(4), S(1), L(3)]);
+  }
+
+  #[test]
+  fn a_shuffle_preview_equals_what_the_boundaries_do_with_the_same_rolls() {
+    // Run the boundary rule by hand over many seeded rolls and compare.
+    let order = vec![
+      sp("a"),
+      sp("b"),
+      sp("c"),
+      sp("d"),
+      sp("e"),
+      lo("x"),
+      lo("y"),
+      lo("z"),
+    ];
+    let list = uris(&["b", "c", "d", "e"]);
+    let mut state = 12345u64;
+    let mut roll = move || {
+      state ^= state >> 12;
+      state ^= state << 25;
+      state ^= state >> 27;
+      (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..200 {
+      let rolls: Vec<(f64, f64)> = (0..16).map(|_| (roll(), roll())).collect();
+      let played: HashSet<usize> = [0].into();
+      let shown = upcoming_shuffled(&order, 0, &played, true, &list, &rolls);
+      // Playback: one boundary per song, then the player's next song.
+      let mut played = played;
+      let mut place = 0;
+      let mut real = Vec::new();
+      let mut spent = 0;
+      for (k, uri) in list.iter().enumerate() {
+        if unplayed(&order, &played).0 == 0 {
+          played.clear();
+        }
+        let (r, p) = rolls[spent];
+        spent += 1;
+        if let Some(entry) = shuffle_pick(&order, &played, r, p) {
+          played.insert(entry);
+          place = entry;
+          real.push(L(entry));
+        }
+        let found = find_from(&order, uri, place + 1).unwrap();
+        played.insert(found);
+        place = found;
+        real.push(S(k));
+      }
+      if unplayed(&order, &played).0 == 0 {
+        played.clear();
+      }
+      let (r, p) = rolls[spent];
+      if let Some(entry) = shuffle_pick(&order, &played, r, p) {
+        real.push(L(entry));
+      }
+      assert_eq!(shown, real);
+    }
   }
 }

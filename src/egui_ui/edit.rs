@@ -316,6 +316,20 @@ pub fn optimistic(
         queue.manual = queue.manual.saturating_sub(at + 1);
       }
     }
+    Call::PlayQueueLocal { entry, uri } => {
+      // The rows before it, and it, are behind: the list is what is left after it.
+      let queue = Arc::make_mut(&mut snapshot.queue);
+      let at = queue
+        .locals
+        .iter()
+        .find(|local| local.entry == *entry && local.uri == *uri)
+        .or_else(|| queue.locals.iter().find(|local| local.uri == *uri))
+        .map(|local| local.at);
+      if let Some(at) = at {
+        queue.drain_spotify_through(at);
+        queue.manual = queue.manual.saturating_sub(at + 1);
+      }
+    }
     Call::RemoveFromPlaylist { playlist, uris, .. } => on_playlist(snapshot, playlist, |view| {
       let gone: Vec<usize> = (0..view.tracks.len())
         .filter(|&at| view.playlist_uri(at).is_some_and(|uri| uris.contains(&uri)))
@@ -707,6 +721,42 @@ mod tests {
     assert_eq!(snapshot.queue.spotify.items.len(), 19);
     assert_eq!(snapshot.queue.manual, 0);
     assert_eq!(snapshot.queue.row(native).unwrap().uri.unwrap(), uri(6));
+  }
+
+  #[test]
+  fn a_started_local_song_leaves_the_rows_before_it_and_itself_at_once() {
+    use crate::core::app::MixedNext;
+    let mut view = crate::egui_ui::demo::queue();
+    view.native.clear();
+    view.manual = 0;
+    view.spotify.items.truncate(3);
+    let next = vec![
+      MixedNext::Spotify(0),
+      MixedNext::Local {
+        entry: 4,
+        uri: "spotify:local:Band:Album:Beta:200".to_owned(),
+        file: "file:///music/beta.mp3".to_owned(),
+      },
+      MixedNext::Spotify(1),
+      MixedNext::Spotify(2),
+    ];
+    crate::egui_ui::queue_locals::lay(&mut view, next, &[]);
+    let after = view.row(2).unwrap().uri;
+    let mut snapshot = Snapshot {
+      queue: Arc::new(view),
+      ..Snapshot::default()
+    };
+    // The entry's place is a hint: the uri finds the row.
+    let call = Call::PlayQueueLocal {
+      entry: 0,
+      uri: "spotify:local:Band:Album:Beta:200".to_owned(),
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    assert_eq!(snapshot.queue.len(), 2);
+    assert_eq!(snapshot.queue.row(0).unwrap().uri, after);
+    assert!(snapshot.queue.locals.is_empty());
+    // The engine's own places are untouched: its list moves only when it is read again.
+    assert_eq!(snapshot.queue.origin, [1, 2]);
   }
 
   #[test]

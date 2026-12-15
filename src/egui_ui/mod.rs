@@ -29,6 +29,7 @@ mod pages;
 mod pagescroll;
 mod prefs;
 pub mod publish;
+mod queue_locals;
 mod remember;
 mod scroll;
 mod settings;
