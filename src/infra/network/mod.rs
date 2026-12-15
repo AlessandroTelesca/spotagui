@@ -398,6 +398,9 @@ pub enum IoEvent {
   /// Stop Soloist, then start the engine the settings name (a new engine or API key).
   #[cfg(feature = "soloist")]
   ApplyPlaybackEngine,
+  /// "Start Soloist at login" changed to the value: write or remove the systemd user unit.
+  #[cfg(feature = "soloist")]
+  SoloistAtLogin(bool),
   /// A DJ tool call that needs the live Spotify client, plus the channel to
   /// answer on.
   ///
@@ -590,7 +593,7 @@ impl Network {
     #[cfg(feature = "soloist")]
     if matches!(
       io_event,
-      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine
+      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine | IoEvent::SoloistAtLogin(_)
     ) {
       return true;
     }
@@ -683,7 +686,7 @@ impl Network {
     #[cfg(feature = "soloist")]
     if matches!(
       io_event,
-      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine
+      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine | IoEvent::SoloistAtLogin(_)
     ) {
       return true;
     }
@@ -1186,6 +1189,10 @@ impl Network {
       #[cfg(feature = "soloist")]
       IoEvent::ApplyPlaybackEngine => {
         crate::infra::soloist::startup::apply_engine(std::sync::Arc::clone(&self.app)).await;
+      }
+      #[cfg(feature = "soloist")]
+      IoEvent::SoloistAtLogin(on) => {
+        crate::infra::soloist::startup::apply_at_login(std::sync::Arc::clone(&self.app), on).await;
       }
       #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
       IoEvent::DjToolCall(payload) => {
