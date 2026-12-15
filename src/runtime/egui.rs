@@ -29,6 +29,8 @@ use tokio::sync::Mutex;
 
 #[path = "local_library.rs"]
 mod local_library;
+#[path = "mixed_read.rs"]
+mod mixed_read;
 #[path = "smart_dj.rs"]
 mod smart_dj;
 
@@ -420,6 +422,10 @@ async fn serve_until_quit(
   // The Local files list: scanned off the loop, whatever the Spotify session is doing.
   let (local_tx, mut local_rx) = tokio::sync::mpsc::unbounded_channel::<local_library::Event>();
   let mut local = local_library::Library::new(local_tx, std::env::var_os("HOME").map(Into::into));
+  // A playlist that mixes Spotify songs with local files: the order reads and the library check.
+  let (mixed_tx, mut mixed_rx) = tokio::sync::mpsc::unbounded_channel::<mixed_read::Read>();
+  let mut mixed_seen = egui_ui::local_match::Matcher::default();
+  let mut shuffle_hint: Option<(bool, Instant)> = None;
   driver.dispatch_startup(&mut *app.lock().await);
   // Nothing in the startup route loads the history the left column shows, so ask for it here;
   // the silent event does not navigate anywhere.
@@ -503,6 +509,8 @@ async fn serve_until_quit(
         }
         local.tick(app.user_config.behavior.local_music_path.as_deref());
         publisher.set_matcher(local.matcher().clone());
+        mixed_read::sync(&mut app, local.matcher(), &mut mixed_seen);
+        mixed_read::kick(&mut app, local.matcher(), &mixed_tx);
         publisher.publish(&app, now);
         local.publish(shared);
         dj.tick(&mut app, &shared.snapshot(), now);
@@ -586,6 +594,12 @@ async fn serve_until_quit(
         let app = app.lock().await;
         publisher.publish(&app, Instant::now());
       }
+      Some(read) = mixed_rx.recv() => {
+        let mut app = app.lock().await;
+        app.mixed_order_read(read.playlist, read.entries);
+        mixed_read::kick(&mut app, local.matcher(), &mixed_tx);
+        publisher.publish(&app, Instant::now());
+      }
       Some(event) = local_rx.recv() => {
         if local.on_event(event) {
           local.publish(shared);
@@ -629,6 +643,36 @@ async fn serve_until_quit(
             step,
             cap,
           );
+          // A whole-playlist Play of a playlist that may hold local songs starts through the mixed
+          // session (the first entry may be local, and the player would skip it).
+          match &action {
+            Action::SetShuffle(on) => shuffle_hint = Some((*on, Instant::now())),
+            Action::PlayContext { uri, offset: None }
+              if uri.starts_with("spotify:playlist:")
+                && app.spotify_connected
+                && app.mixed_library_ready()
+                && !app.mixed_known_without_local(uri) =>
+            {
+              let shuffle = shuffle_hint
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+                .map(|(on, _)| on);
+              app.mixed_play(crate::core::app::MixedPlay {
+                playlist: uri.clone(),
+                order: None,
+                shown: None,
+                shuffle,
+                target: crate::core::app::MixedTarget::First,
+              });
+              mixed_read::kick(&mut app, local.matcher(), &mixed_tx);
+              publisher.publish(&app, Instant::now());
+              continue;
+            }
+            Action::AddTrackToPlaylist { playlist, .. }
+            | Action::RemoveTrackFromPlaylist { playlist, .. } => {
+              app.mixed_playlist_edited(playlist);
+            }
+            _ => {}
+          }
           let edits_queue = matches!(
             action,
             Action::AddToQueue(_)
@@ -685,6 +729,7 @@ async fn serve_until_quit(
             publisher.watch_details(uri);
           }
           egui_ui::link::run_call(&mut app, call);
+          mixed_read::kick(&mut app, local.matcher(), &mixed_tx);
           publisher.publish(&app, Instant::now());
         }
         Some(Inbound::SearchPage { query, kind, offset }) => {
@@ -851,6 +896,7 @@ fn member_event(app: &mut App, shared: &Arc<egui_ui::link::Shared>, event: Membe
         shared
           .membership
           .removed(&playlist, uris.iter().map(String::as_str));
+        app.mixed_playlist_edited(&playlist);
         app.set_status_message(format!("Removed from {name}"), 4);
         let id = playlist
           .strip_prefix("spotify:playlist:")
@@ -878,7 +924,10 @@ fn member_event(app: &mut App, shared: &Arc<egui_ui::link::Shared>, event: Membe
         .find(|held| held.uri == playlist)
         .map_or_else(|| "the playlist".to_owned(), |held| held.name.clone());
       match done {
-        Ok(()) => app.set_status_message(format!("Removed from {name}"), 4),
+        Ok(()) => {
+          app.mixed_playlist_edited(&playlist);
+          app.set_status_message(format!("Removed from {name}"), 4)
+        }
         Err(e) => {
           // The window dropped the marks when it sent the removal: the playlist still holds them.
           shared

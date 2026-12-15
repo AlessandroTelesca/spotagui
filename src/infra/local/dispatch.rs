@@ -50,6 +50,13 @@ fn is_file_uri(uri: &str) -> bool {
 /// Returns `true` if the event was handled locally (and must **not** be
 /// forwarded to the Spotify network), `false` to let the normal dispatch run.
 pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
+  // A skip while a file of a mixed playlist plays follows the playlist's order across both
+  // kinds of song (a media key can dispatch it without passing the `App` transport methods).
+  if let Some(key) = mixed_key(event) {
+    if app.lock().await.mixed_transport_for_file(key) {
+      return true;
+    }
+  }
   match event {
     // Browse: scan the configured music directory and a folder's tracks.
     IoEvent::GetLocalPlaylists => {
@@ -134,6 +141,17 @@ pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     // queue), so it never reaches the Spotify context.
     IoEvent::Repeat(state) => app.lock().await.set_decoded_repeat_from_state(*state),
     _ => false,
+  }
+}
+
+/// The transport key a skip event stands for.
+fn mixed_key(event: &IoEvent) -> Option<crate::core::app::MixedTransport> {
+  use crate::core::app::MixedTransport;
+  match event {
+    IoEvent::NextTrack => Some(MixedTransport::Next),
+    IoEvent::PreviousTrack => Some(MixedTransport::Previous),
+    IoEvent::ForcePreviousTrack => Some(MixedTransport::ForcePrevious),
+    _ => None,
   }
 }
 

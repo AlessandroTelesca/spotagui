@@ -38,6 +38,7 @@ pub mod limits;
 // every item (`find_match` is the one-off form of the index), so the allow stays in every build.
 #[allow(dead_code)]
 pub mod local_entry;
+pub mod mixed_plan;
 pub mod migrations;
 pub mod onboarding;
 pub mod pagination;
