@@ -192,7 +192,7 @@ fn tracks_of(subject: &Subject) -> Vec<String> {
     subject
       .uri
       .clone()
-      .filter(|uri| uri.starts_with("spotify:track:"))
+      .filter(|uri| crate::egui_ui::model::can_join_playlist(uri))
   };
   if subject.group.is_empty() {
     one(subject).into_iter().collect()

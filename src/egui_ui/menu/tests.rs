@@ -629,3 +629,126 @@ fn a_group_plays_next_in_one_call_with_its_tracks_in_row_order_and_skips_episode
   let only_episodes = Subject::of_group(vec![member(episode()), member(episode())]);
   assert!(!labels(&entries(&only_episodes, &Place::Show)).contains(&"Play next"));
 }
+
+fn local_song(name: &str) -> TrackInfo {
+  let mut song = demo::track(name, "Someone", 3);
+  song.uri = Some(format!("file:///music/{name}.mp3"));
+  song.id = None;
+  song.album_id = None;
+  song.artist_refs = vec![ArtistRef {
+    id: None,
+    name: "Someone".into(),
+  }];
+  song.is_local = true;
+  song.image_url = crate::egui_ui::model::local_cover_key(song.uri.as_deref().unwrap());
+  song
+}
+
+#[test]
+fn a_local_song_offers_play_next_and_the_queue_and_nothing_that_cannot_work() {
+  let subject = Subject::of_track(&local_song("a"), false);
+  for place in [
+    Place::Local,
+    Place::Queue {
+      position: 0,
+      removable: true,
+    },
+    Place::History,
+    Place::Playing,
+  ] {
+    let list = labels(&entries(&subject, &place));
+    for forbidden in [
+      "Add to playlist",
+      "Add to Liked Songs",
+      "Remove from Liked Songs",
+      "Go to artist",
+      "Go to album",
+      "Track info",
+      "Show cover",
+      "Share",
+    ] {
+      assert!(
+        !list.contains(&forbidden),
+        "{place:?} offers {forbidden}: {list:?}"
+      );
+    }
+    assert!(list.contains(&"Add to queue"), "{place:?}: {list:?}");
+  }
+  let list = labels(&entries(&subject, &Place::Local));
+  assert_eq!(list, vec!["Play next", "Add to queue"]);
+}
+
+#[test]
+fn a_group_of_local_songs_offers_no_playlist_and_no_like_but_still_the_queue() {
+  let members: Vec<Member> = ["a", "b"]
+    .iter()
+    .map(|name| Member {
+      subject: Subject::of_track(&local_song(name), false),
+      position: None,
+      removable: false,
+    })
+    .collect();
+  let list = labels(&entries(&Subject::of_group(members.clone()), &Place::Local));
+  assert_eq!(list, vec!["Play next", "Add to queue"]);
+  // Mixed with a Spotify track, the playlist and like entries are about that one only.
+  let mut mixed = members;
+  mixed.push(Member {
+    subject: subject(&[("a1", "A")], Some("alb"), false),
+    position: None,
+    removable: false,
+  });
+  let list = labels(&entries(&Subject::of_group(mixed), &Place::Local));
+  assert!(list.contains(&"Add to playlist") && list.contains(&"Add to Liked Songs"));
+}
+
+#[test]
+fn nothing_adds_a_local_song_to_a_playlist_even_if_asked_to() {
+  let subject = Subject::of_track(&local_song("a"), false);
+  for act in [
+    Act::AddTo("spotify:playlist:p".into()),
+    Act::NewPlaylist,
+    Act::AddNew {
+      playlist: "spotify:playlist:p".into(),
+      uris: vec![subject.uri.clone().unwrap()],
+    },
+  ] {
+    assert_eq!(
+      run(&act, &subject, &Place::Local).commands,
+      vec![],
+      "{act:?}"
+    );
+  }
+  let group = Subject::of_group(vec![Member {
+    subject,
+    position: None,
+    removable: false,
+  }]);
+  let sent = run(&Act::NewPlaylist, &group, &Place::Local).commands;
+  assert!(matches!(
+    sent.as_slice(),
+    [Command::Act(action)] if matches!(&**action, Action::CreatePlaylist { track_uris, .. } if track_uris.is_empty())
+  ));
+}
+
+#[test]
+fn a_local_song_queues_as_a_whole_track_and_plays_next() {
+  let song = local_song("a");
+  let subject = Subject::of_track(&song, false);
+  assert_eq!(
+    run(&Act::Queue, &subject, &Place::Local).commands,
+    vec![Command::act(Action::QueueTrack(song.clone()))]
+  );
+  assert_eq!(
+    run(&Act::PlayNext, &subject, &Place::Local).commands,
+    vec![Command::Call(Call::QueueNext(vec![song]))]
+  );
+}
+
+#[test]
+fn the_one_rule_for_playlists_is_the_spotify_track_today() {
+  use crate::egui_ui::model::can_join_playlist;
+  assert!(can_join_playlist("spotify:track:abc"));
+  assert!(!can_join_playlist("file:///music/a.mp3"));
+  assert!(!can_join_playlist("spotify:local:Artist:Album:Title:180"));
+  assert!(!can_join_playlist("spotify:episode:abc"));
+}

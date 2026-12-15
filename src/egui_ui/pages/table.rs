@@ -10,7 +10,7 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::glyphs;
 use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu::{self, Place, Subject};
-use crate::egui_ui::model::TrackRow;
+use crate::egui_ui::model::{can_join_playlist, TrackRow};
 use crate::egui_ui::model::{Card, CollectionView, InfoView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::clip::{self, Keyed, Press};
@@ -270,12 +270,20 @@ pub fn remove(view: &CollectionView, index: usize) -> Option<Command> {
   }))
 }
 
-/// The Spotify track uris of the `rows` (indexes into the view), in the order given.
+/// The uris of the `rows` (indexes into the view) a copy takes, in the order given: the songs
+/// a playlist may hold (`model::can_join_playlist`, the one rule).
 fn track_uris(view: &CollectionView, rows: &[usize]) -> Vec<String> {
   rows
     .iter()
     .filter_map(|&row| view.tracks.get(row)?.uri.clone())
-    .filter(|uri| uri.starts_with("spotify:track:"))
+    .filter(|uri| can_join_playlist(uri))
+    .collect()
+}
+
+/// Every row's uri in the page's own order (a row with no uri is left out).
+pub fn uris_of(view: &CollectionView) -> Vec<String> {
+  (0..view.len())
+    .filter_map(|index| view.line(index)?.uri.map(str::to_owned))
     .collect()
 }
 
@@ -369,11 +377,16 @@ pub fn keyed(view: &CollectionView, rows: &[usize], held: &clip::Held, press: &P
   }
 }
 
-/// Whether the row's track may go to a playlist or the liked songs (a Spotify track).
+/// Whether the row's track may be liked (a Spotify track).
 fn is_spotify_track(line: &Line) -> bool {
   line
     .uri
     .is_some_and(|uri| uri.starts_with("spotify:track:"))
+}
+
+/// Whether the row's song may be added to a playlist: `model::can_join_playlist`, the one rule.
+fn may_join_playlist(line: &Line) -> bool {
+  line.uri.is_some_and(can_join_playlist)
 }
 
 /// "3:42"; "1:02:03" from an hour up.
@@ -1243,6 +1256,7 @@ pub fn menu_of(view: &CollectionView, index: usize, liked: bool) -> Option<(Subj
     },
     Kind::Album => Place::Album(view.key.clone()),
     Kind::Liked => Place::Liked,
+    Kind::Local => Place::Local,
     Kind::Artist => Place::Artist,
     Kind::Podcast => Place::Show,
   };
@@ -1324,7 +1338,7 @@ fn actions(
       out.commands.extend(queue(view, index));
       pressed = true;
     }
-    if spotify && view.kind != Kind::Podcast {
+    if may_join_playlist(line) && view.kind != Kind::Podcast {
       let button = IconButton::new(Icon::Folder, ICON, 17.0, Tone::Plain)
         .show(ui, palette, id.with("add"))
         .on_hover_text("Add to a playlist");
@@ -2394,6 +2408,41 @@ mod tests {
       editable,
       ..CollectionView::default()
     }
+  }
+
+  #[test]
+  fn keys_on_the_local_page_copy_remove_and_paste_nothing_into_a_spotify_playlist() {
+    let view = crate::egui_ui::demo::local_page();
+    let held = clip::Held::default();
+    for press in [
+      Press::Copy,
+      Press::Cut,
+      Press::Delete,
+      Press::Paste("spotify:track:aaa spotify:track:bbb".into()),
+    ] {
+      let done = keyed(&view, &[1, 2], &held, &press);
+      assert!(done.commands.is_empty(), "{press:?}: {:?}", done.commands);
+      assert_eq!(done.copy, None, "{press:?}");
+    }
+  }
+
+  #[test]
+  fn a_local_row_has_no_playlist_button_heart_or_remove_and_its_menu_is_the_local_one() {
+    let view = crate::egui_ui::demo::local_page();
+    let line = view.line(0).unwrap();
+    assert!(!may_join_playlist(&line));
+    assert!(!is_spotify_track(&line));
+    let (subject, place) = menu_of(&view, 0, false).unwrap();
+    assert_eq!(place, Place::Local);
+    assert_eq!(subject.uri.as_deref(), view.tracks[0].uri.as_deref());
+    assert_eq!(
+      line.image_url,
+      view.tracks[0].image_url.as_deref(),
+      "the row's cover is the local cover key"
+    );
+    assert!(line
+      .image_url
+      .is_some_and(|key| key.starts_with("localcover:file:///")));
   }
 
   fn removal_positions(commands: &[Command]) -> Vec<usize> {

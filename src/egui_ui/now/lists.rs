@@ -128,7 +128,7 @@ pub fn keyed(queue: &QueueView, rows: &[usize], press: &Press) -> Keyed {
     let uris: Vec<String> = rows
       .iter()
       .filter_map(|&at| queue.row(at)?.uri)
-      .filter(|uri| uri.starts_with("spotify:track:"))
+      .filter(|uri| crate::egui_ui::model::can_join_playlist(uri))
       .collect();
     (!uris.is_empty()).then_some(uris)
   };

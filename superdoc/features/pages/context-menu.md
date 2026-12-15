@@ -15,6 +15,7 @@ Spotify's row menu in Spotify's order: Add to playlist, Like, Play next, Add to 
   5. Remove from queue: `Place::Queue { removable: true }` (only what the app queued itself, i.e. the native queue; the Spotify queue is not removable).
   6. Go to artist: artists that carry an id; one is a plain line, several a submenu. Go to album: when the track has an album id, but not on that album's own page (`Place::Album(own)` hides it).
   7. Track info: opens the [Track info](track-info.md) dialog; only for a Spotify track. In group 1, after Go to album.
+  7b. A local song (`file:` uri, `Place::Local` on its own page) gets only Play next and Add to queue: Add to playlist is gated by `model::can_join_playlist` (the one rule, Spotify tracks only today), Like and Track info need a Spotify track, Go to has no ids, and "Show cover" is left out for a `localcover:` key. See [local-files](local-files.md).
   8. Share (submenu with "Copy song link" / "Copy episode link"): `share_link` builds `https://open.spotify.com/track|episode/<id>` and rejects local files and other sources.
   A divider separates group 0 (library changes) from group 1 (where to go). An empty list shows "Nothing to do with this one."
 - What each choice sends (`run`):

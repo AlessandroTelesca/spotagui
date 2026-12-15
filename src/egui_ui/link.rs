@@ -141,6 +141,9 @@ pub enum Load {
   Library,
   /// Spotify's queue, for the Queue tab (it asks when it comes into view).
   Queue,
+  /// Read the music folder again (Preferences' "Rescan", the Local files page's menu). Run by the
+  /// runtime, which owns the list; it needs no Spotify session.
+  LocalFiles,
 }
 
 impl Command {

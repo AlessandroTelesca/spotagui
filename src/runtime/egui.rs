@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::Mutex;
 
+#[path = "local_library.rs"]
+mod local_library;
 #[path = "smart_dj.rs"]
 mod smart_dj;
 
@@ -415,6 +417,9 @@ async fn serve_until_quit(
   let (dj_tx, mut dj_rx) = tokio::sync::mpsc::unbounded_channel::<smart_dj::Event>();
   let mut dj = smart_dj::Dj::new(dj_pages, dj_tx);
   dj.seed(&mut *app.lock().await);
+  // The Local files list: scanned off the loop, whatever the Spotify session is doing.
+  let (local_tx, mut local_rx) = tokio::sync::mpsc::unbounded_channel::<local_library::Event>();
+  let mut local = local_library::Library::new(local_tx, std::env::var_os("HOME").map(Into::into));
   driver.dispatch_startup(&mut *app.lock().await);
   // Nothing in the startup route loads the history the left column shows, so ask for it here;
   // the silent event does not navigate anywhere.
@@ -497,6 +502,8 @@ async fn serve_until_quit(
           request_history(&mut app);
         }
         publisher.publish(&app, now);
+        local.tick(app.user_config.behavior.local_music_path.as_deref());
+        local.publish(shared);
         dj.tick(&mut app, &shared.snapshot(), now);
         dj.publish(shared);
         // A playlist page that is open whole teaches the membership record for free.
@@ -575,6 +582,11 @@ async fn serve_until_quit(
         let app = app.lock().await;
         publisher.publish(&app, Instant::now());
       }
+      Some(event) = local_rx.recv() => {
+        if local.on_event(event) {
+          local.publish(shared);
+        }
+      }
       Some(event) = dj_rx.recv() => {
         let mut app = app.lock().await;
         dj.on_event(&mut app, event);
@@ -620,7 +632,14 @@ async fn serve_until_quit(
           if edits_queue {
             app.refresh_up_next();
           }
+          // A new music folder is picked up now, not at the next tick.
+          local.tick(app.user_config.behavior.local_music_path.as_deref());
+          local.publish(shared);
           publisher.publish(&app, Instant::now());
+        }
+        Some(Inbound::Load(Load::LocalFiles)) => {
+          local.rescan();
+          local.publish(shared);
         }
         Some(Inbound::Load(what)) => {
           let mut app = app.lock().await;
@@ -868,6 +887,8 @@ fn load(app: &mut App, what: Load) {
     return;
   }
   match what {
+    // The runtime's own list: handled in the loop, before this, with no session needed.
+    Load::LocalFiles => {}
     Load::Home => {
       app.fetch_discover();
       request_history(app);
