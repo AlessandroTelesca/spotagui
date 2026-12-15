@@ -29,13 +29,7 @@ fn the_settings_view_is_built_from_the_schema_with_options_value_and_availabilit
   let mut app = App::default();
   let view = settings_view(&app);
   assert!(view.has_soloist);
-  // The at-login row is there only where a systemd user manager runs.
-  let ids: Vec<_> = view
-    .rows
-    .iter()
-    .map(|row| row.id.as_str())
-    .filter(|id| *id != AT_LOGIN)
-    .collect();
+  let ids: Vec<_> = view.rows.iter().map(|row| row.id.as_str()).collect();
   assert_eq!(ids, vec![ENGINE, PATH, KEY, QUALITY, BITRATE]);
   let engine = view.row(ENGINE).unwrap();
   assert_eq!(engine.name, "Playback Engine");
@@ -53,11 +47,9 @@ fn the_settings_view_is_built_from_the_schema_with_options_value_and_availabilit
   let bitrate = view.row(BITRATE).unwrap();
   assert!(matches!(&bitrate.value, RowValue::Choice { options, .. } if options.len() == 3));
   // Every Soloist row needs a Spotify session: off with the engine's hint until there is one.
-  // (The at-login row needs none.)
   assert!(view
     .rows
     .iter()
-    .filter(|row| row.id != AT_LOGIN)
     .all(|row| !row.enabled && row.hint.is_some()));
   assert_eq!(
     view.row(PATH).unwrap().button.as_ref().unwrap().label,

@@ -219,7 +219,6 @@ pub struct InfraStatusStrings {
   pub soloist_key_restarting: &'static str,
   pub soloist_key_env_wins: &'static str,
   pub soloist_key_save_failed: &'static str,
-  pub soloist_service_failed: &'static str,
   pub native_recovery_dropped: &'static str,
   pub native_recovery_failed: &'static str,
   pub native_lost_recovering: &'static str,
@@ -361,9 +360,6 @@ impl InfraStatusStrings {
   }
   pub fn soloist_download_failed(&self, error: &str) -> String {
     super::format_template(self.soloist_download_failed, &[("error", error)])
-  }
-  pub fn soloist_service_failed(&self, error: &str) -> String {
-    super::format_template(self.soloist_service_failed, &[("error", error)])
   }
   pub fn soloist_key_save_failed(&self, error: &str) -> String {
     super::format_template(self.soloist_key_save_failed, &[("error", error)])
@@ -1120,7 +1116,6 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   soloist_key_restarting: "Soloist API key saved; restarting Soloist with it.",
   soloist_key_env_wins: "Soloist API key saved, but SPOTATUI_SOLOIST_API_KEY is set and wins over it.",
   soloist_key_save_failed: "Could not save the Soloist API key: {error}",
-  soloist_service_failed: "Could not set up Soloist at login: {error}",
   native_recovery_dropped: "Native recovery failed; playback request dropped: {error}",
   native_recovery_failed: "Native recovery failed: {error}",
   native_lost_recovering: "Native streaming connection lost; attempting recovery.",
@@ -1516,7 +1511,6 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   soloist_key_missing: "Soloist 需要 API 密钥。请在设置的“Soloist API 密钥”中选择“获取密钥”，然后填入密钥（保存在 {path}）。",
   soloist_key_restarting: "Soloist API 密钥已保存，正在用它重启 Soloist。",
   soloist_key_save_failed: "无法保存 Soloist API 密钥：{error}",
-  soloist_service_failed: "无法设置登录时启动 Soloist：{error}",
   soloist_key_saved: "Soloist API 密钥已保存。",
   soloist_lossy_hint: "Soloist 正在播放 {quality}。如需无损，请在 Spotify 手机版的设备菜单中选择 spotatui 并设为无损。",
   soloist_missing: "在 {path} 找不到 Soloist。请在设置的“Soloist 路径”中选择“从 Spotify 下载”。",
@@ -1842,7 +1836,6 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   soloist_key_missing: "Soloist 需要 API 金鑰。請在設定的「Soloist API 金鑰」中選擇「取得金鑰」，然後填入金鑰（儲存在 {path}）。",
   soloist_key_restarting: "Soloist API 金鑰已儲存，正在用它重新啟動 Soloist。",
   soloist_key_save_failed: "無法儲存 Soloist API 金鑰：{error}",
-  soloist_service_failed: "無法設定登入時啟動 Soloist：{error}",
   soloist_key_saved: "Soloist API 金鑰已儲存。",
   soloist_lossy_hint: "Soloist 正在播放 {quality}。如需無損，請在 Spotify 手機版的裝置選單中選擇 spotatui 並設為無損。",
   soloist_missing: "在 {path} 找不到 Soloist。請在設定的「Soloist 路徑」中選擇「從 Spotify 下載」。",

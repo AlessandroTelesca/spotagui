@@ -842,7 +842,6 @@ pub struct BehaviorConfigString {
   pub playback_engine: Option<PlaybackEngine>,
   pub soloist_path: Option<String>,
   pub soloist_audio_quality: Option<SoloistQuality>,
-  pub soloist_at_login: Option<bool>,
   pub qobuz_quality: Option<u8>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub radio_stations: Option<Vec<RadioStationConfig>>,
@@ -1062,8 +1061,6 @@ pub struct BehaviorConfig {
   /// Path to the Soloist binary the user downloaded from Spotify.
   pub soloist_path: Option<String>,
   pub soloist_audio_quality: SoloistQuality,
-  /// Start Soloist at login through a systemd user service (Linux, feature `soloist`).
-  pub soloist_at_login: bool,
   /// Qobuz stream quality: 5 (MP3 320), 6 (FLAC 16/44.1), 7 (FLAC 24/96),
   /// 27 (FLAC 24/192). Default 6.
   pub qobuz_quality: u8,
@@ -1552,7 +1549,6 @@ impl UserConfig {
         playback_engine: PlaybackEngine::Librespot,
         soloist_path: None,
         soloist_audio_quality: SoloistQuality::Lossless,
-        soloist_at_login: false,
         qobuz_quality: QOBUZ_QUALITY_DEFAULT,
         radio_stations: Vec::new(),
         // --- Phase 2: icons / glyphs / labels (defaults = today's glyphs) ---
@@ -2178,9 +2174,6 @@ impl UserConfig {
     if let Some(quality) = behavior_config.soloist_audio_quality {
       self.behavior.soloist_audio_quality = quality;
     }
-    if let Some(at_login) = behavior_config.soloist_at_login {
-      self.behavior.soloist_at_login = at_login;
-    }
     if let Some(qobuz_quality) = behavior_config.qobuz_quality {
       self.behavior.qobuz_quality = qobuz_quality_or_default(qobuz_quality);
     }
@@ -2643,7 +2636,6 @@ impl UserConfig {
       playback_engine: Some(self.behavior.playback_engine),
       soloist_path: self.behavior.soloist_path.clone(),
       soloist_audio_quality: Some(self.behavior.soloist_audio_quality),
-      soloist_at_login: Some(self.behavior.soloist_at_login),
       qobuz_quality: Some(self.behavior.qobuz_quality),
       radio_stations: if self.behavior.radio_stations.is_empty() {
         None

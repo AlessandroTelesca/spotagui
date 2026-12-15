@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use super::{auth, service, supervisor, Notice};
+use super::{auth, supervisor, Notice};
 use crate::core::app::App;
 use crate::core::user_config::{BehaviorConfig, StartupBehavior};
 
@@ -16,7 +16,6 @@ pub(crate) struct SoloistStart {
   pub initial_volume: u8,
   pub startup_behavior: Option<StartupBehavior>,
   pub startup_shuffle: bool,
-  pub at_login: bool,
 }
 
 impl SoloistStart {
@@ -26,7 +25,6 @@ impl SoloistStart {
     startup_behavior: Option<StartupBehavior>,
     startup_shuffle: bool,
   ) -> Self {
-    service::set_enabled(behavior.soloist_at_login);
     Self {
       soloist_path: behavior.soloist_path.clone(),
       device_name: behavior.streaming_device_name.clone(),
@@ -35,7 +33,6 @@ impl SoloistStart {
       initial_volume,
       startup_behavior,
       startup_shuffle,
-      at_login: behavior.soloist_at_login,
     }
   }
 }
@@ -82,9 +79,6 @@ pub(crate) fn deferred_soloist_startup(app: Arc<Mutex<App>>, start: SoloistStart
         .soloist_failed(Some(Notice::StartFailed("no state directory".to_string())));
       return;
     };
-    if start.at_login {
-      refresh_unit();
-    }
     supervisor::start(
       app,
       supervisor::Config {
@@ -98,60 +92,7 @@ pub(crate) fn deferred_soloist_startup(app: Arc<Mutex<App>>, start: SoloistStart
         initial_volume: start.initial_volume,
         startup_behavior: start.startup_behavior,
         startup_shuffle: start.startup_shuffle,
-        systemctl: service::Systemctl::default(),
-        at_login: None,
       },
     );
   });
-}
-
-/// With the setting on, bring the unit in line with this binary (it may have moved).
-fn refresh_unit() {
-  let (Some(dir), Ok(exe)) = (service::unit_dir(), std::env::current_exe()) else {
-    return;
-  };
-  if !service::available() {
-    return;
-  }
-  tokio::task::spawn_blocking(move || {
-    if let Err(error) = service::Systemctl::default().refresh(&dir, &exe) {
-      log::warn!("soloist service: could not refresh the unit: {error}");
-    }
-  });
-}
-
-/// "Start Soloist at login" changed (an `IoEvent`): write and enable the unit, or stop, disable
-/// and remove it. A failure turns the setting back off with an error message.
-pub(crate) async fn apply_at_login(app: Arc<Mutex<App>>, on: bool) {
-  let (Some(dir), Ok(exe)) = (service::unit_dir(), std::env::current_exe()) else {
-    app
-      .lock()
-      .await
-      .soloist_at_login_failed("no config folder or program path");
-    return;
-  };
-  let ctl = service::Systemctl::default();
-  let result = if on {
-    service::off_thread(move || ctl.enable(&dir, &exe)).await
-  } else {
-    // Attached, the restart stops the unit's Soloist (and is the hand-over below); the unit is
-    // disabled after it.
-    let was_attached = supervisor::attached();
-    if was_attached && !supervisor::stop_for_restart(std::time::Duration::from_secs(5)).await {
-      log::warn!("soloist service: the supervisor did not stop");
-    }
-    let result = service::off_thread(move || ctl.disable(&dir)).await;
-    if was_attached {
-      let start = app.lock().await.soloist_start_now();
-      if let Some(start) = start {
-        deferred_soloist_startup(Arc::clone(&app), start);
-      }
-    }
-    result
-  };
-  match result {
-    Some(Err(error)) if on => app.lock().await.soloist_at_login_failed(&error),
-    Some(Err(error)) => log::warn!("soloist service: {error}"),
-    _ => {}
-  }
 }

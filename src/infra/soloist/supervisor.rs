@@ -21,12 +21,10 @@ use super::link::{QueuedCommand, SoloistLink, StreamQuality, VolumeGate};
 use super::logline::{self, LogEvent};
 use super::process::{self, Exit, SpawnFailure, SpawnPlan};
 use super::protocol::{self, Command, Event, Status};
-use super::service::{self, Systemctl, UnitState};
 use super::{prefs, Notice};
 use crate::core::app::App;
 use crate::core::user_config::StartupBehavior;
 
-#[derive(Clone)]
 pub struct Config {
   pub path: PathBuf,
   pub device_name: String,
@@ -38,23 +36,10 @@ pub struct Config {
   pub initial_volume: u8,
   pub startup_behavior: Option<StartupBehavior>,
   pub startup_shuffle: bool,
-  /// The program that runs `systemctl` (injected by tests).
-  pub systemctl: Systemctl,
-  /// The "Start Soloist at login" setting for this run; `None` reads the live setting.
-  pub at_login: Option<bool>,
 }
-
-/// What this process holds of Soloist: nothing, a child it spawned, or the service's Soloist.
-const MODE_NONE: u8 = 0;
-const MODE_OWN: u8 = 1;
-const MODE_ATTACHED: u8 = 2;
 
 #[derive(Default)]
 struct Shared {
-  /// Set by a run, read by `stop`/`stop_for_restart`; kept after the run ends until one of them
-  /// has used it.
-  mode: std::sync::atomic::AtomicU8,
-  ctl: StdMutex<Systemctl>,
   shutting_down: AtomicBool,
   running: AtomicBool,
   stop: Notify,
@@ -83,10 +68,6 @@ const CHILD_PID: &str = ".spotatui-child.pid";
 const STALE_FILES: [&str; 3] = ["ws.addr", "ws.port", "soloist.pid"];
 const START_BUDGET: Duration = Duration::from_secs(20);
 const OFFLINE_AFTER: Duration = Duration::from_secs(15);
-/// How long an attached window waits for the WebSocket to report the login before it takes it
-/// from the service's events.
-const SYNTH_AFTER: Duration = Duration::from_secs(2);
-const SYNTHETIC_AUTH: &str = r#"{"type":"auth_state","logged_in":true,"is_active":false}"#;
 #[cfg(windows)]
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -113,11 +94,6 @@ fn clear_stale_stop(shared: &Shared) {
   let _ = futures::FutureExt::now_or_never(shared.stop.notified());
 }
 
-/// The supervisor drives the service's Soloist, not a child of its own.
-pub fn attached() -> bool {
-  shared().mode.load(Ordering::SeqCst) == MODE_ATTACHED
-}
-
 /// A supervisor runs: it starts, watches or restarts Soloist.
 pub fn running() -> bool {
   shared().running.load(Ordering::SeqCst)
@@ -135,16 +111,9 @@ fn shutdown_commands(is_active: bool, status: Status) -> Vec<Command> {
   }
 }
 
-/// Release playback if Soloist owns it, and stop the child, waiting at most `timeout`. This is
-/// the window closing: the service's Soloist is left running, and a child the window spawned
-/// is replaced by the service when the setting is on.
+/// Release playback if Soloist owns it, and stop the child, waiting at most `timeout`.
 pub async fn stop(timeout: Duration) {
-  stop_with(shared(), timeout, Some(service::enabled())).await;
-}
-
-/// `handover`: at a window close, whether the setting is on (a child of ours then gives way to
-/// the service); `None` for a restart.
-async fn stop_with(shared: &Shared, timeout: Duration, handover: Option<bool>) {
+  let shared = shared();
   shared.shutting_down.store(true, Ordering::SeqCst);
   let link = shared.link.lock().ok().and_then(|link| link.clone());
   if let Some(link) = link {
@@ -159,34 +128,12 @@ async fn stop_with(shared: &Shared, timeout: Duration, handover: Option<bool>) {
   if let Some(done) = done {
     let _ = tokio::time::timeout(timeout, done).await;
   }
-  let had_own_child = shared.mode.load(Ordering::SeqCst) == MODE_OWN;
-  if handover.is_some_and(|on| service::start_unit_at_close(had_own_child, on)) {
-    unit_call(shared, Systemctl::start_no_block).await;
-  }
-}
-
-/// A systemctl call off the async threads; failures are logged, never fatal.
-async fn unit_call(shared: &Shared, call: fn(&Systemctl) -> Result<(), String>) {
-  let ctl = shared.ctl.lock().map(|ctl| ctl.clone()).unwrap_or_default();
-  if let Some(Err(error)) = service::off_thread(move || call(&ctl)).await {
-    warn!("soloist service: {error}");
-  }
 }
 
 /// `stop`, after which `start` works again; true when no supervisor runs any more.
 pub async fn stop_for_restart(timeout: Duration) -> bool {
-  stop_for_restart_with(shared(), timeout).await
-}
-
-/// Attached, the restart also stops the unit: the service's Soloist is the one to replace.
-async fn stop_for_restart_with(shared: &Shared, timeout: Duration) -> bool {
-  let was_attached = shared.mode.load(Ordering::SeqCst) == MODE_ATTACHED;
-  stop_with(shared, timeout, None).await;
-  if was_attached {
-    unit_call(shared, Systemctl::stop).await;
-  }
-  shared.mode.store(MODE_NONE, Ordering::SeqCst);
-  shared.shutting_down.store(false, Ordering::SeqCst);
+  stop(timeout).await;
+  shared().shutting_down.store(false, Ordering::SeqCst);
   !running()
 }
 
@@ -201,9 +148,6 @@ async fn notify(app: &Arc<Mutex<App>>, notice: Notice) {
 }
 
 async fn supervise(app: &Arc<Mutex<App>>, config: &Config, shared: &Shared) {
-  if let Ok(mut ctl) = shared.ctl.lock() {
-    *ctl = config.systemctl.clone();
-  }
   let mut exits = Vec::new();
   let mut retried_dir = false;
   let mut reactivate = false;
@@ -263,7 +207,7 @@ async fn supervise(app: &Arc<Mutex<App>>, config: &Config, shared: &Shared) {
 /// Gives Soloist the API key through its `setup-api-key` command (the key goes to its stdin), so
 /// the run needs no `-k` and the key never shows in the process list. False when that fails (an
 /// older build without the command, a timeout): the run then passes `-k` as before.
-pub(super) async fn store_key(config: &Config) -> bool {
+async fn store_key(config: &Config) -> bool {
   use tokio::io::AsyncWriteExt;
   let mut command = quiet_command(&config.path);
   command
@@ -285,7 +229,7 @@ pub(super) async fn store_key(config: &Config) -> bool {
   }
 }
 
-pub(super) fn spawn(config: &Config, key_stored: bool) -> std::io::Result<Child> {
+fn spawn(config: &Config, key_stored: bool) -> std::io::Result<Child> {
   let mut command = quiet_command(&config.path);
   command
     .args(process::args(&SpawnPlan {
@@ -394,7 +338,7 @@ fn read_pid(path: &Path) -> Option<u32> {
   std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-pub(super) fn remove_stale(data_dir: &Path) {
+fn remove_stale(data_dir: &Path) {
   for file in STALE_FILES {
     let _ = std::fs::remove_file(data_dir.join(file));
   }
@@ -411,20 +355,6 @@ fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> ProcessCommand {
   command
 }
 
-/// The pid `soloist ctl status` reports for this data dir, while a Soloist runs there.
-pub(super) async fn ctl_pid(config: &Config) -> Option<u32> {
-  let mut status = quiet_command(&config.path);
-  status
-    .args(["ctl", "status", "-D"])
-    .arg(&config.data_dir)
-    .stdout(Stdio::piped());
-  tokio::time::timeout(Duration::from_secs(3), status.output())
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .and_then(|output| process::parse_ctl_status(&String::from_utf8_lossy(&output.stdout)))
-}
-
 /// Stop a Soloist that spotatui spawned and lost (a hard kill), when it still runs.
 async fn clear_orphan(config: &Config) {
   let (Some(ours), Some(theirs)) = (
@@ -436,7 +366,17 @@ async fn clear_orphan(config: &Config) {
   if ours != theirs {
     return;
   }
-  if ctl_pid(config).await != Some(ours) {
+  let mut status = quiet_command(&config.path);
+  status
+    .args(["ctl", "status", "-D"])
+    .arg(&config.data_dir)
+    .stdout(Stdio::piped());
+  let running = tokio::time::timeout(Duration::from_secs(3), status.output())
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|output| process::parse_ctl_status(&String::from_utf8_lossy(&output.stdout)));
+  if running != Some(ours) {
     return;
   }
   warn!("soloist: stopping an orphaned child (pid {ours})");
@@ -457,11 +397,6 @@ async fn clear_orphan(config: &Config) {
   tokio::time::sleep(Duration::from_secs(2)).await;
 }
 
-#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
-pub(super) async fn terminate_child(child: &mut Child) {
-  terminate(child).await;
-}
-
 /// SIGTERM first where spotatui can send it, then a hard kill.
 async fn terminate(child: &mut Child) {
   #[cfg(target_os = "linux")]
@@ -478,27 +413,6 @@ async fn terminate(child: &mut Child) {
     }
   }
   let _ = child.kill().await;
-}
-
-/// What the first login of a run may do to the playback it finds.
-#[derive(Debug, PartialEq, Eq)]
-struct AttachStartup {
-  /// Send the saved volume (capped).
-  volume: bool,
-  /// Run the configured startup play or pause.
-  behavior: bool,
-}
-
-/// An own child starts silent, so it gets both. The service's Soloist may be playing (a phone
-/// uses it): then its state stands. With no state from its WebSocket (`synthetic` login) nothing
-/// is known about it, so nothing is changed.
-fn attach_startup(attached: bool, synthetic: bool, playing: bool) -> AttachStartup {
-  let touch = !attached || (!synthetic && !playing);
-  AttachStartup {
-    // An own child already started at the saved volume (`-i`).
-    volume: attached && touch,
-    behavior: touch,
-  }
 }
 
 #[derive(Default)]
@@ -519,9 +433,9 @@ impl Seen {
     }
   }
 
-  fn exit(&self, code: Option<i32>, shared: &Shared) -> Exit {
+  fn exit(&self, status: std::io::Result<std::process::ExitStatus>, shared: &Shared) -> Exit {
     process::classify_exit(
-      code,
+      status.ok().and_then(|status| status.code()),
       shared.shutting_down.load(Ordering::SeqCst),
       self.another_session,
       self.expired,
@@ -594,129 +508,6 @@ fn seed_new_accounts(
   Some(fresh.iter().any(|user| !before.contains(user)))
 }
 
-/// What the event loop watches: a child this process spawned, or the service's Soloist.
-enum Proc {
-  Own(Child),
-  Attached(u32),
-}
-
-impl Proc {
-  /// Resolves when the process is gone: its exit code when it is our child.
-  async fn wait(&mut self) -> Option<i32> {
-    match self {
-      Proc::Own(child) => child.wait().await.ok().and_then(|status| status.code()),
-      Proc::Attached(pid) => {
-        while service::pid_alive(*pid) {
-          tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        None
-      }
-    }
-  }
-
-  /// Stop it: our child ends; the service's Soloist is stopped through its unit.
-  async fn terminate(&mut self, shared: &Shared) {
-    match self {
-      Proc::Own(child) => terminate(child).await,
-      Proc::Attached(_) => unit_call(shared, Systemctl::stop).await,
-    }
-  }
-
-  /// The window stops: our child ends, the service's Soloist stays.
-  async fn release(&mut self) {
-    if let Proc::Own(child) = self {
-      terminate(child).await;
-    }
-  }
-}
-
-/// The service's Soloist: pid, device id and WebSocket port.
-struct Target {
-  pid: u32,
-  device_id: String,
-  port: u16,
-}
-
-async fn find_target(config: &Config) -> Option<Target> {
-  let pid = ctl_pid(config).await?;
-  let (Some(device_id), Some(port)) = id_and_port_from_files(&config.data_dir, Some(pid)) else {
-    return None;
-  };
-  Some(Target {
-    pid,
-    device_id,
-    port,
-  })
-}
-
-enum Plan {
-  Attach(Target),
-  Spawn,
-  Stopped,
-}
-
-/// Decide between attaching to the service's Soloist and spawning our own (`service::decide`).
-async fn plan_attach(config: &Config, shared: &Shared) -> Plan {
-  let started = Instant::now();
-  loop {
-    let target = find_target(config).await;
-    let ctl = config.systemctl.clone();
-    let unit = service::off_thread(move || ctl.state())
-      .await
-      .unwrap_or(UnitState::Inactive);
-    match service::decide(
-      true,
-      target.is_some(),
-      unit,
-      started.elapsed(),
-      service::ATTACH_BUDGET,
-    ) {
-      service::Step::Attach => match target {
-        Some(target) => return Plan::Attach(target),
-        None => return Plan::Spawn,
-      },
-      service::Step::Wait => {
-        tokio::select! {
-          _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-          _ = shared.stop.notified() => return Plan::Stopped,
-        }
-      }
-      service::Step::Spawn { stop_unit } => {
-        if stop_unit {
-          unit_call(shared, Systemctl::stop).await;
-        }
-        return Plan::Spawn;
-      }
-    }
-  }
-}
-
-/// Feed the service's events file into `tx`: what it holds now, then what it gets. Returns
-/// whether the replayed events say the service is logged in.
-fn follow_events(data_dir: &Path, tx: UnboundedSender<LogEvent>) -> bool {
-  let path = data_dir.join(service::EVENTS_FILE);
-  let (text, mut offset) = service::read_new(&path, 0);
-  let events = service::parse_events(&text);
-  let logged_in = service::logged_in_by_events(&events);
-  for event in service::replay(events) {
-    let _ = tx.send(event);
-  }
-  tokio::spawn(async move {
-    loop {
-      tokio::time::sleep(Duration::from_millis(500)).await;
-      if tx.is_closed() {
-        break;
-      }
-      let (text, next) = service::read_new(&path, offset);
-      offset = next;
-      for event in service::parse_events(&text) {
-        let _ = tx.send(event);
-      }
-    }
-  });
-  logged_in
-}
-
 async fn run_once(
   app: &Arc<Mutex<App>>,
   config: &Config,
@@ -729,46 +520,6 @@ async fn run_once(
   {
     return Outcome::Fatal(Notice::StartFailed(error.to_string()));
   }
-  if config.at_login.unwrap_or_else(service::enabled) {
-    match plan_attach(config, shared).await {
-      Plan::Stopped => return Outcome::Exited(Exit::Stopped),
-      Plan::Attach(target) => {
-        if let Some(socket) = connect(target.port).await {
-          shared.mode.store(MODE_ATTACHED, Ordering::SeqCst);
-          CHILD.store(target.pid, Ordering::Relaxed);
-          info!(
-            "soloist: attached to the service's Soloist (pid {})",
-            target.pid
-          );
-          let users_before = prefs::user_dirs(&config.data_dir);
-          let (log_tx, log_rx) = mpsc::unbounded_channel();
-          let logged_in = follow_events(&config.data_dir, log_tx);
-          let run = Run {
-            app,
-            config,
-            shared,
-            reactivate,
-            users_before,
-            attached: Some(logged_in),
-          };
-          return drive(
-            run,
-            first_login,
-            Proc::Attached(target.pid),
-            Seen::default(),
-            target.device_id,
-            socket,
-            log_rx,
-          )
-          .await;
-        }
-        // The service's Soloist does not answer: replace it with our own.
-        unit_call(shared, Systemctl::stop).await;
-      }
-      Plan::Spawn => {}
-    }
-  }
-
   clear_orphan(config).await;
   remove_stale(&config.data_dir);
   match prefs::write_quality(&config.data_dir, config.quality, config.normalize) {
@@ -794,7 +545,6 @@ async fn run_once(
   #[cfg(windows)]
   let _job = job::Job::contain(&child);
   let pid = child.id();
-  shared.mode.store(MODE_OWN, Ordering::SeqCst);
   CHILD.store(pid.unwrap_or(0), Ordering::Relaxed);
   if let Some(pid) = pid {
     let _ = std::fs::write(config.data_dir.join(CHILD_PID), pid.to_string());
@@ -828,7 +578,7 @@ async fn run_once(
         }
         None => break,
       },
-      code = wait_code(&mut child) => return Outcome::Exited(seen.exit(code, shared)),
+      status = child.wait() => return Outcome::Exited(seen.exit(status, shared)),
       _ = tokio::time::sleep_until(deadline) => break,
       _ = shared.stop.notified() => {
         terminate(&mut child).await;
@@ -849,62 +599,6 @@ async fn run_once(
     return Outcome::Fatal(Notice::NoWebSocket);
   };
   info!("soloist: running, WebSocket on port {port}");
-  let run = Run {
-    app,
-    config,
-    shared,
-    reactivate,
-    users_before,
-    attached: None,
-  };
-  drive(
-    run,
-    first_login,
-    Proc::Own(child),
-    seen,
-    device_id,
-    socket,
-    log_rx,
-  )
-  .await
-}
-
-async fn wait_code(child: &mut Child) -> Option<i32> {
-  child.wait().await.ok().and_then(|status| status.code())
-}
-
-/// What `drive` needs besides the process and its channels. `attached` is `None` for our own
-/// child, else whether the service's events say it is logged in already.
-struct Run<'a> {
-  app: &'a Arc<Mutex<App>>,
-  config: &'a Config,
-  shared: &'a Shared,
-  reactivate: bool,
-  users_before: BTreeSet<String>,
-  attached: Option<bool>,
-}
-
-/// The event loop both a spawned child and the service's Soloist run under: install the link,
-/// then bridge log events and WebSocket events to the App until the process ends.
-async fn drive(
-  run: Run<'_>,
-  first_login: &mut bool,
-  mut proc: Proc,
-  mut seen: Seen,
-  device_id: String,
-  socket: tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-  >,
-  mut log_rx: UnboundedReceiver<LogEvent>,
-) -> Outcome {
-  let Run {
-    app,
-    config,
-    shared,
-    reactivate,
-    users_before,
-    attached,
-  } = run;
   let (sink, mut stream) = socket.split();
   let (command_tx, command_rx) = mpsc::unbounded_channel();
   let link = Arc::new(SoloistLink::new(device_id, command_tx));
@@ -917,12 +611,6 @@ async fn drive(
     link.send(Command::Activate);
   }
 
-  // Attached: the WebSocket may say nothing to a late client. If the service's events say it is
-  // logged in and no Auth/State came within this time, the login is taken from the events.
-  let mut synth_pending = attached.is_some();
-  // The first login's startup waits for the first playback state of an attached Soloist.
-  let mut startup_due = false;
-  let synth_at = tokio::time::Instant::now() + SYNTH_AFTER;
   let mut quality = PendingQuality::default();
   let mut log_open = true;
   let mut seed_restart = false;
@@ -931,7 +619,7 @@ async fn drive(
   let offline_at = tokio::time::Instant::now() + OFFLINE_AFTER;
   let mut offline_pending = !users_before.is_empty();
   let outcome = loop {
-    let (text, synthetic) = tokio::select! {
+    tokio::select! {
       event = log_rx.recv(), if log_open => {
         let Some(event) = event else {
           log_open = false;
@@ -965,88 +653,62 @@ async fn drive(
           }
           _ => {}
         }
-        continue;
       }
       message = stream.next() => match message {
-        Some(Ok(Message::Text(text))) => (text.to_string(), false),
-        Some(Ok(_)) => continue,
+        Some(Ok(Message::Text(text))) => {
+          let Some(event) = protocol::parse_event(&text) else {
+            continue;
+          };
+          if let Event::Error(message) = &event {
+            debug!("soloist: command refused: {message}");
+          }
+          let logged_in = matches!(event, Event::Auth { logged_in: true, .. } | Event::State(_));
+          app.lock().await.apply_soloist_event(&link, &event);
+          if logged_in && !seen.logged_in {
+            seen.logged_in = true;
+            offline_pending = false;
+            seed_watch = true;
+            if std::mem::take(first_login) {
+              app
+                .lock()
+                .await
+                .soloist_logged_in(config.startup_behavior, config.startup_shuffle);
+            }
+          }
+          if seed_watch {
+            if let Some(restart) = seed_new_accounts(
+              &config.data_dir,
+              config.quality,
+              config.normalize,
+              &users_before,
+            ) {
+              seed_watch = false;
+              seed_restart = restart;
+            }
+          }
+          let snapshot = link.snapshot();
+          if seed_restart && !snapshot.status.is_playing() {
+            notify(app, Notice::RestartingForQuality).await;
+            terminate(&mut child).await;
+            break Outcome::Restart { reactivate: snapshot.is_active };
+          }
+        }
+        Some(Ok(_)) => {}
         Some(Err(_)) | None => {
           warn!("soloist: the WebSocket closed");
-          proc.terminate(shared).await;
+          terminate(&mut child).await;
           break Outcome::Exited(Exit::Crashed(None));
         }
       },
-      code = proc.wait() => break Outcome::Exited(seen.exit(code, shared)),
+      status = child.wait() => break Outcome::Exited(seen.exit(status, shared)),
       _ = tokio::time::sleep_until(offline_at), if offline_pending => {
         offline_pending = false;
         notify(app, Notice::Offline).await;
-        continue;
-      }
-      _ = tokio::time::sleep_until(synth_at), if synth_pending => {
-        synth_pending = false;
-        let events_say_in = attached == Some(true) && !seen.logged_in;
-        if !events_say_in && !startup_due {
-          continue;
-        }
-        (SYNTHETIC_AUTH.to_string(), true)
       }
       _ = shared.stop.notified() => {
-        proc.release().await;
+        terminate(&mut child).await;
         break Outcome::Exited(Exit::Stopped);
       }
-    };
-    let Some(event) = protocol::parse_event(&text) else {
-      continue;
-    };
-    if let Event::Error(message) = &event {
-      debug!("soloist: command refused: {message}");
-    }
-    let logged_in = matches!(
-      event,
-      Event::Auth {
-        logged_in: true,
-        ..
-      } | Event::State(_)
-    );
-    app.lock().await.apply_soloist_event(&link, &event);
-    if logged_in && !seen.logged_in {
-      seen.logged_in = true;
-      offline_pending = false;
-      seed_watch = true;
-      startup_due = std::mem::take(first_login);
-    }
-    // An attached Soloist's own state decides what the startup may touch, so it waits for the
-    // first state (or the synthetic login, which then touches nothing).
-    if startup_due && (attached.is_none() || synthetic || matches!(event, Event::State(_))) {
-      startup_due = false;
-      let snapshot = link.snapshot();
-      let startup = attach_startup(attached.is_some(), synthetic, snapshot.status.is_playing());
-      if startup.volume {
-        link.set_volume(super::stream_gain::start_volume(config.initial_volume));
-      }
-      app.lock().await.soloist_logged_in(
-        config.startup_behavior.filter(|_| startup.behavior),
-        config.startup_shuffle,
-      );
-    }
-    if seed_watch {
-      if let Some(restart) = seed_new_accounts(
-        &config.data_dir,
-        config.quality,
-        config.normalize,
-        &users_before,
-      ) {
-        seed_watch = false;
-        seed_restart = restart;
-      }
-    }
-    let snapshot = link.snapshot();
-    if seed_restart && !snapshot.status.is_playing() {
-      notify(app, Notice::RestartingForQuality).await;
-      proc.terminate(shared).await;
-      break Outcome::Restart {
-        reactivate: snapshot.is_active,
-      };
     }
   };
   writer.abort();
@@ -1054,11 +716,8 @@ async fn drive(
     *slot = None;
   }
   app.lock().await.uninstall_soloist_link(&link);
-  // The service's Soloist keeps its files: they are what the next attach reads.
-  if attached.is_none() {
-    let _ = std::fs::remove_file(config.data_dir.join(CHILD_PID));
-    remove_stale(&config.data_dir);
-  }
+  let _ = std::fs::remove_file(config.data_dir.join(CHILD_PID));
+  remove_stale(&config.data_dir);
   outcome
 }
 
@@ -1110,10 +769,6 @@ mod job {
     }
   }
 }
-
-#[cfg(test)]
-#[path = "attach_tests.rs"]
-mod attach_tests;
 
 #[cfg(test)]
 mod tests {

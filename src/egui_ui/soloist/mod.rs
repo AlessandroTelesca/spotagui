@@ -18,7 +18,6 @@ pub const PATH: &str = "behavior.soloist_path";
 pub const KEY: &str = "behavior.soloist_api_key";
 pub const QUALITY: &str = "behavior.soloist_audio_quality";
 pub const BITRATE: &str = "behavior.streaming_bitrate";
-pub const AT_LOGIN: &str = "behavior.soloist_at_login";
 
 /// The widest the panel's column gets.
 const COLUMN: f32 = 640.0;
@@ -181,7 +180,6 @@ pub fn show(ui: &mut Ui, view: &Snapshot, palette: &Palette, state: &mut State) 
     }
     engine_section(ui, palette, settings, &mut commands);
     player_section(ui, palette, settings, &view.status, &mut commands);
-    login_section(ui, palette, settings, &mut commands);
     key_section(ui, palette, settings, state, &mut commands);
     pairing_section(ui, palette, settings);
     quality_section(ui, palette, settings, &mut commands);
@@ -332,35 +330,6 @@ fn player_section(
         if button.busy {
           prefs::busy(ui, palette, 16.0);
         }
-      }
-    },
-  );
-}
-
-/// "Start Soloist at login": a switch, only where the engine offers the row (a systemd user
-/// manager runs).
-fn login_section(
-  ui: &mut Ui,
-  palette: &Palette,
-  settings: &SettingsView,
-  commands: &mut Vec<Command>,
-) {
-  let Some(row) = settings.row(AT_LOGIN) else {
-    return;
-  };
-  let on = matches!(row.value, RowValue::Bool(true));
-  prefs::row(
-    ui,
-    palette,
-    &row.name,
-    &row.description,
-    &hint_note(row),
-    40.0,
-    |ui| {
-      if let Some(next) =
-        prefs::switch(ui, palette, on, row.enabled, Id::unique(("login", &row.id)))
-      {
-        commands.push(super::prefs::set_bool(&row.id, next));
       }
     },
   );

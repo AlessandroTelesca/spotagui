@@ -1089,10 +1089,9 @@ fn engine_of(
 }
 
 /// The rows the Soloist setup shows, in the order it shows them.
-const SOLOIST_ROWS: [&str; 6] = [
+const SOLOIST_ROWS: [&str; 5] = [
   "behavior.playback_engine",
   "behavior.soloist_path",
-  "behavior.soloist_at_login",
   "behavior.soloist_api_key",
   "behavior.soloist_audio_quality",
   "behavior.streaming_bitrate",
@@ -1882,15 +1881,7 @@ mod tests {
     publisher.publish(&app, Instant::now());
     let first = shared.snapshot().settings;
     assert!(first.has_soloist);
-    // The at-login row is there only where a systemd user manager runs.
-    assert_eq!(
-      first
-        .rows
-        .iter()
-        .filter(|row| row.id != "behavior.soloist_at_login")
-        .count(),
-      5
-    );
+    assert_eq!(first.rows.len(), 5);
     // A status-only change rebuilds the view, finds it equal and keeps the same `Arc`.
     let mut app = app;
     app.set_status_message("hello", 5);

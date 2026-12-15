@@ -377,8 +377,6 @@ pub const ZH_HANS: SettingsStrings = SettingsStrings {
   soloist_get_key_button: "获取密钥",
   behavior_soloist_audio_quality_name: "Soloist 音质",
   behavior_soloist_audio_quality_description: "Soloist 请求的音质（重启后生效）。无损需要 Premium 且所在地区支持无损；如果 Soloist 仍在播放有损音频，请在 Spotify 手机版的设备菜单中选择 spotatui 并设为无损。",
-  behavior_soloist_at_login_name: "登录时启动 Soloist",
-  behavior_soloist_at_login_description: "通过 systemd 用户服务在登录时于后台运行 Soloist，使此设备随时可用。关闭窗口后它会继续运行，并仍作为 Spotify Connect 设备显示。",
   keys_jump_to_start_name: "跳到开头",
   keys_jump_to_start_description: "跳到列表第一行",
   keys_jump_to_end_name: "跳到末尾",

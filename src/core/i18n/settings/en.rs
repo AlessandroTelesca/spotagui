@@ -14,8 +14,6 @@ pub const EN: SettingsStrings = SettingsStrings {
   soloist_get_key_button: "Get a key",
   behavior_soloist_audio_quality_name: "Soloist Audio Quality",
   behavior_soloist_audio_quality_description: "The stream Soloist asks for (applies on restart). Lossless needs Premium in a lossless market; if Soloist still streams lossy, pick spotatui in the Spotify mobile app's device menu and set Lossless.",
-  behavior_soloist_at_login_name: "Start Soloist at login",
-  behavior_soloist_at_login_description: "Runs Soloist in the background from login, through a systemd user service, so this device is ready at once. It keeps running when the window is closed and stays visible as a Spotify Connect device.",
   behavior_local_music_path_description: "The folder Local Files reads",
   behavior_local_music_path_name: "Music Folder",
   behavior_subsonic_password_description: "Saved in config.yml; SPOTATUI_SUBSONIC_PASSWORD overrides it",

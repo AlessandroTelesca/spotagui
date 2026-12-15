@@ -11,7 +11,6 @@ pub mod logline;
 pub mod prefs;
 pub mod process;
 pub mod protocol;
-pub mod service;
 pub mod startup;
 pub mod stream_gain;
 pub mod supervisor;

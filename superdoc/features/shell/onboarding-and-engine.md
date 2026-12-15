@@ -32,5 +32,3 @@ Lives inside the Preferences sheet's Playback section ([preferences.md](preferen
 ## Related
 
 [preferences.md](preferences.md), [settings-and-remembered-state.md](settings-and-remembered-state.md), [offline-demo.md](offline-demo.md) (the `SPOTAGUI_OFFLINE_SOLOIST` scenarios), [../../architecture/overview.md](../../architecture/overview.md), [../../../AGENTS.md](../../../AGENTS.md)
-
-See also [soloist-service.md](soloist-service.md): with "Start Soloist at login" on, the window attaches to a Soloist the systemd user unit already runs instead of spawning one.

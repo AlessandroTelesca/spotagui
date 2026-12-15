@@ -275,8 +275,7 @@ impl App {
   /// The Behavior rows, apart from the state of the Settings screen.
   pub(crate) fn behavior_setting_items(&self) -> Vec<SettingItem> {
     let strings = &self.strings().settings;
-    #[allow(unused_mut)]
-    let mut items = vec![
+    vec![
       SettingItem {
         id: "behavior.language".to_string(),
         name: strings.behavior_language_name.to_string(),
@@ -611,14 +610,6 @@ impl App {
           crate::core::user_config::SoloistQuality::options(),
         ),
       },
-      // A systemd user service: only where a user manager runs.
-      #[cfg(all(feature = "soloist", target_os = "linux"))]
-      SettingItem {
-        id: "behavior.soloist_at_login".to_string(),
-        name: strings.behavior_soloist_at_login_name.to_string(),
-        description: strings.behavior_soloist_at_login_description.to_string(),
-        value: SettingValue::Bool(self.user_config.behavior.soloist_at_login),
-      },
       SettingItem {
         id: "behavior.startup_behavior".to_string(),
         name: strings.behavior_startup_behavior_name.to_string(),
@@ -892,13 +883,7 @@ impl App {
           .to_string(),
         value: SettingValue::Number(self.user_config.behavior.cover_art_dither_pixel_scale as i64),
       },
-    ];
-    // No systemd user manager here: the row cannot work, so it is not shown.
-    #[cfg(all(feature = "soloist", target_os = "linux"))]
-    if !crate::infra::soloist::service::available() {
-      items.retain(|item| item.id != "behavior.soloist_at_login");
-    }
-    items
+    ]
   }
 
   /// Build rows from the current config without resetting the Settings screen.

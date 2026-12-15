@@ -73,12 +73,3 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   *Why:* "Soloist sometimes has a lot of issues with the queue. So it can sync to it, but the main
   queue would be spotagui managed" (user, 2026-12-05). Whether Soloist accepts `set_queue` and keeps
   it over a new context is UNVERIFIED live.
-- **Start Soloist at login** (`service.rs`, Linux): `behavior.soloist_at_login` writes a systemd
-  user unit that runs `spotagui --soloist-service` (Soloist alone, no window). With the setting on
-  the supervisor attaches to that Soloist before `clear_orphan` (`plan_attach`, `service::decide`)
-  and runs the same event loop (`drive`); closing leaves it running, and a child the window spawned
-  is replaced by `systemctl --user start --no-block` at close. The runner must never write
-  `.spotatui-child.pid` (`clear_orphan` would kill it) and writes `.spotagui-events` with redacted,
-  parsed event lines only. A restart while attached stops the unit first (`stop_for_restart`).
-  Tests inject the `systemctl` and Soloist programs (`Config.systemctl`, `Config.at_login`).
-  Details: `superdoc/features/shell/soloist-service.md`.

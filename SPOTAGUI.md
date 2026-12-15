@@ -22,13 +22,6 @@ OpenSSL development packages) and lists what is missing. It builds only the wind
 console `spotatui`. The upstream `spotatui` installer, which downloads a prebuilt console
 binary, is kept as `packaging/upstream-install.sh`.
 
-## Start Soloist at login (Linux, optional)
-
-With the Soloist engine, Preferences > Playback has "Start Soloist at login". On, a systemd user
-service (`~/.config/systemd/user/spotagui-soloist.service`) starts Soloist when you log in and
-keeps it running after the window is closed, so the device is ready at once. The window attaches
-to it. Off removes the service. Soloist must be set up and paired in the window first.
-
 ## Build and run by hand
 
 ```bash
