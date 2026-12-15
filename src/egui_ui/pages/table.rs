@@ -10,7 +10,9 @@ use crate::egui_ui::cache::{Covers, Size};
 use crate::egui_ui::glyphs;
 use crate::egui_ui::link::{Call, Command};
 use crate::egui_ui::menu::{self, Place, Subject};
-use crate::egui_ui::model::{can_join_playlist, TrackRow};
+use crate::egui_ui::edit;
+use crate::egui_ui::model::TrackRow;
+use crate::egui_ui::toast::Notice;
 use crate::egui_ui::model::{Card, CollectionView, InfoView, Kind, LibraryView, Line};
 use crate::egui_ui::style::{self, mix, Palette};
 use crate::egui_ui::widgets::clip::{self, Keyed, Press};
@@ -174,6 +176,17 @@ pub fn play(
   reordered: bool,
   sort: Sort,
 ) -> Vec<Command> {
+  // A local row of a Spotify playlist plays its file, alone and never inside a context (a
+  // `file://` uri is no part of a Spotify context); with no file it says why instead.
+  if let Some(local) = shown.get(at).and_then(|&index| view.local(index)) {
+    return match &local.file {
+      Some(file) => vec![Command::act(Action::PlayUris {
+        uris: vec![file.clone()],
+        offset: Some(0),
+      })],
+      None => vec![Command::Notice(Box::new(Notice::plain(local.why.text())))],
+    };
+  }
   let Some(uri) = shown
     .get(at)
     .and_then(|&index| view.line(index))
@@ -218,7 +231,8 @@ pub fn queue(view: &CollectionView, index: usize) -> Option<Command> {
     let uri = view.episodes.get(index)?.uri.clone()?;
     return Some(Command::act(Action::AddToQueue(uri)));
   }
-  middle_click_command(&TrackRow::of_track(view.tracks.get(index)?))
+  // A matched local row queues as its file; one with no file queues nothing.
+  middle_click_command(&TrackRow::of_track(&view.playable_track(index)?))
 }
 
 /// Play next for these rows: one call carrying their tracks in row order (episodes are left out:
@@ -229,7 +243,7 @@ pub fn queue_next(view: &CollectionView, rows: &[usize]) -> Option<Command> {
   }
   let tracks: Vec<_> = rows
     .iter()
-    .filter_map(|&row| view.tracks.get(row).cloned())
+    .filter_map(|&row| view.playable_track(row))
     .collect();
   (!tracks.is_empty()).then_some(Command::Call(Call::QueueNext(tracks)))
 }
@@ -249,34 +263,48 @@ pub fn like(view: &CollectionView, index: usize) -> Option<Command> {
 /// The playlist picker's choice.
 #[cfg(test)]
 pub fn add_to_playlist(view: &CollectionView, index: usize, playlist: &str) -> Option<Command> {
-  let track = view.tracks.get(index)?.uri.clone()?;
+  let track = view.playlist_uri(index)?;
   Some(Command::act(Action::AddTrackToPlaylist {
     playlist: playlist.to_owned(),
     track,
   }))
 }
 
-/// Takes the row out of its playlist; the engine addresses it by its position in the playlist.
-pub fn remove(view: &CollectionView, index: usize) -> Option<Command> {
-  if !view.editable {
-    return None;
-  }
-  let track = view.tracks.get(index)?.uri.clone()?;
-  let position = *view.positions.as_ref()?.get(index)?;
-  Some(Command::act(Action::RemoveTrackFromPlaylist {
-    playlist: view.key.clone(),
-    track,
-    position,
-  }))
+/// Takes the rows `rows` out of their playlist: each is addressed by its entry and its position
+/// in the playlist (`edit::removal_commands`: one engine action per Spotify row, one request when
+/// a local row is among them). Nothing from a playlist that cannot be edited.
+pub fn removals(view: &CollectionView, rows: &[usize]) -> Vec<Command> {
+  edit::removal_commands(&view.key, &removal_items(view, rows))
 }
 
-/// The uris of the `rows` (indexes into the view) a copy takes, in the order given: the songs
-/// a playlist may hold (`model::can_join_playlist`, the one rule).
+/// The entry and the position of each of `rows` in the playlist, in the order given.
+fn removal_items(view: &CollectionView, rows: &[usize]) -> Vec<(String, usize)> {
+  if !view.editable {
+    return Vec::new();
+  }
+  rows
+    .iter()
+    .filter_map(|&row| {
+      Some((
+        view.playlist_uri(row)?,
+        *view.positions.as_ref()?.get(row)?,
+      ))
+    })
+    .collect()
+}
+
+/// [`removals`] for one row (the row's remove button).
+pub fn remove(view: &CollectionView, index: usize) -> Vec<Command> {
+  removals(view, &[index])
+}
+
+/// What a playlist takes for each of the `rows` (indexes into the view) a copy takes, in the
+/// order given (`CollectionView::playlist_uri`, the one rule): a Spotify track's uri, a local
+/// song's `spotify:local:` entry, never a `file://` uri.
 fn track_uris(view: &CollectionView, rows: &[usize]) -> Vec<String> {
   rows
     .iter()
-    .filter_map(|&row| view.tracks.get(row)?.uri.clone())
-    .filter(|uri| can_join_playlist(uri))
+    .filter_map(|&row| view.playlist_uri(row))
     .collect()
 }
 
@@ -287,36 +315,26 @@ pub fn uris_of(view: &CollectionView) -> Vec<String> {
     .collect()
 }
 
-/// What Delete does to the selected `rows`: an own playlist takes them out (the last position
-/// first, so the positions still to go stay true, and one "Removed N tracks" notice), the liked
-/// songs unlike them; nothing anywhere else. Empty when nothing can go.
+/// What Delete does to the selected `rows`: an own playlist takes them out (see [`removals`], and
+/// one "Removed N tracks" notice), the liked songs unlike them; nothing anywhere else. Empty when
+/// nothing can go.
 pub fn delete_rows(view: &CollectionView, rows: &[usize]) -> Vec<Command> {
   let mut commands = Vec::new();
+  let mut count = 0;
   if view.kind == Kind::Playlist && view.editable {
-    let mut rows: Vec<usize> = rows.to_vec();
-    let position = |row: usize| {
-      view
-        .positions
-        .as_ref()
-        .and_then(|all| all.get(row))
-        .copied()
-    };
-    rows.sort_by_key(|&row| std::cmp::Reverse(position(row)));
-    commands.extend(rows.iter().filter_map(|&row| remove(view, row)));
+    count = removal_items(view, rows).len();
+    commands = removals(view, rows);
   } else if view.kind == Kind::Liked {
     commands.extend(
       track_uris(view, rows)
         .into_iter()
+        .filter(|uri| uri.starts_with("spotify:track:"))
         .map(|uri| Command::act(Action::ToggleSaveTrack(uri))),
     );
+    count = commands.len();
   }
   if !commands.is_empty() {
-    commands.push(clip::removed_notice(
-      commands
-        .iter()
-        .filter(|c| matches!(c, Command::Act(_)))
-        .count(),
-    ));
+    commands.push(clip::removed_notice(count));
   }
   commands
 }
@@ -384,9 +402,10 @@ fn is_spotify_track(line: &Line) -> bool {
     .is_some_and(|uri| uri.starts_with("spotify:track:"))
 }
 
-/// Whether the row's song may be added to a playlist: `model::can_join_playlist`, the one rule.
-fn may_join_playlist(line: &Line) -> bool {
-  line.uri.is_some_and(can_join_playlist)
+/// Whether the row's song may be added to a playlist: it has an entry a playlist takes
+/// (`CollectionView::playlist_uri`, the one rule).
+fn may_join_playlist(view: &CollectionView, index: usize) -> bool {
+  view.playlist_uri(index).is_some()
 }
 
 /// "3:42"; "1:02:03" from an hour up.
@@ -635,10 +654,8 @@ pub fn is_own_drag(view: &CollectionView, tracks: &dnd::Tracks) -> bool {
   !from.rows.is_empty()
     && from.rows.iter().all(|&row| {
       view
-        .tracks
-        .get(row)
-        .and_then(|track| track.uri.as_ref())
-        .is_some_and(|uri| tracks.uris.iter().any(|dragged| dragged == uri))
+        .playlist_uri(row)
+        .is_some_and(|uri| tracks.uris.iter().any(|dragged| *dragged == uri))
     })
 }
 
@@ -652,11 +669,12 @@ pub fn move_calls(view: &CollectionView, rows: &[usize], gap: usize) -> Vec<Call
   if rows.is_empty() || rows.iter().any(|&row| row >= len) || reorder::is_noop(len, rows, gap) {
     return Vec::new();
   }
+  // The guard is the row's own entry, a local row's included: the service compares it with the
+  // item it holds at that place.
   let uri_at = |working: &[usize], at: usize| {
     working
       .get(at)
-      .and_then(|&row| view.tracks.get(row))
-      .and_then(|track| track.uri.clone())
+      .and_then(|&row| view.playlist_uri(row))
   };
   let mut working: Vec<usize> = (0..len).collect();
   let contiguous = rows.windows(2).all(|pair| pair[1] == pair[0] + 1);
@@ -938,7 +956,7 @@ fn drag_line(ui: &Ui, palette: &Palette, props: &Props, top: f32, clip: Rect, ou
 fn key_of(view: &CollectionView, index: usize) -> String {
   view
     .line(index)
-    .and_then(|line| line.uri)
+    .and_then(|line| line.uri.or(line.local.map(|local| local.uri.as_str())))
     .unwrap_or_default()
     .to_owned()
 }
@@ -968,15 +986,16 @@ fn drag_tracks(ui: &Ui, props: &Props, index: usize) -> Option<dnd::Tracks> {
   if !inside {
     click_row(ui, props, Mode::Replace, index);
   }
-  let lines: Vec<_> = selected_rows(ui, props)
+  // What a drop sends is what a playlist takes for each row (a local song's entry, never its
+  // `file://` uri).
+  let rows: Vec<(String, usize)> = selected_rows(ui, props)
     .into_iter()
-    .filter_map(|row| props.view.line(row))
+    .filter_map(|row| Some((props.view.playlist_uri(row)?, row)))
     .collect();
-  let mut tracks = dnd::Tracks::of_rows(
-    lines
-      .iter()
-      .filter_map(|line| Some((line.uri?, line.title, line.image_url))),
-  );
+  let mut tracks = dnd::Tracks::of_rows(rows.iter().filter_map(|(uri, row)| {
+    let line = props.view.line(*row)?;
+    Some((uri.as_str(), line.title, line.image_url))
+  }));
   // The rows of a playlist remember where they came from, so a drop on the same table moves them.
   if props.view.kind == Kind::Playlist {
     if let Some(held) = tracks.as_mut() {
@@ -1014,7 +1033,7 @@ fn row(
     drag_tracks(ui, props, index)
   });
   // A right click on a row outside the selection selects just that row, then opens its menu.
-  let line_key = line.uri.unwrap_or("");
+  let line_key = line.uri.or(line.local.map(|local| local.uri.as_str())).unwrap_or("");
   let in_selection = |ui: &Ui| {
     select::with(ui.ctx(), |selection| {
       selection.contains(props.id, index, line_key)
@@ -1052,8 +1071,9 @@ fn row(
     ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
   }
   let cells = cols.cells(rect);
+  // A matched local row is playing while its file is.
   let playing = line
-    .uri
+    .play_uri()
     .zip(props.playing)
     .filter(|(uri, (now, _))| uri == now)
     .map(|(_, (_, moving))| moving);
@@ -1092,7 +1112,7 @@ fn row(
     pos2(cover.right() + 12.0, rect.top()),
     pos2(cells.title.right(), rect.bottom()),
   );
-  let title_colour = if line.uri.is_none() {
+  let title_colour = if !line.is_playable() {
     palette.text_3
   } else {
     colour(palette.text)
@@ -1157,6 +1177,10 @@ fn row(
     palette.text_2,
     Align::Max,
   );
+  // A local row with no file in the music folder is grey; the tooltip says why.
+  if let Some(local) = line.local.filter(|local| local.file.is_none()) {
+    response.clone().on_hover_text(local.why.text());
+  }
   let mut button_pressed = false;
   if slot.clicked() {
     match playing {
@@ -1240,6 +1264,8 @@ fn menu_for(ui: &Ui, props: &Props, index: usize, liked: bool) -> (Subject, Plac
 pub fn menu_of(view: &CollectionView, index: usize, liked: bool) -> Option<(Subject, Place)> {
   let subject = if view.kind == Kind::Podcast {
     Subject::of_episode(view.episodes.get(index)?)
+  } else if let Some(local) = view.local(index) {
+    Subject::of_local_row(view.tracks.get(index)?, local)
   } else {
     Subject::of_track(view.tracks.get(index)?, liked)
   };
@@ -1338,7 +1364,7 @@ fn actions(
       out.commands.extend(queue(view, index));
       pressed = true;
     }
-    if may_join_playlist(line) && view.kind != Kind::Podcast {
+    if may_join_playlist(view, index) && view.kind != Kind::Podcast {
       let button = IconButton::new(Icon::Folder, ICON, 17.0, Tone::Plain)
         .show(ui, palette, id.with("add"))
         .on_hover_text("Add to a playlist");
@@ -1347,7 +1373,7 @@ fn actions(
         pressed = true;
       }
     }
-    if view.editable && spotify {
+    if view.editable && (spotify || line.local.is_some()) {
       let button = IconButton::new(Icon::Minus, ICON, 17.0, Tone::Plain)
         .show(ui, palette, id.with("remove"))
         .on_hover_text("Remove from this playlist");
@@ -1902,7 +1928,7 @@ mod tests {
     let mut view = sample();
     let uri = view.tracks[1].uri.clone().unwrap();
     assert_eq!(
-      only(vec![remove(&view, 1).unwrap()]),
+      only(remove(&view, 1)),
       Action::RemoveTrackFromPlaylist {
         playlist: "spotify:playlist:p".into(),
         track: uri,
@@ -1910,7 +1936,7 @@ mod tests {
       }
     );
     view.editable = false;
-    assert_eq!(remove(&view, 1), None);
+    assert!(remove(&view, 1).is_empty());
   }
 
   #[test]
@@ -2411,12 +2437,20 @@ mod tests {
   }
 
   #[test]
-  fn keys_on_the_local_page_copy_remove_and_paste_nothing_into_a_spotify_playlist() {
+  fn keys_on_the_local_page_copy_the_songs_entries_and_remove_or_paste_nothing() {
     let view = crate::egui_ui::demo::local_page();
     let held = clip::Held::default();
+    for press in [Press::Copy, Press::Cut] {
+      let done = keyed(&view, &[1, 2], &held, &press);
+      assert!(done.commands.is_empty(), "{press:?}: {:?}", done.commands);
+      let copied = done.copy.expect("the entries are copied");
+      assert_eq!(copied.len(), 2, "{press:?}");
+      assert!(
+        copied.iter().all(|uri| uri.starts_with("spotify:local:")),
+        "{copied:?}"
+      );
+    }
     for press in [
-      Press::Copy,
-      Press::Cut,
       Press::Delete,
       Press::Paste("spotify:track:aaa spotify:track:bbb".into()),
     ] {
@@ -2427,14 +2461,19 @@ mod tests {
   }
 
   #[test]
-  fn a_local_row_has_no_playlist_button_heart_or_remove_and_its_menu_is_the_local_one() {
+  fn a_song_of_the_local_page_has_a_playlist_button_but_no_heart_or_remove_and_its_menu_is_the_local_one(
+  ) {
     let view = crate::egui_ui::demo::local_page();
     let line = view.line(0).unwrap();
-    assert!(!may_join_playlist(&line));
+    assert!(may_join_playlist(&view, 0));
     assert!(!is_spotify_track(&line));
     let (subject, place) = menu_of(&view, 0, false).unwrap();
     assert_eq!(place, Place::Local);
     assert_eq!(subject.uri.as_deref(), view.tracks[0].uri.as_deref());
+    assert!(subject
+      .playlist_uri
+      .as_deref()
+      .is_some_and(|uri| uri.starts_with("spotify:local:")));
     assert_eq!(
       line.image_url,
       view.tracks[0].image_url.as_deref(),

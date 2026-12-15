@@ -501,8 +501,9 @@ async fn serve_until_quit(
           history_asked = now;
           request_history(&mut app);
         }
-        publisher.publish(&app, now);
         local.tick(app.user_config.behavior.local_music_path.as_deref());
+        publisher.set_matcher(local.matcher().clone());
+        publisher.publish(&app, now);
         local.publish(shared);
         dj.tick(&mut app, &shared.snapshot(), now);
         dj.publish(shared);
@@ -585,6 +586,10 @@ async fn serve_until_quit(
       Some(event) = local_rx.recv() => {
         if local.on_event(event) {
           local.publish(shared);
+          // The open playlist's local rows match against the new list.
+          let app = app.lock().await;
+          publisher.set_matcher(local.matcher().clone());
+          publisher.publish(&app, Instant::now());
         }
       }
       Some(event) = dj_rx.recv() => {
@@ -635,11 +640,15 @@ async fn serve_until_quit(
           // A new music folder is picked up now, not at the next tick.
           local.tick(app.user_config.behavior.local_music_path.as_deref());
           local.publish(shared);
+          publisher.set_matcher(local.matcher().clone());
           publisher.publish(&app, Instant::now());
         }
         Some(Inbound::Load(Load::LocalFiles)) => {
           local.rescan();
           local.publish(shared);
+          let app = app.lock().await;
+          publisher.set_matcher(local.matcher().clone());
+          publisher.publish(&app, Instant::now());
         }
         Some(Inbound::Load(what)) => {
           let mut app = app.lock().await;
@@ -651,6 +660,14 @@ async fn serve_until_quit(
           tokio::spawn(async move {
             let done = remove_uris(&playlist, &uris).await;
             let _ = tx.send(MemberEvent::Removed { playlist, name, uris, done });
+          });
+        }
+        Some(Inbound::Call(egui_ui::link::Call::RemoveAt { playlist, items })) => {
+          let tx = member_tx.clone();
+          tokio::spawn(async move {
+            let done = remove_at(&playlist, &items).await;
+            let uris = items.into_iter().map(|(uri, _)| uri).collect();
+            let _ = tx.send(MemberEvent::RemovedAt { playlist, uris, done });
           });
         }
         Some(Inbound::Call(egui_ui::link::Call::ForgetPlaylist { uri })) => {
@@ -691,6 +708,12 @@ enum MemberEvent {
   Removed {
     playlist: String,
     name: String,
+    uris: Vec<String>,
+    done: Result<(), String>,
+  },
+  /// A removal by position (`Call::RemoveAt`) was answered.
+  RemovedAt {
+    playlist: String,
     uris: Vec<String>,
     done: Result<(), String>,
   },
@@ -779,6 +802,33 @@ async fn remove_uris(playlist: &str, uris: &[String]) -> Result<(), String> {
   .map_err(|e| format!("{e:#}"))
 }
 
+/// `DELETE playlists/{id}/items` for rows given by uri and position, in one request. The position
+/// is what tells two copies of one entry apart, and the service skips a position that holds
+/// another entry (`infra/spotify/playlists.rs:removal_positions`).
+async fn remove_at(playlist: &str, items: &[(String, usize)]) -> Result<(), String> {
+  let id = playlist
+    .strip_prefix("spotify:playlist:")
+    .unwrap_or(playlist);
+  let items: Vec<_> = items
+    .iter()
+    .map(|(uri, position)| serde_json::json!({ "uri": uri, "positions": [position] }))
+    .collect();
+  log::debug!(
+    "[playlist] remove at {}: count={}",
+    &id[id.len().saturating_sub(8)..],
+    items.len()
+  );
+  spotify_api_request_json_for(
+    reqwest::Method::DELETE,
+    &format!("playlists/{id}/items"),
+    &[],
+    Some(serde_json::json!({ "items": items })),
+  )
+  .await
+  .map(|_| ())
+  .map_err(|e| format!("{e:#}"))
+}
+
 /// Applies a membership read or a removal's answer: the record, the toast, the open table.
 fn member_event(app: &mut App, shared: &Arc<egui_ui::link::Shared>, event: MemberEvent) {
   let now = Instant::now();
@@ -814,6 +864,35 @@ fn member_event(app: &mut App, shared: &Arc<egui_ui::link::Shared>, event: Membe
         app.set_error_status_message(format!("Could not remove from {name}: {e}"), 6);
       }
     },
+    MemberEvent::RemovedAt {
+      playlist,
+      uris,
+      done,
+    } => {
+      let name = app
+        .all_playlists()
+        .iter()
+        .find(|held| held.uri == playlist)
+        .map_or_else(|| "the playlist".to_owned(), |held| held.name.clone());
+      match done {
+        Ok(()) => app.set_status_message(format!("Removed from {name}"), 4),
+        Err(e) => {
+          // The window dropped the marks when it sent the removal: the playlist still holds them.
+          shared
+            .membership
+            .added(&playlist, uris.iter().map(String::as_str));
+          app.set_error_status_message(format!("Could not remove from {name}: {e}"), 6);
+        }
+      }
+      // Either way the open list is read again: a removal moved every later row, and a refusal
+      // takes the rows the window already dropped back.
+      let id = playlist
+        .strip_prefix("spotify:playlist:")
+        .unwrap_or(&playlist);
+      if let Ok(id) = rspotify::model::PlaylistId::from_id(id.to_owned()) {
+        app.reload_playlist_tracks(id);
+      }
+    }
   }
   shared.wake();
 }

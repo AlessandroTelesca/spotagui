@@ -7,6 +7,7 @@ use super::cache::{pick, pick_partial, Backfill, Mosaics, Outcome, PageKey, Page
 use super::catalogue;
 use super::collections;
 use super::link::Shared;
+use super::local_match::Matcher;
 use super::model::{
   quality_label, ChoiceOption, CollectionView, Collections, ConnectionView, HistoryView, HomeView,
   Kind, LibraryView, LyricLine, LyricsState, LyricsView, NowPlaying, Pairing, PartyPhase,
@@ -243,6 +244,14 @@ pub struct Publisher {
   /// Since when a playlist's reload (after a move, add or removal) shows fewer rows than the
   /// page held: the held rows stay up meanwhile (`collections`).
   reload_hold: Option<Instant>,
+  /// What matches the local rows of an open playlist to the music folder's files (set by the
+  /// runtime when a scan ends or the folder changes).
+  matcher: Matcher,
+  /// The matcher changed since the open playlist was last built: its local rows resolve again.
+  locals_moved: bool,
+  /// The engine's `track_info_revision` at the last build: a playlist page's local entries arrive
+  /// under it, after the rows themselves.
+  info_revision: Option<u64>,
 }
 
 /// What [`InfoView`] depends on, cheap to compare.
@@ -272,6 +281,9 @@ impl Publisher {
       info_key: None,
       search_page_revision: None,
       reload_hold: None,
+      matcher: Matcher::default(),
+      locals_moved: false,
+      info_revision: None,
       shared,
       pages,
       seen: None,
@@ -279,6 +291,16 @@ impl Publisher {
       playback: None,
       settings: None,
       prefs: None,
+    }
+  }
+
+  /// The music folder's matcher changed (a scan ended, the folder was read again or changed): the
+  /// open playlist's local rows resolve again at the next publish. One that resolves the same
+  /// changes nothing.
+  pub fn set_matcher(&mut self, matcher: Matcher) {
+    if !self.matcher.same_as(&matcher) {
+      self.matcher = matcher;
+      self.locals_moved = true;
     }
   }
 
@@ -514,13 +536,31 @@ impl Publisher {
     if std::mem::take(&mut self.credits_moved) {
       changes.playback = true;
     }
-    if !changes.any() && !self.mosaics_moved && !self.recents_moved && self.reload_hold.is_none() {
+    // A playlist page's local entries are recorded under the engine's `track_info_revision`,
+    // which also moves for details and features: only a playlist with local rows is rebuilt for it.
+    let info_revision = app.track_info_revision();
+    let entries_moved = self.info_revision != Some(info_revision)
+      && self
+        .shared
+        .snapshot()
+        .collections
+        .playlist
+        .as_ref()
+        .is_some_and(|view| view.tracks.iter().any(|track| track.is_local));
+    self.info_revision = Some(info_revision);
+    if !changes.any()
+      && !self.mosaics_moved
+      && !self.recents_moved
+      && self.reload_hold.is_none()
+      && !self.locals_moved
+      && !entries_moved
+    {
       return;
     }
     self.note_playing_context(app, changes.playback);
     // First: an opened playlist's rows may give it a mosaic, which every view that shows the
     // playlist's cover then carries.
-    let collections = self.collections(app, &changes, now);
+    let collections = self.collections(app, &changes, now, entries_moved);
     if std::mem::take(&mut self.recents_moved) {
       changes.library = true;
       self.recents.save(&self.pages);
@@ -732,6 +772,7 @@ impl Publisher {
     app: &App,
     changes: &Changes,
     now: Instant,
+    entries_moved: bool,
   ) -> Option<Arc<Collections>> {
     // A liked mark or a library list moving touches the header facts and hearts of every kind.
     let shared = changes.lists || changes.marks;
@@ -739,7 +780,11 @@ impl Publisher {
     let builders: [(Kind, bool, Builder); 5] = [
       (
         Kind::Playlist,
-        changes.table || shared || self.reload_hold.is_some(),
+        changes.table
+          || shared
+          || self.reload_hold.is_some()
+          || std::mem::take(&mut self.locals_moved)
+          || entries_moved,
         collections::playlist_view,
       ),
       (
@@ -776,6 +821,7 @@ impl Publisher {
         continue;
       };
       if kind == Kind::Playlist {
+        collections::resolve_locals(&mut view, app, &self.matcher);
         self.mosaics_moved |= collections::dress_playlist(&mut view, &mut self.mosaics);
       }
       if current.slot(kind).is_some_and(|held| **held == view) {

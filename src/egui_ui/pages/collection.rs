@@ -1551,7 +1551,7 @@ fn picker(
     );
     return None;
   }
-  let track = view.tracks.get(index).and_then(|line| line.uri.clone());
+  let track = view.playlist_uri(index);
   let tracks: Vec<String> = track.iter().cloned().collect();
   let record = crate::egui_ui::cache::membership_of(ui.ctx());
   let listed: Vec<String> = choices.iter().map(|card| card.uri.clone()).collect();
@@ -1586,7 +1586,7 @@ fn picker(
     }
   }
   let subject = menu::Subject {
-    uri: track,
+    playlist_uri: track,
     ..menu::Subject::default()
   };
   let place = menu::Place::Playlist {

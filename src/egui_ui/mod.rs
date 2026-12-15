@@ -18,6 +18,7 @@ mod icon;
 mod keys;
 mod layout;
 pub mod link;
+pub mod local_match;
 mod menu;
 pub mod model;
 mod nav;
@@ -279,6 +280,9 @@ struct Window {
   /// Renames sent and not yet settled: the playlist, its old name and when it was asked. An
   /// error toast soon after puts the old name back.
   renames: std::cell::RefCell<Vec<(String, String, Instant)>>,
+  /// Adds to a playlist sent and not yet answered: an error toast soon after takes the row the
+  /// window showed back (`edit::PendingAdd`).
+  adds: std::cell::RefCell<Vec<edit::PendingAdd>>,
 }
 
 /// How long after a rename request an error toast still counts as its failure.
@@ -344,6 +348,7 @@ impl Window {
       ),
       probe,
       renames: Default::default(),
+      adds: Default::default(),
       repaints: trace::RepaintTrace::new(Instant::now()),
       first_frame: FirstFrame {
         probe,
@@ -377,6 +382,29 @@ impl Window {
           .update(|snapshot| edit::optimistic(snapshot, &call, now::playing::known));
       } else {
         renames.push((playlist, old, at));
+      }
+    }
+  }
+
+  /// An add the engine refused (an error toast soon after the request) takes back the row the
+  /// window showed at once: the playlist is read again. A refused local song also gets a notice
+  /// that says so in plain words, because whether Spotify takes such entries at all is untested.
+  fn settle_adds(&mut self, ctx: &egui::Context, view: &model::Snapshot) {
+    if self.adds.borrow().is_empty() {
+      return;
+    }
+    let failed = edit::settle_adds(&mut self.adds.borrow_mut(), &view.status, Instant::now());
+    for add in failed {
+      if !self.offline {
+        let _ = self.link.inbox.send(Inbound::Call(Call::ReloadPlaylist {
+          playlist: add.playlist.clone(),
+        }));
+      }
+      if add.local {
+        self
+          .shell
+          .raise_notice(ctx, toast::Notice::plain(edit::refused_text(&add.error)));
+        ctx.request_repaint();
       }
     }
   }
@@ -465,6 +493,15 @@ impl Window {
 
   fn dispatch(&self, ctx: &egui::Context, commands: Vec<Command>) {
     for command in commands {
+      // The last guard: nothing that is not a Spotify track or a local entry goes into a playlist.
+      let Some(command) = edit::vet(command) else {
+        continue;
+      };
+      if !self.offline {
+        let status = self.link.shared.snapshot().status;
+        let pending = edit::PendingAdd::of(&command, &status, Instant::now());
+        self.adds.borrow_mut().extend(pending);
+      }
       edit::note_membership(
         &self.link.shared.membership,
         self.link.shared.snapshot().collections.playlist.as_deref(),
@@ -668,6 +705,7 @@ impl eframe::App for Window {
     }
     let view = self.link.shared.snapshot();
     self.settle_renames(&view);
+    self.settle_adds(ui.ctx(), &view);
     // The cover of the opened album, artist or playlist tints the page; Home and Library are no
     // collection, so they have none.
     let opened = pages::opened_cover(self.shell.content.pages.nav.current(), &view);

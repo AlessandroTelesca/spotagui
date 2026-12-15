@@ -130,6 +130,17 @@ pub enum Call {
     name: String,
     uris: Vec<String>,
   },
+  /// Takes these rows out of a playlist, one `(uri, position)` per row, in a single request: the
+  /// removal by position that also works for a local row (the engine's own action cannot read a
+  /// `spotify:local:` uri). One request, so the positions all refer to the list as it is now.
+  /// Run by the runtime's own request, like [`Call::RemoveFromPlaylist`].
+  RemoveAt {
+    playlist: String,
+    items: Vec<(String, usize)>,
+  },
+  /// Reads the open playlist again from its first page (`App::reload_playlist_tracks`): what the
+  /// window shows before an answer is undone when the answer is a refusal.
+  ReloadPlaylist { playlist: String },
 }
 
 /// The pages whose data the engine refreshes when the window opens them.
@@ -240,8 +251,18 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
     }
     Call::TrackDetails { uri } => app.request_track_details(&uri),
     Call::MoveLibraryItem { item, before, into } => app.move_library_item(item, before, into),
-    // The runtime runs this one itself (it is an async request): see `runtime::egui`.
-    Call::RemoveFromPlaylist { .. } | Call::ForgetPlaylist { .. } | Call::SmartDj(_) => {}
+    Call::ReloadPlaylist { playlist } => {
+      let id = playlist.strip_prefix("spotify:playlist:").unwrap_or(&playlist);
+      if let Ok(id) = rspotify::model::PlaylistId::from_id(id.to_owned()) {
+        log::debug!("[playlist] reload {}", short(&playlist));
+        app.reload_playlist_tracks(id);
+      }
+    }
+    // The runtime runs these itself (they are async requests): see `runtime::egui`.
+    Call::RemoveFromPlaylist { .. }
+    | Call::RemoveAt { .. }
+    | Call::ForgetPlaylist { .. }
+    | Call::SmartDj(_) => {}
   }
 }
 

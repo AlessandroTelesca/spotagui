@@ -8,8 +8,9 @@
 
 use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::link::Shared;
+use crate::egui_ui::local_match::Matcher;
 use crate::egui_ui::model::{
-  local_cover_key, CollectionView, Collections, Kind, LocalState, LocalStatus, LOCAL_KEY,
+  local_cover_key, CollectionView, Collections, Kind, LocalState, LocalStatus, LocalWhy, LOCAL_KEY,
 };
 use crate::infra::local::{expand_home, LocalSource};
 use std::path::PathBuf;
@@ -25,10 +26,12 @@ pub(super) enum Event {
     done: usize,
     total: usize,
   },
-  /// The scan of `generation` ended: its songs, or `None` when the folder could not be read.
+  /// The scan of `generation` ended: its songs, or `None` when the folder could not be read,
+  /// and the matcher for local rows of Spotify playlists, built over the songs by the scan itself.
   Done {
     generation: u64,
     songs: Option<Vec<TrackInfo>>,
+    matcher: Option<Matcher>,
   },
 }
 
@@ -45,6 +48,9 @@ pub(super) struct Library {
   folder: Option<Option<String>>,
   status: LocalStatus,
   view: Arc<CollectionView>,
+  /// Resolves the local rows of Spotify playlists to the files of `view` (the `Publisher` takes it
+  /// from [`Library::matcher`]).
+  matcher: Matcher,
   /// Something changed since the last publish.
   dirty: bool,
   tx: UnboundedSender<Event>,
@@ -58,6 +64,7 @@ impl Library {
       folder: None,
       status: LocalStatus::default(),
       view: Arc::new(view_of(Vec::new())),
+      matcher: Matcher::default(),
       dirty: true,
       tx,
       home,
@@ -104,15 +111,24 @@ impl Library {
     self.status.songs = self.view.len();
     let Some(text) = setting else {
       self.status.state = LocalState::NoFolder;
+      self.matcher = Matcher::empty(LocalWhy::NoFolder);
       return None;
     };
     let root = expand_home(&text, self.home.as_deref());
     if !root.is_absolute() {
       // A relative path would be read from wherever the program happens to run.
       self.status.state = LocalState::Missing;
+      self.matcher = Matcher::empty(LocalWhy::Unreadable);
       return None;
     }
     self.status.state = LocalState::Scanning { done: 0, total: 0 };
+    // Another folder has none of the old files; a rescan keeps matching against the old list
+    // until the new one is in.
+    self.matcher = if clear {
+      Matcher::empty(LocalWhy::Waiting)
+    } else {
+      self.matcher.with_why(LocalWhy::Waiting)
+    };
     Some(Job { generation, root })
   }
 
@@ -134,7 +150,12 @@ impl Library {
         .all_tracks(&cancelled, &progress)
         .map_err(|e| log::info!("[local] scan failed: {e:#}"))
         .ok();
-      let _ = tx.send(Event::Done { generation, songs });
+      let matcher = songs.as_deref().map(Matcher::build);
+      let _ = tx.send(Event::Done {
+        generation,
+        songs,
+        matcher,
+      });
     });
   }
 
@@ -153,7 +174,11 @@ impl Library {
         }
         self.status.state = LocalState::Scanning { done, total };
       }
-      Event::Done { generation, songs } => {
+      Event::Done {
+        generation,
+        songs,
+        matcher,
+      } => {
         if generation != current {
           return false;
         }
@@ -161,8 +186,10 @@ impl Library {
           None => {
             self.view = Arc::new(view_of(Vec::new()));
             self.status.state = LocalState::Missing;
+            self.matcher = Matcher::empty(LocalWhy::Unreadable);
           }
           Some(songs) => {
+            self.matcher = matcher.unwrap_or_else(|| Matcher::build(&songs));
             self.status.state = if songs.is_empty() {
               LocalState::Empty
             } else {
@@ -176,6 +203,11 @@ impl Library {
     }
     self.dirty = true;
     true
+  }
+
+  /// What resolves a local row of a Spotify playlist to a file of the list.
+  pub(super) fn matcher(&self) -> &Matcher {
+    &self.matcher
   }
 
   /// Puts the list and its state into the snapshot when they changed.
@@ -271,6 +303,7 @@ mod tests {
     let stale = Event::Done {
       generation: old.generation,
       songs: Some(vec![song("old one")]),
+      matcher: None,
     };
     assert!(!lib.on_event(stale));
     assert_eq!(lib.songs(), 0);
@@ -278,6 +311,7 @@ mod tests {
     let fresh = Event::Done {
       generation: new.generation,
       songs: Some(vec![song("new one"), song("new two")]),
+      matcher: None,
     };
     assert!(lib.on_event(fresh));
     assert_eq!(lib.songs(), 2);
@@ -308,6 +342,7 @@ mod tests {
     lib.on_event(Event::Done {
       generation: job.generation,
       songs: Some(vec![song("a"), song("b")]),
+      matcher: None,
     });
     let again = lib.begin(Some("/music".into()), false).unwrap();
     assert_eq!(lib.songs(), 2, "the old list stays while it reads again");
@@ -315,6 +350,7 @@ mod tests {
     lib.on_event(Event::Done {
       generation: again.generation,
       songs: Some(Vec::new()),
+      matcher: None,
     });
     assert_eq!(lib.songs(), 0);
     assert_eq!(lib.status().state, LocalState::Empty);
@@ -327,6 +363,7 @@ mod tests {
     lib.on_event(Event::Done {
       generation: job.generation,
       songs: Some(vec![song("a")]),
+      matcher: None,
     });
     lib.begin(Some("/other".into()), true).unwrap();
     assert_eq!(lib.songs(), 0);
@@ -339,12 +376,14 @@ mod tests {
     lib.on_event(Event::Done {
       generation: job.generation,
       songs: None,
+      matcher: None,
     });
     assert_eq!(lib.status().state, LocalState::Missing);
     let job = lib.begin(Some("/music".into()), false).unwrap();
     lib.on_event(Event::Done {
       generation: job.generation,
       songs: Some(Vec::new()),
+      matcher: None,
     });
     assert_eq!(lib.status().state, LocalState::Empty);
   }

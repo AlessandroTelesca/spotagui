@@ -57,7 +57,7 @@ impl Tracks {
     }
   }
 
-  /// The tracks a playlist may take (`model::can_join_playlist`) among `rows` (URI, title, cover), in the order given: one track is
+  /// The tracks a playlist may take (`model::can_join_playlist`: callers pass `playlist_uri_of`) among `rows` (URI, title, cover), in the order given: one track is
   /// named, several are "N tracks"; the cover is the first one's. None when no row is a track.
   pub fn of_rows<'a>(
     rows: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
@@ -118,10 +118,7 @@ pub fn add_commands(tracks: &Tracks, playlist: &str) -> Vec<Command> {
     .uris
     .iter()
     .flat_map(|uri| {
-      let subject = Subject {
-        uri: Some(uri.clone()),
-        ..Subject::default()
-      };
+      let subject = Subject::of_playlist_uri(uri);
       menu::run(&Act::AddTo(playlist.to_owned()), &subject, &Place::Search).commands
     })
     .collect()
