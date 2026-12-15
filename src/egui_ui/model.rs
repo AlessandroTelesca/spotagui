@@ -1026,6 +1026,21 @@ pub struct Snapshot {
   pub smart_dj: Arc<super::smartdj::DjView>,
   pub position: Position,
   pub stale: Stale,
+  /// When the playing item last changed (see [`item_key`]), stamped by `Shared::update`. The
+  /// window compares it with the time of its first frame after the change, to tell a change it
+  /// watched from one that happened while it was hidden (`link::Change`).
+  pub item_changed: Instant,
+}
+
+/// What makes a different playing item for the track-change animations: the track and its cover.
+pub fn item_key(playback: &PlaybackView) -> Option<(&str, Option<&str>, Option<&str>)> {
+  playback.item.as_ref().map(|item| {
+    (
+      item.title.as_str(),
+      item.uri.as_deref(),
+      item.image_url.as_deref(),
+    )
+  })
 }
 
 impl Default for Snapshot {
@@ -1054,6 +1069,7 @@ impl Default for Snapshot {
       smart_dj: Arc::default(),
       position: Position::new(0, Instant::now()),
       stale: Stale::default(),
+      item_changed: Instant::now(),
     }
   }
 }

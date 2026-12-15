@@ -40,5 +40,7 @@ The Glow visualizer's scene over the whole window, the cover with title, artist 
 
 ## Related links
 
+- `CoverFade::set` takes `snap` (`link::snapping`): a cover changed while the window was hidden replaces the old one with no fade. See [Track changes while the window is hidden](../shell/now-column.md#track-changes-while-the-window-is-hidden).
+
 - [Visualizer](visualizer.md), [Lyrics](lyrics.md)
 - [Small layout](../shell/small-layout.md), [Keys](../shell/keys.md), [Architecture overview](../../architecture/overview.md)

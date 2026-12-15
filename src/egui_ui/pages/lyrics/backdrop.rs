@@ -67,7 +67,7 @@ impl Backdrop {
   }
 
   /// The cover to show now at `time` (seconds), and the opacity of the cover coming in over it.
-  fn step(&mut self, want: Option<(&str, TextureHandle)>, time: f64) -> f32 {
+  fn step(&mut self, want: Option<(&str, TextureHandle)>, time: f64, snap: bool) -> f32 {
     if let Some((url, texture)) = want {
       let have = |layer: &Option<Layer>| layer.as_ref().is_some_and(|layer| layer.url == url);
       let coming = self
@@ -79,8 +79,10 @@ impl Backdrop {
           url: url.to_owned(),
           texture,
         };
-        if self.shown.is_none() && self.entering {
+        // `snap`: the track changed while the window was hidden (`link::snapping`).
+        if snap || (self.shown.is_none() && self.entering) {
           self.shown = Some(layer);
+          self.incoming = None;
         } else {
           self.incoming = Some((layer, time));
         }
@@ -132,7 +134,7 @@ impl Backdrop {
     style::gradient(&painter, rect, track.window_top, track.window_bottom);
     // Ask for every cover in use each frame: that keeps their textures from being evicted.
     let wanted = url.and_then(|url| covers.backdrop(url).map(|texture| (url, texture)));
-    let fade = self.step(wanted, time);
+    let fade = self.step(wanted, time, crate::egui_ui::link::snapping(ui.ctx()));
     if self.shown.is_none() && self.incoming.is_none() {
       veil(&painter, rect, look.scrim);
       return;
@@ -205,15 +207,21 @@ mod tests {
     let ctx = Context::default();
     let mut backdrop = Backdrop::default();
     backdrop.enter();
-    assert_eq!(backdrop.step(Some(("a", texture(&ctx, "a"))), 10.0), 0.0);
+    assert_eq!(
+      backdrop.step(Some(("a", texture(&ctx, "a"))), 10.0, false),
+      0.0
+    );
     assert!(backdrop.shown.is_some() && !backdrop.fading());
     // A new track's cover comes in over it for 2.5 s, then it is the shown one.
-    let early = backdrop.step(Some(("b", texture(&ctx, "b"))), 11.0);
+    let early = backdrop.step(Some(("b", texture(&ctx, "b"))), 11.0, false);
     assert!(early < 1e-3, "the fade starts at nothing: {early}");
-    let mid = backdrop.step(Some(("b", texture(&ctx, "b"))), 12.25);
+    let mid = backdrop.step(Some(("b", texture(&ctx, "b"))), 12.25, false);
     assert!(mid > 0.3 && mid < 0.9, "{mid}");
     assert!(backdrop.fading());
-    assert_eq!(backdrop.step(Some(("b", texture(&ctx, "b"))), 14.0), 0.0);
+    assert_eq!(
+      backdrop.step(Some(("b", texture(&ctx, "b"))), 14.0, false),
+      0.0
+    );
     assert!(!backdrop.fading());
     assert_eq!(backdrop.shown.as_ref().unwrap().url, "b");
   }
@@ -224,8 +232,23 @@ mod tests {
     let mut backdrop = Backdrop::default();
     backdrop.enter();
     // Not loaded yet.
-    assert_eq!(backdrop.step(None, 1.0), 0.0);
-    backdrop.step(Some(("a", texture(&ctx, "a"))), 2.0);
+    assert_eq!(backdrop.step(None, 1.0, false), 0.0);
+    backdrop.step(Some(("a", texture(&ctx, "a"))), 2.0, false);
     assert!(backdrop.fading() && backdrop.shown.is_none());
+  }
+
+  #[test]
+  fn a_cover_whose_change_the_window_was_hidden_for_is_shown_at_once() {
+    let ctx = Context::default();
+    let mut backdrop = Backdrop::default();
+    backdrop.step(Some(("a", texture(&ctx, "a"))), 10.0, false);
+    backdrop.step(Some(("a", texture(&ctx, "a"))), 11.0, false);
+    // Hidden; the next cover is shown whole on the first frame, not faded in.
+    assert_eq!(
+      backdrop.step(Some(("b", texture(&ctx, "b"))), 99.0, true),
+      0.0
+    );
+    assert!(!backdrop.fading());
+    assert_eq!(backdrop.shown.as_ref().unwrap().url, "b");
   }
 }

@@ -85,6 +85,19 @@ Tests (`publish.rs`): `an_idle_engine_keeps_the_remembered_track_paused_and_does
 
 Queue and History rows take the shared multi-selection (click selects, double click plays, Ctrl/Shift extend, Ctrl+A, Escape; the small layout keeps one tap = play and has none) and the group menu; the app's own queue rows can be dragged to a new place (insertion line, edge scroll). Full description: [selection](selection.md).
 
+## Track changes while the window is hidden
+
+A track change animates the cover (`widgets/cover.rs:Swap`, the circle that grows), the title and artist text (`now/typing.rs`), the window's colours (`theme.rs:Themer`, `Surround`, `PLAYBACK_FADE`), the Lyrics/Visualizer backdrop (`pages/lyrics/backdrop.rs`) and the fullscreen cover (`pages/fullscreen.rs:CoverFade`). A hidden window (another workspace, minimised) gets no frames, so these would start on return, long after the change. They all ask one question, `link::snapping(ctx)`, and go straight to the end state when it is true. The decision is made once a frame in `Window::ui`:
+
+- `Shared::update` / `update_quietly` stamp `Snapshot::item_changed` whenever the playing item's key (`model::item_key`: title, uri, cover url) changes.
+- `link::Change::frame` judges a stamp at the first frame that sees it: stale if older than `link::STALE_AFTER` (500 ms), and keeps that verdict until the stamp changes again.
+- A stale verdict holds for the whole change, so a cover texture or palette that arrives frames later still snaps instead of starting the animation then. A live change whose cover is slow still animates (its verdict is live). Several changes while hidden jump to the last one: only the last stamp is ever judged.
+- A reveal, typing or fade already running when the window was hidden is over on return: they run on `input.time` or `Instant`, which keep counting while hidden.
+- Navigation fades, the snap of the very first cover and `animate_bool` hover effects are not touched.
+
+*Why the age of the change and not the gap between frames:* egui is reactive, a visible paused window draws nothing for minutes, and the next track change after that is live and must animate. The engine's `update` wakes the window at once, so a live change is drawn within a few frames; 500 ms only has to clear a busy frame. A hidden window is drawn on return, seconds or more later.
+
+
 ## Pending context switch
 
 While `QueueView::switch` is set, the Queue tab's "Next from NAME" heading reads "Then: NAME" with a Cancel link (`Call::CancelContextSwitch`), even when the old context lists no upcoming track. See [card menu](../pages/card-menu.md#switch-context).
