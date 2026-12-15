@@ -197,6 +197,15 @@ pub struct SelectedFullAlbum {
   pub selected_index: usize,
 }
 
+/// One period an artist was active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivePeriod {
+  /// From a year, to a year or (`None`) to today.
+  Span { start: u16, end: Option<u16> },
+  /// A whole decade, named by its first year (1990).
+  Decade(u16),
+}
+
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct Artist {
@@ -206,6 +215,10 @@ pub struct Artist {
   pub albums: crate::core::pagination::Paged<crate::core::plugin_api::AlbumInfo>,
   pub related_artists: Vec<crate::core::plugin_api::ArtistInfo>,
   pub top_tracks: Vec<crate::core::plugin_api::TrackInfo>,
+  /// Spotify's biography as it sends it (HTML markup, untrusted); empty when it has none.
+  pub biography: String,
+  /// The periods the artist was active, as Spotify lists them.
+  pub active_periods: Vec<ActivePeriod>,
   pub selected_album_index: usize,
   pub selected_related_artist_index: usize,
   pub selected_top_track_index: usize,

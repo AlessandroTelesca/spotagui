@@ -1,6 +1,6 @@
 use super::{ids, IoEvent, Network};
 use crate::core::app::{
-  ActiveBlock, AnalysisFetch, App, Artist, ArtistBlock, EpisodeTableContext, RouteId,
+  ActiveBlock, ActivePeriod, AnalysisFetch, App, Artist, ArtistBlock, EpisodeTableContext, RouteId,
   SelectedFullShow, SelectedShow,
 };
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, EpisodeInfo, ShowInfo, TrackInfo};
@@ -77,9 +77,44 @@ impl<T: Clone> MetadataTtlCache<T> {
 #[derive(Clone)]
 pub(super) struct CachedArtistData {
   image_url: Option<String>,
+  biography: String,
+  active_periods: Vec<ActivePeriod>,
   top_tracks: Vec<FullTrack>,
   related_artists: Vec<FullArtist>,
   album_items: Vec<SimplifiedAlbum>,
+}
+
+/// `artists/{id}` as `infra/spotify/json.rs:artist_full` writes it: the Web API artist plus the
+/// two fields the page reads from the same answer (no extra request).
+#[derive(Deserialize)]
+struct ArtistWithAbout {
+  #[serde(flatten)]
+  artist: FullArtist,
+  #[serde(default)]
+  biography: Option<String>,
+  #[serde(default)]
+  active_years: Vec<ActiveYearsJson>,
+}
+
+#[derive(Deserialize)]
+struct ActiveYearsJson {
+  start_year: Option<u16>,
+  end_year: Option<u16>,
+  decade: Option<u16>,
+}
+
+fn active_periods(years: Vec<ActiveYearsJson>) -> Vec<ActivePeriod> {
+  years
+    .into_iter()
+    .filter_map(|y| match (y.decade, y.start_year) {
+      (Some(decade), _) => Some(ActivePeriod::Decade(decade)),
+      (None, Some(start)) => Some(ActivePeriod::Span {
+        start,
+        end: y.end_year,
+      }),
+      _ => None,
+    })
+    .collect()
 }
 
 #[derive(Deserialize)]
@@ -177,15 +212,20 @@ async fn fetch_artist_data(
 
   // A refused or missing half leaves its list empty and keeps the other.
   let (artist_res, top_tracks_res, related_artists_res, first_albums_res) = tokio::join!(
-    spotify_get_typed_for::<FullArtist>(&artist_path, &[]),
+    spotify_get_typed_for::<ArtistWithAbout>(&artist_path, &[]),
     spotify_get_typed_for::<ArtistTopTracksResponse>(&top_tracks_path, &top_tracks_query),
     spotify_get_typed_for::<RelatedArtistsResponse>(&related_artists_path, &[]),
     spotify_get_typed_for::<Page<SimplifiedAlbum>>(&albums_path, &first_albums_query)
   );
   let portrait_fetched = artist_res.is_ok();
-  let image_url = artist_res
-    .ok()
-    .and_then(|artist| ArtistInfo::from(&artist).image_url);
+  let (image_url, biography, active_periods) = match artist_res {
+    Ok(about) => (
+      ArtistInfo::from(&about.artist).image_url,
+      about.biography.unwrap_or_default(),
+      active_periods(about.active_years),
+    ),
+    Err(_) => (None, String::new(), Vec::new()),
+  };
   let top_tracks = match top_tracks_res {
     Ok(res) => res.tracks,
     Err(e) if is_not_found_error(&e) || is_forbidden_error(&e) => Vec::new(),
@@ -222,6 +262,8 @@ async fn fetch_artist_data(
 
   let data = CachedArtistData {
     image_url,
+    biography,
+    active_periods,
     top_tracks,
     related_artists,
     album_items,
@@ -266,6 +308,8 @@ impl MetadataNetwork for Network {
     }
     let CachedArtistData {
       image_url,
+      biography,
+      active_periods,
       top_tracks,
       related_artists,
       album_items,
@@ -332,6 +376,8 @@ impl MetadataNetwork for Network {
       artist_name: input_artist_name,
       image_url,
       albums,
+      biography,
+      active_periods,
       related_artists: domain_related_artists,
       top_tracks: domain_top_tracks,
       selected_album_index: 0,
@@ -1036,5 +1082,74 @@ pub(crate) mod tests {
       crate::core::app::AnalysisState::Failed(id, _) if id == "track1"
     ));
     assert!(app.api_error().is_empty());
+  }
+}
+
+#[cfg(all(test, feature = "spotify-session"))]
+mod about_tests {
+  use super::*;
+  use crate::infra::spotify::json::artist_with_about;
+  use librespot_protocol::metadata as pb;
+
+  fn artist(
+    biographies: &[&str],
+    periods: &[(i32, Option<i32>, Option<i32>)],
+  ) -> serde_json::Value {
+    let mut message = pb::Artist::new();
+    message.set_gid(vec![7; 16]);
+    message.set_name("Oku".into());
+    for text in biographies {
+      let mut bio = pb::Biography::new();
+      bio.set_text((*text).into());
+      message.biography.push(bio);
+    }
+    for (start, end, decade) in periods {
+      let mut period = pb::ActivityPeriod::new();
+      if let Some(decade) = decade {
+        period.set_decade(*decade);
+      } else {
+        period.set_start_year(*start);
+        if let Some(end) = end {
+          period.set_end_year(*end);
+        }
+      }
+      message.activity_period.push(period);
+    }
+    artist_with_about(&librespot_metadata::Artist::try_from(&message).unwrap())
+  }
+
+  #[test]
+  fn the_artist_json_carries_the_first_biography_and_the_periods_into_the_page_type() {
+    let json = artist(
+      &["  ", "<b>Hi</b>"],
+      &[
+        (1994, Some(2009), None),
+        (2010, None, None),
+        (0, None, Some(1990)),
+      ],
+    );
+    let parsed: ArtistWithAbout = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed.artist.name, "Oku");
+    assert_eq!(parsed.biography.as_deref(), Some("<b>Hi</b>"));
+    assert_eq!(
+      active_periods(parsed.active_years),
+      [
+        ActivePeriod::Span {
+          start: 1994,
+          end: Some(2009)
+        },
+        ActivePeriod::Span {
+          start: 2010,
+          end: None
+        },
+        ActivePeriod::Decade(1990),
+      ]
+    );
+  }
+
+  #[test]
+  fn an_artist_without_either_parses_with_nothing() {
+    let parsed: ArtistWithAbout = serde_json::from_value(artist(&[], &[])).unwrap();
+    assert!(parsed.biography.is_none() && parsed.active_years.is_empty());
   }
 }

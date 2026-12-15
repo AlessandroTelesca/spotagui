@@ -9,6 +9,7 @@ use super::model::{
   Card, CardKind, CollectionView, HistoryView, HomeView, Kind, LibraryView, LyricLine, LyricsState,
   LyricsView, Node, NowPlaying, PlaybackView, QueueView, Repeat, SavedPlayback, SearchView, Shelf,
 };
+use crate::core::app::ActivePeriod;
 use crate::core::plugin_api::{
   AlbumInfo, ArtistInfo, ArtistRef, DeviceInfo, EpisodeInfo, PlaylistInfo, QueueItemSnapshot,
   QueueSnapshot, ShowInfo, TrackInfo,
@@ -789,6 +790,11 @@ pub fn artist_page() -> CollectionView {
     albums,
     album_kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
     related: library().artists.into_iter().skip(1).take(7).collect(),
+    about: super::collections::about_text(LONG_BIO),
+    active: super::collections::active_line(&[ActivePeriod::Span {
+      start: 2009,
+      end: None,
+    }]),
     ..page(Kind::Artist, "ar0", "The Marlowe Set", Some(3))
   }
 }
@@ -800,9 +806,27 @@ pub fn artist_bare_page() -> CollectionView {
     total: tracks.len() as u32,
     liked: liked_ids_of(&tracks),
     tracks,
+    about: super::collections::about_text(
+      "Singer-songwriter from the <a href=\"spotify:artist:ar2\">north coast</a>.",
+    ),
+    active: super::collections::active_line(&[ActivePeriod::Decade(2010)]),
     ..page(Kind::Artist, "ar1", "Ines Calder", Some(4))
   }
 }
+
+/// "Hush Parade": a few top tracks and no biography or years, so the About section is absent.
+pub fn artist_quiet_page() -> CollectionView {
+  let tracks = tracks(4, 90);
+  CollectionView {
+    total: tracks.len() as u32,
+    liked: liked_ids_of(&tracks),
+    tracks,
+    ..page(Kind::Artist, "ar2", "Hush Parade", Some(6))
+  }
+}
+
+/// A biography as Spotify sends it: links, `<br>` paragraph breaks and entities.
+const LONG_BIO: &str = "The Marlowe Set formed in 2009 when <a href=\"spotify:artist:ar1\">Ines Calder</a> and Oku met at a rehearsal room above a bakery &amp; started trading demos.<br><br>Their first record, recorded in three days on a borrowed tape machine, found an audience through word of mouth. Critics called it &quot;warm, slightly out of tune and impossible to stop playing&quot;.<br><br>Since then the band has toured widely, released four albums, several singles and a compilation, and worked with <a href=\"spotify:artist:ar5\">Low Tide Club</a> on a record that was never meant to leave the studio. They still rehearse above the bakery.";
 
 /// The show "The Long Fade" with twelve episodes.
 pub fn podcast_page() -> CollectionView {
@@ -854,6 +878,7 @@ pub fn write_pages(dir: &Path) -> Result<()> {
     album_page(),
     artist_page(),
     artist_bare_page(),
+    artist_quiet_page(),
     podcast_page(),
     liked_page(),
   ] {
