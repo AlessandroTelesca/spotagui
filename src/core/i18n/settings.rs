@@ -23,6 +23,8 @@ pub struct SettingsStrings {
   pub soloist_get_key_button: &'static str,
   pub behavior_soloist_audio_quality_name: &'static str,
   pub behavior_soloist_audio_quality_description: &'static str,
+  pub behavior_soloist_at_login_name: &'static str,
+  pub behavior_soloist_at_login_description: &'static str,
   pub behavior_local_music_path_description: &'static str,
   pub behavior_local_music_path_name: &'static str,
   pub behavior_subsonic_password_description: &'static str,
@@ -419,6 +421,10 @@ impl SettingsStrings {
       "behavior.soloist_audio_quality" => (
         self.behavior_soloist_audio_quality_name,
         self.behavior_soloist_audio_quality_description,
+      ),
+      "behavior.soloist_at_login" => (
+        self.behavior_soloist_at_login_name,
+        self.behavior_soloist_at_login_description,
       ),
       "behavior.local_music_path" => (
         self.behavior_local_music_path_name,

@@ -5,11 +5,20 @@
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogEvent {
-  Ready { device_id: String },
-  WsListening { port: u16 },
+  Ready {
+    device_id: String,
+  },
+  WsListening {
+    port: u16,
+  },
   WaitingForLogin,
   LoginFailed,
-  ExpiresIn { count: u32, unit: String },
+  /// `logged in as <account>`: the account name is never kept.
+  LoggedIn,
+  ExpiresIn {
+    count: u32,
+    unit: String,
+  },
   Expired,
   AnotherSession,
   Codec(String),
@@ -58,6 +67,9 @@ pub fn parse_line(line: &str) -> Option<LogEvent> {
   }
   if text.contains("login failed") {
     return Some(LogEvent::LoginFailed);
+  }
+  if text.contains("logged in as ") {
+    return Some(LogEvent::LoggedIn);
   }
   if let Some((count, after)) = number_after(text, "client expires in ") {
     return Some(LogEvent::ExpiresIn {
@@ -183,6 +195,14 @@ mod tests {
   fn parse_line_spots_waiting_for_login_with_the_dash() {
     let line = "09:43:32.275 I [/f:475                          ] waiting for login \u{2014} connect to \"spotatui\" from your Spotify app";
     assert_eq!(parse_line(line), Some(LogEvent::WaitingForLogin));
+  }
+
+  #[test]
+  fn parse_line_spots_the_login_without_keeping_the_account() {
+    assert_eq!(
+      parse_line("I [/f:1 ] logged in as someone"),
+      Some(LogEvent::LoggedIn)
+    );
   }
 
   #[test]

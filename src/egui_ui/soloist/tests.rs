@@ -29,7 +29,13 @@ fn the_settings_view_is_built_from_the_schema_with_options_value_and_availabilit
   let mut app = App::default();
   let view = settings_view(&app);
   assert!(view.has_soloist);
-  let ids: Vec<_> = view.rows.iter().map(|row| row.id.as_str()).collect();
+  // The at-login row is there only where a systemd user manager runs.
+  let ids: Vec<_> = view
+    .rows
+    .iter()
+    .map(|row| row.id.as_str())
+    .filter(|id| *id != AT_LOGIN)
+    .collect();
   assert_eq!(ids, vec![ENGINE, PATH, KEY, QUALITY, BITRATE]);
   let engine = view.row(ENGINE).unwrap();
   assert_eq!(engine.name, "Playback Engine");

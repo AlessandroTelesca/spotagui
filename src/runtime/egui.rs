@@ -70,6 +70,11 @@ pub fn run_spotagui() -> Result<()> {
     // the real cover URLs of its pages over the network (plain HTTPS, no credentials);
     // `--write-demo-pages` touches no network.
     Args::WriteDemo(dir) => egui_ui::demo::write_pages(std::path::Path::new(&dir)),
+    // Soloist alone for the systemd user unit: no window, no instance lock, no librespot and no
+    // login of ours; it reads the config and the saved key and runs Soloist.
+    Args::SoloistService => {
+      std::process::exit(crate::infra::soloist::service::run_soloist_service())
+    }
     Args::Offline(dir) => {
       mem::start();
       egui_ui::run_window(Mode::Offline(dir), began)
@@ -88,6 +93,7 @@ const USAGE: &str = "usage: spotagui [OPTION]
   (no arguments)             start the player
   --offline [DIR]            demo window, no engine and no login (pages from DIR)
   --write-demo-pages DIR     write the demo pages into DIR
+  --soloist-service          run only Soloist, without a window (the systemd user unit)
   --probe-first-frame        time the first frame and exit
   --probe-viz [SECONDS]      read the audio capture for a while (default 5)
   --debug                    start the player with debug logging
@@ -102,6 +108,7 @@ enum Args {
   WriteDemo(String),
   ProbeFirstFrame,
   ProbeViz(u64),
+  SoloistService,
   Help,
   Version,
   Unknown(String),
@@ -127,6 +134,7 @@ fn parse_args(args: &[String]) -> Args {
       "--version" | "-V" => return Args::Version,
       "--debug" => debug = true,
       "--probe-first-frame" => mode = Args::ProbeFirstFrame,
+      "--soloist-service" => mode = Args::SoloistService,
       "--probe-viz" => {
         mode = Args::ProbeViz(value(&mut at).and_then(|v| v.parse().ok()).unwrap_or(5));
       }
@@ -173,6 +181,17 @@ mod args_tests {
     assert_eq!(parse(&["--probe-first-frame"]), Args::ProbeFirstFrame);
     assert_eq!(parse(&["--probe-viz"]), Args::ProbeViz(5));
     assert_eq!(parse(&["--probe-viz", "9"]), Args::ProbeViz(9));
+  }
+
+  #[test]
+  fn the_soloist_service_flag_is_its_own_mode_and_a_bad_argument_still_wins() {
+    assert_eq!(parse(&["--soloist-service"]), Args::SoloistService);
+    assert_eq!(
+      parse(&["--soloist-service", "--bogus"]),
+      Args::Unknown("--bogus".into())
+    );
+    assert_eq!(parse(&["--soloist-service", "-h"]), Args::Help);
+    assert!(USAGE.contains("--soloist-service"));
   }
 
   #[test]

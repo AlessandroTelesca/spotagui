@@ -1089,9 +1089,10 @@ fn engine_of(
 }
 
 /// The rows the Soloist setup shows, in the order it shows them.
-const SOLOIST_ROWS: [&str; 5] = [
+const SOLOIST_ROWS: [&str; 6] = [
   "behavior.playback_engine",
   "behavior.soloist_path",
+  "behavior.soloist_at_login",
   "behavior.soloist_api_key",
   "behavior.soloist_audio_quality",
   "behavior.streaming_bitrate",

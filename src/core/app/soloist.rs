@@ -256,6 +256,34 @@ impl App {
     Some(start)
   }
 
+  /// "Start Soloist at login" was switched in Settings: remember it for the supervisor and
+  /// have the unit written or removed.
+  pub(crate) fn soloist_at_login_changed(&mut self) {
+    let on = self.user_config.behavior.soloist_at_login;
+    crate::infra::soloist::service::set_enabled(on);
+    self.dispatch_without_spinner(IoEvent::SoloistAtLogin(on));
+  }
+
+  /// The unit could not be set up: the setting goes back off, with the reason.
+  pub(crate) fn soloist_at_login_failed(&mut self, error: &str) {
+    crate::infra::soloist::service::set_enabled(false);
+    self.user_config.behavior.soloist_at_login = false;
+    for item in self
+      .settings_items
+      .iter_mut()
+      .chain(self.settings_saved_items.iter_mut())
+      .filter(|item| item.id == "behavior.soloist_at_login")
+    {
+      item.value = SettingValue::Bool(false);
+    }
+    if let Err(e) = self.user_config.save_config() {
+      log::warn!("could not save the settings: {e}");
+    }
+    self.display_revisions.bump(DisplayDomain::Settings);
+    let message = self.strings().status.infra.soloist_service_failed(error);
+    self.set_error_status_message(message, 15);
+  }
+
   pub(crate) fn stand_by_librespot(
     &mut self,
     recovery_tx: tokio::sync::mpsc::UnboundedSender<crate::infra::player::StreamingRecoveryRequest>,
@@ -523,6 +551,19 @@ mod tests {
       "behavior.soloist_path",
       SettingValue::String(value.to_string()),
     )
+  }
+
+  #[test]
+  fn switching_start_at_login_dispatches_the_unit_change_and_a_failure_turns_it_back_off() {
+    let (mut app, rx) = session_free_app();
+    app.user_config.behavior.soloist_at_login = true;
+    app.soloist_at_login_changed();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SoloistAtLogin(true))));
+    app.soloist_at_login_failed("no bus");
+    assert!(!app.user_config.behavior.soloist_at_login);
+    assert!(app.status_message_is_error());
+    assert!(app.status_message().is_some_and(|m| m.contains("no bus")));
+    crate::infra::soloist::service::set_enabled(false);
   }
 
   #[test]
