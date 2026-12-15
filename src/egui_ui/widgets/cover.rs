@@ -199,6 +199,27 @@ enum Draw {
 }
 
 impl Swap {
+  /// [`Swap::step`], or with `snap` (the change happened while the window was hidden,
+  /// `link::snapping`) `want` at once: no reveal starts and a running one ends. It holds for the
+  /// whole stale change, so a picture still loading shows the placeholder and then just appears.
+  fn frame(
+    &mut self,
+    want: Option<&str>,
+    ready: &dyn Fn(&str) -> bool,
+    now: f64,
+    snap: bool,
+  ) -> Draw {
+    if !snap {
+      return self.step(want, ready, now);
+    }
+    let want = want.map(str::to_owned);
+    *self = Swap {
+      shown: want.clone(),
+      ..Swap::default()
+    };
+    Draw::Plain(want)
+  }
+
   /// Advances to `want` at `now`. `ready` says whether a picture can be drawn.
   fn step(&mut self, want: Option<&str>, ready: &dyn Fn(&str) -> bool, now: f64) -> Draw {
     let want = want.map(str::to_owned);
@@ -272,7 +293,8 @@ fn paint_swapping(
   let now = ui.input(|input| input.time);
   let mut swap: Swap = ui.data(|data| data.get_temp(id)).unwrap_or_default();
   let ready = |url: &str| covers.get(url, bucket).is_some();
-  let draw = swap.step(url, &ready, now);
+  let snap = crate::egui_ui::link::snapping(ui.ctx());
+  let draw = swap.frame(url, &ready, now, snap);
   ui.data_mut(|data| data.insert_temp(id, swap));
   match draw {
     Draw::Plain(shown) => paint(ui, palette, covers, shown.as_deref(), bucket, rect, radius),
@@ -812,5 +834,65 @@ mod swap_tests {
     assert_eq!(ease_out(0.0), 0.0);
     assert_eq!(ease_out(1.0), 1.0);
     assert!(ease_out(0.2) > 0.4);
+  }
+
+  #[test]
+  fn a_change_the_window_was_hidden_for_shows_the_new_cover_on_the_first_frame() {
+    let mut swap = Swap::default();
+    swap.frame(Some("a"), &all, 0.0, false);
+    assert_eq!(
+      swap.frame(Some("b"), &all, 600.0, true),
+      Draw::Plain(Some("b".into())),
+      "no reveal starts"
+    );
+    assert_eq!(
+      swap.frame(Some("b"), &all, 600.1, true),
+      Draw::Plain(Some("b".into()))
+    );
+  }
+
+  #[test]
+  fn a_stale_change_whose_picture_is_late_shows_it_without_a_reveal_when_it_arrives() {
+    let mut swap = Swap::default();
+    swap.frame(Some("a"), &all, 0.0, false);
+    let only_old = |url: &str| url == "a";
+    assert_eq!(
+      swap.frame(Some("b"), &only_old, 600.0, true),
+      Draw::Plain(Some("b".into()))
+    );
+    assert_eq!(
+      swap.frame(Some("b"), &all, 601.0, true),
+      Draw::Plain(Some("b".into())),
+      "the texture arriving later is no reveal"
+    );
+  }
+
+  #[test]
+  fn a_live_change_with_a_slow_picture_still_reveals_when_it_arrives() {
+    let mut swap = Swap::default();
+    swap.frame(Some("a"), &all, 0.0, false);
+    let only_old = |url: &str| url == "a";
+    assert!(matches!(
+      swap.frame(Some("b"), &only_old, 600.0, false),
+      Draw::Reveal { .. }
+    ));
+    swap.frame(Some("b"), &all, 602.0, false);
+    assert!(matches!(
+      swap.frame(Some("b"), &all, 602.1, false),
+      Draw::Reveal { p, .. } if p > 0.0
+    ));
+  }
+
+  #[test]
+  fn a_reveal_running_when_the_window_was_hidden_is_over_on_return() {
+    let mut swap = Swap::default();
+    swap.frame(Some("a"), &all, 0.0, false);
+    swap.frame(Some("b"), &all, 1.0, false);
+    swap.frame(Some("b"), &all, 1.1, false);
+    // The same cover, drawn again long after (egui's input time is the wall clock).
+    assert_eq!(
+      swap.frame(Some("b"), &all, 500.0, false),
+      Draw::Plain(Some("b".into()))
+    );
   }
 }

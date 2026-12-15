@@ -3,7 +3,7 @@
 //! [`Inbound`] values over an unbounded channel. Neither side ever waits for the other.
 
 use super::cache::{PageKey, Pages};
-use super::model::Snapshot;
+use super::model::{item_key, Snapshot};
 use super::onboarding::Questions;
 use super::viz::VizSlot;
 use crate::core::action::Action;
@@ -11,6 +11,7 @@ use crate::core::plugin_api::TrackInfo;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// What a region of the window asks for. Regions return these; they never touch the engine.
@@ -114,8 +115,9 @@ pub enum Call {
   /// `App::request_track_details`: everything Spotify says about the track, for the Info dialog;
   /// the runtime also starts publishing it.
   TrackDetails { uri: String },
-  /// Smart DJ on or off for the playing playlist. Run by the runtime, which owns the session.
-  SmartDj(bool),
+  /// A Smart DJ click (start or stop, a new order, continue the stored one) for the playing
+  /// playlist or album. Run by the runtime, which owns the session.
+  SmartDj(super::smartdj::DjCmd),
   /// `App::move_library_item`: a playlist or folder of the library goes before `before`, else to
   /// the end of folder `into`, else to the end of the top level.
   MoveLibraryItem {
@@ -310,13 +312,22 @@ impl Shared {
 
   /// Change the snapshot and wake the window.
   pub fn update(&self, change: impl FnOnce(&mut Snapshot)) {
-    change(&mut self.lock());
+    Self::stamped(&mut self.lock(), change);
     self.ctx.request_repaint();
   }
 
   /// Change the snapshot without waking the window (the playhead, which it interpolates).
   pub fn update_quietly(&self, change: impl FnOnce(&mut Snapshot)) {
-    change(&mut self.lock());
+    Self::stamped(&mut self.lock(), change);
+  }
+
+  /// Runs `change`, and stamps `item_changed` when it changed the playing item.
+  fn stamped(snapshot: &mut Snapshot, change: impl FnOnce(&mut Snapshot)) {
+    let before = Arc::clone(&snapshot.playback);
+    change(snapshot);
+    if item_key(&before) != item_key(&snapshot.playback) {
+      snapshot.item_changed = Instant::now();
+    }
   }
 
   /// Wake the window for a repaint without changing the snapshot (a new visualizer frame).
@@ -341,6 +352,55 @@ impl Shared {
   fn lock(&self) -> std::sync::MutexGuard<'_, Snapshot> {
     self.snapshot.lock().unwrap_or_else(PoisonError::into_inner)
   }
+}
+
+/// A track change that the window first draws later than this after it happened is stale: the
+/// window was hidden (another workspace, minimised), so it shows the new track as it is, with no
+/// animation. Why: a hidden window gets no frames, so the animations would start on return. The
+/// age of the change is the test, never the gap between two drawn frames: egui draws nothing
+/// while a visible window is idle, and the next track change after minutes of that is live and
+/// must animate. A live change is drawn within a few frames (the engine's `update` wakes the
+/// window at once), so the threshold only has to clear a busy frame.
+pub const STALE_AFTER: Duration = Duration::from_millis(500);
+
+/// Whether a change stamped at `changed` is stale at the frame drawn at `now`.
+pub fn is_stale(changed: Instant, now: Instant) -> bool {
+  now.saturating_duration_since(changed) > STALE_AFTER
+}
+
+/// The window's verdict on the playing item's latest change, made once at the first frame that
+/// sees it and kept until the item changes again.
+#[derive(Debug, Default)]
+pub struct Change {
+  seen: Option<Instant>,
+  snap: bool,
+}
+
+impl Change {
+  /// This frame's verdict: true while the latest change is a stale one. It holds for that whole
+  /// change, so a texture or palette that arrives late still snaps instead of animating then.
+  pub fn frame(&mut self, changed: Instant, now: Instant) -> bool {
+    if self.seen != Some(changed) {
+      self.seen = Some(changed);
+      self.snap = is_stale(changed, now);
+    }
+    self.snap
+  }
+}
+
+fn snap_id() -> egui::Id {
+  egui::Id::unique("track-change-snaps")
+}
+
+/// Publishes the frame's verdict for the animations to read (see [`snapping`]).
+pub fn set_snapping(ctx: &egui::Context, snap: bool) {
+  ctx.data_mut(|data| data.insert_temp(snap_id(), snap));
+}
+
+/// Whether track-change animations go straight to their end state: the latest change happened
+/// while the window was hidden. Every one of them asks this one question.
+pub fn snapping(ctx: &egui::Context) -> bool {
+  ctx.data(|data| data.get_temp(snap_id())).unwrap_or(false)
 }
 
 /// The window's half of the link.
@@ -417,5 +477,63 @@ mod tests {
     assert!(!shared.is_closed());
     shared.close();
     assert!(shared.is_closed());
+  }
+
+  #[test]
+  fn a_change_of_the_playing_item_is_stamped_and_a_position_or_pause_is_not() {
+    use crate::egui_ui::model::{NowPlaying, PlaybackView};
+    let shared = Shared::new(egui::Context::default());
+    let first = shared.snapshot().item_changed;
+    std::thread::sleep(Duration::from_millis(5));
+    let playing = |title: &str, is_playing: bool| {
+      Arc::new(PlaybackView {
+        item: Some(NowPlaying {
+          title: title.into(),
+          is_playing,
+          ..NowPlaying::default()
+        }),
+        ..PlaybackView::default()
+      })
+    };
+    shared.update(|snapshot| snapshot.playback = playing("A", true));
+    let a = shared.snapshot().item_changed;
+    assert!(a > first);
+    std::thread::sleep(Duration::from_millis(5));
+    shared.update(|snapshot| snapshot.playback = playing("A", false));
+    assert_eq!(shared.snapshot().item_changed, a, "pausing is no change");
+    shared.update_quietly(|snapshot| snapshot.playback = playing("B", false));
+    assert!(shared.snapshot().item_changed > a);
+  }
+
+  #[test]
+  fn a_change_first_drawn_long_after_it_happened_is_stale_and_one_drawn_at_once_is_live() {
+    let changed = Instant::now();
+    let mut change = Change::default();
+    assert!(change.frame(changed, changed + Duration::from_secs(30)));
+    let mut change = Change::default();
+    assert!(!change.frame(changed, changed + Duration::from_millis(80)));
+  }
+
+  #[test]
+  fn a_verdict_holds_for_the_whole_change_and_the_next_change_is_judged_afresh() {
+    let first = Instant::now();
+    let mut change = Change::default();
+    assert!(change.frame(first, first + Duration::from_secs(30)));
+    // A late texture or palette frames later: still the stale change's.
+    assert!(change.frame(first, first + Duration::from_secs(31)));
+    // The window then idles for minutes (egui draws nothing) and a live change follows.
+    let second = first + Duration::from_secs(900);
+    assert!(!change.frame(second, second + Duration::from_millis(40)));
+    assert!(!change.frame(second, second + Duration::from_secs(5)));
+  }
+
+  #[test]
+  fn the_animations_ask_the_frames_verdict_from_the_context() {
+    let ctx = egui::Context::default();
+    assert!(!snapping(&ctx));
+    set_snapping(&ctx, true);
+    assert!(snapping(&ctx));
+    set_snapping(&ctx, false);
+    assert!(!snapping(&ctx));
   }
 }

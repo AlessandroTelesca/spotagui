@@ -205,9 +205,11 @@ impl Fullscreen {
       self.scene.reset_stack();
     }
     self.track = key;
-    self
-      .cover
-      .set(item.and_then(|item| item.image_url.as_deref()), time);
+    self.cover.set(
+      item.and_then(|item| item.image_url.as_deref()),
+      time,
+      crate::egui_ui::link::snapping(&ctx),
+    );
     self.started = true;
 
     ui.scope_builder(UiBuilder::new().id_salt("fullscreen-view"), |ui| {
@@ -496,12 +498,13 @@ struct CoverFade {
 }
 
 impl CoverFade {
-  fn set(&mut self, url: Option<&str>, time: f64) {
+  fn set(&mut self, url: Option<&str>, time: f64, snap: bool) {
     if self.set && self.shown.as_deref() == url {
       return;
     }
-    // The first cover of the view is there at once.
-    self.since = self.set.then_some(time);
+    // The first cover of the view is there at once, and so is one whose change the window was
+    // hidden for (`link::snapping`).
+    self.since = (self.set && !snap).then_some(time);
     self.set = true;
     self.from = self.shown.take();
     self.shown = url.map(str::to_owned);
@@ -929,13 +932,22 @@ mod tests {
   #[test]
   fn the_first_cover_is_there_at_once_and_a_new_one_fades_in_over_it() {
     let mut fade = CoverFade::default();
-    fade.set(Some("a"), 5.0);
+    fade.set(Some("a"), 5.0, false);
     assert!(!fade.fading(5.0));
-    fade.set(Some("a"), 6.0);
+    fade.set(Some("a"), 6.0, false);
     assert!(!fade.fading(6.0));
-    fade.set(Some("b"), 7.0);
+    fade.set(Some("b"), 7.0, false);
     assert!(fade.fading(7.1));
     assert_eq!(fade.from.as_deref(), Some("a"));
     assert!(!fade.fading(7.0 + COVER_FADE));
+  }
+
+  #[test]
+  fn a_cover_changed_while_the_window_was_hidden_replaces_the_old_one_without_a_fade() {
+    let mut fade = CoverFade::default();
+    fade.set(Some("a"), 5.0, false);
+    fade.set(Some("b"), 90.0, true);
+    assert!(!fade.fading(90.0));
+    assert_eq!(fade.shown.as_deref(), Some("b"));
   }
 }

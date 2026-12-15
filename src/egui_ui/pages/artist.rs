@@ -8,6 +8,7 @@ use super::Pick;
 use crate::egui_ui::cache::Covers;
 use crate::egui_ui::model::{Card, CollectionView};
 use crate::egui_ui::style::{self, Palette};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{Align, CursorIcon, Layout, RichText, Sense, Ui};
 
 /// Popular shows this many top tracks, and this many after "See more".
@@ -186,6 +187,56 @@ pub fn sections(
   }
 }
 
+/// How many lines of the biography show before "Show more", and the widest a line of it gets.
+const ABOUT_LINES: usize = 4;
+const ABOUT_WIDTH: f32 = 680.0;
+
+/// The "About" section at the page's end: the active years, then the biography cut at
+/// [`ABOUT_LINES`] lines with "Show more" / "Show less" when it is longer. Nothing without both.
+/// *Why last:* it is read after the music, as on Spotify's page, and a long text there pushes
+/// nothing else down. The galleys come from egui's cache (the job is the same every frame).
+pub fn about(ui: &mut Ui, palette: &Palette, view: &CollectionView, open: &mut bool) {
+  if view.about.is_empty() && view.active.is_empty() {
+    return;
+  }
+  shelf_head(ui, palette, "About", None);
+  if !view.active.is_empty() {
+    ui.label(
+      RichText::new(&view.active)
+        .font(style::regular(13.0))
+        .color(palette.text_2),
+    );
+  }
+  if view.about.is_empty() {
+    return;
+  }
+  ui.add_space(8.0);
+  let width = ui.available_width().min(ABOUT_WIDTH);
+  let font = style::regular(14.0);
+  let job = |max_rows: usize| {
+    let mut job = LayoutJob::simple(view.about.clone(), font.clone(), palette.text, width);
+    job.wrap.max_rows = max_rows;
+    job.wrap.break_anywhere = false;
+    job
+  };
+  let full = ui.painter().layout_job(job(usize::MAX));
+  let long = full.rows.len() > ABOUT_LINES;
+  let galley = if long && !*open {
+    ui.painter().layout_job(job(ABOUT_LINES))
+  } else {
+    full
+  };
+  let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+  ui.painter().galley(rect.left_top(), galley, palette.text);
+  if long {
+    ui.add_space(8.0);
+    if link(ui, palette, if *open { "Show less" } else { "Show more" }) {
+      *open = !*open;
+    }
+  }
+  ui.add_space(4.0);
+}
+
 /// The `album_type` of `card`, `album` when the snapshot has none.
 fn kind_of<'a>(view: &'a CollectionView, card: &Card) -> &'a str {
   view
@@ -268,6 +319,51 @@ mod tests {
     old.album_kinds.clear();
     let shelves = shelves(&old);
     assert_eq!((shelves.len(), shelves[0].title), (1, "Albums"));
+  }
+
+  fn about_height(view: &CollectionView, open: bool) -> f32 {
+    let ctx = eframe::egui::Context::default();
+    style::install(&ctx);
+    let mut height = 0.0;
+    let mut state = open;
+    let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+      let before = ui.min_rect().height();
+      about(ui, &Palette::NEUTRAL, view, &mut state);
+      height = ui.min_rect().height() - before;
+    });
+    output.textures_delta.clear();
+    height
+  }
+
+  #[test]
+  fn the_about_section_is_absent_without_data_and_collapses_a_long_text() {
+    let none = artist(&[]);
+    assert_eq!(about_height(&none, false), 0.0);
+    let years = CollectionView {
+      active: "Active since 1994".into(),
+      ..artist(&[])
+    };
+    assert!(about_height(&years, false) > 0.0);
+    let short = CollectionView {
+      about: "One line.".into(),
+      ..artist(&[])
+    };
+    assert_eq!(about_height(&short, false), about_height(&short, true));
+    let long = CollectionView {
+      about: "A paragraph of text that goes on for a while. ".repeat(40),
+      ..artist(&[])
+    };
+    assert!(about_height(&long, false) < about_height(&long, true));
+  }
+
+  #[test]
+  fn an_old_artist_snapshot_without_about_still_loads() {
+    let mut old = serde_json::to_value(crate::egui_ui::demo::artist_page()).unwrap();
+    let object = old.as_object_mut().unwrap();
+    object.remove("about");
+    object.remove("active");
+    let loaded: CollectionView = serde_json::from_value(old).unwrap();
+    assert!(loaded.about.is_empty() && loaded.active.is_empty());
   }
 
   #[test]

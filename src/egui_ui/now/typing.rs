@@ -103,7 +103,7 @@ impl Typing {
 
   /// Advances to `title` and `artists` at `now`: the texts to show, and whether the change is
   /// still running.
-  fn step(&mut self, title: &str, artists: &str, now: f64) -> ((String, String), bool) {
+  fn step(&mut self, title: &str, artists: &str, now: f64, snap: bool) -> ((String, String), bool) {
     let want = (title.to_owned(), artists.to_owned());
     if !self.seen {
       // The first text of the window is there at once.
@@ -116,7 +116,9 @@ impl Typing {
     } else if self.to != want {
       let empty = want.0.is_empty() && want.1.is_empty();
       let from = self.shown(now);
+      // `snap`: the change happened while the window was hidden (`link::snapping`).
       if empty
+        || snap
         || (from.0.is_empty() && from.1.is_empty() && self.to.0.is_empty() && self.to.1.is_empty())
       {
         // Nothing playing, or a first track after nothing: no typing.
@@ -152,7 +154,8 @@ pub fn visible(ctx: &Context, title: &str, artists: &str) -> (String, String) {
   let id = Id::unique("playing-typing");
   let now = ctx.input(|input| input.time);
   let mut state: Typing = ctx.data(|data| data.get_temp(id)).unwrap_or_default();
-  let (shown, running) = state.step(title, artists, now);
+  let snap = crate::egui_ui::link::snapping(ctx);
+  let (shown, running) = state.step(title, artists, now, snap);
   ctx.data_mut(|data| data.insert_temp(id, state));
   if running {
     ctx.request_repaint_after(Duration::from_secs_f64(STEP));
@@ -221,7 +224,7 @@ mod tests {
   }
 
   fn run(typing: &mut Typing, title: &str, artists: &str, now: f64) -> (String, String) {
-    typing.step(title, artists, now).0
+    typing.step(title, artists, now, false).0
   }
 
   #[test]
@@ -238,17 +241,17 @@ mod tests {
       run(&mut typing, "Newer", "Ab", 1.0 + 0.0301),
       ("".into(), "B".into())
     );
-    let (shown, running) = typing.step("Newer", "Ab", 1.0 + 0.05);
+    let (shown, running) = typing.step("Newer", "Ab", 1.0 + 0.05, false);
     assert_eq!(
       shown,
       ("N".into(), "A".into()),
       "both lines type once both old texts are gone"
     );
     assert!(running);
-    let (shown, running) = typing.step("Newer", "Ab", 1.0 + 0.09);
+    let (shown, running) = typing.step("Newer", "Ab", 1.0 + 0.09, false);
     assert_eq!(shown, ("Newer".into(), "Ab".into()));
     assert!(!running, "ends exactly on the last character");
-    let (_, running) = typing.step("Newer", "Ab", 5.0);
+    let (_, running) = typing.step("Newer", "Ab", 5.0, false);
     assert!(!running, "nothing runs afterwards");
   }
 
@@ -273,5 +276,33 @@ mod tests {
       ("Song".into(), "Band".into())
     );
     assert_eq!(run(&mut typing, "", "", 2.0), ("".into(), "".into()));
+  }
+
+  #[test]
+  fn a_change_the_window_was_hidden_for_shows_the_new_text_whole_at_once() {
+    let mut typing = Typing::default();
+    run(&mut typing, "Old", "Band", 0.0);
+    let (shown, running) = typing.step("Newer", "Ab", 600.0, true);
+    assert_eq!(shown, ("Newer".into(), "Ab".into()));
+    assert!(!running);
+  }
+
+  #[test]
+  fn typing_running_when_the_window_was_hidden_is_over_on_return() {
+    let mut typing = Typing::default();
+    run(&mut typing, "Old", "Band", 0.0);
+    run(&mut typing, "Newer", "Ab", 1.0);
+    let (shown, running) = typing.step("Newer", "Ab", 500.0, false);
+    assert_eq!(shown, ("Newer".into(), "Ab".into()));
+    assert!(!running);
+  }
+
+  #[test]
+  fn a_live_change_after_a_long_idle_still_types() {
+    let mut typing = Typing::default();
+    run(&mut typing, "Old", "Band", 0.0);
+    let (shown, running) = typing.step("Newer", "Ab", 900.0, false);
+    assert_eq!(shown, ("Old".into(), "Band".into()));
+    assert!(running);
   }
 }

@@ -9,7 +9,7 @@ use super::cache::{has_picture, pick, Mosaics, PageKey};
 use super::catalogue::{album_card, artist_card};
 use super::local_match::Matcher;
 use super::model::{CollectionView, Kind, LocalRow};
-use crate::core::app::{AlbumTableContext, App, EpisodeTableContext};
+use crate::core::app::{ActivePeriod, AlbumTableContext, App, EpisodeTableContext};
 use crate::core::plugin_api::{AlbumInfo, TrackInfo};
 use std::collections::HashSet;
 
@@ -103,16 +103,59 @@ fn made_for_you_description(app: &App, uri: &str) -> String {
 
 /// A description as Spotify writes it (`<a href=...>Artist</a>`, `&amp;`, `&#39;`) as plain text.
 pub fn plain_text(html: &str) -> String {
+  strip_markup(html, false)
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// An artist's biography as Spotify writes it (markup, entities, `<br>` between paragraphs) as
+/// plain text: one paragraph per blank-line-separated block, lines kept, links as their text.
+pub fn about_text(html: &str) -> String {
+  let mut out = String::new();
+  let mut blanks = 0;
+  for line in strip_markup(html, true).lines() {
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+      blanks += 1;
+      continue;
+    }
+    if !out.is_empty() {
+      out.push_str(if blanks > 0 { "\n\n" } else { "\n" });
+    }
+    blanks = 0;
+    out.push_str(&line);
+  }
+  out
+}
+
+/// The text of `html` without its tags, entities decoded; with `breaks`, `<br>` and `<p>` /
+/// `</p>` become line breaks. A `<` with no `>` before the next `<` is plain text.
+fn strip_markup(html: &str, breaks: bool) -> String {
   let mut text = String::with_capacity(html.len());
-  let mut in_tag = false;
-  for c in html.chars() {
-    match c {
-      '<' => in_tag = true,
-      '>' if in_tag => in_tag = false,
-      _ if !in_tag => text.push(c),
-      _ => {}
+  let mut rest = html;
+  while let Some(at) = rest.find('<') {
+    text.push_str(&rest[..at]);
+    let after = &rest[at + 1..];
+    match after.find('>') {
+      Some(end) if !after[..end].contains('<') => {
+        let name = after[..end]
+          .trim_start_matches('/')
+          .split(|c: char| c.is_whitespace() || c == '/')
+          .next()
+          .unwrap_or("");
+        if breaks && (name.eq_ignore_ascii_case("br") || name.eq_ignore_ascii_case("p")) {
+          text.push('\n');
+        }
+        rest = &after[end + 1..];
+      }
+      _ => {
+        text.push('<');
+        rest = after;
+      }
     }
   }
+  text.push_str(rest);
   let mut out = String::with_capacity(text.len());
   let mut rest = text.as_str();
   while let Some(at) = rest.find('&') {
@@ -149,7 +192,34 @@ pub fn plain_text(html: &str) -> String {
     }
   }
   out.push_str(rest);
-  out.split_whitespace().collect::<Vec<_>>().join(" ")
+  out
+}
+
+/// The active periods as one line: "Active 1994 to 2009", "Active since 1994", "Active in the
+/// 1990s", several joined by commas; empty when there is none worth showing.
+pub fn active_line(periods: &[ActivePeriod]) -> String {
+  let sane = |year: u16| (1000..=2200).contains(&year);
+  let parts: Vec<String> = periods
+    .iter()
+    .filter_map(|period| match *period {
+      ActivePeriod::Span { start, end: None } if sane(start) => Some(format!("since {start}")),
+      ActivePeriod::Span {
+        start,
+        end: Some(end),
+      } if sane(start) && start == end => Some(format!("in {start}")),
+      ActivePeriod::Span {
+        start,
+        end: Some(end),
+      } if sane(start) && sane(end) && start < end => Some(format!("{start} to {end}")),
+      ActivePeriod::Decade(decade) if sane(decade) => Some(format!("in the {}s", decade / 10 * 10)),
+      _ => None,
+    })
+    .collect();
+  if parts.is_empty() {
+    String::new()
+  } else {
+    format!("Active {}", parts.join(", "))
+  }
 }
 
 /// Gives a playlist page without a picture of its own the mosaic of its first four tracks'
@@ -244,6 +314,8 @@ pub fn artist_view(app: &App) -> Option<CollectionView> {
       .iter()
       .filter_map(artist_card)
       .collect(),
+    about: about_text(&artist.biography),
+    active: active_line(&artist.active_periods),
     ..CollectionView::default()
   })
 }
@@ -442,6 +514,98 @@ mod tests {
   }
 
   #[test]
+  fn a_biography_becomes_plain_paragraphs() {
+    assert_eq!(
+      about_text("Hi <a href=\"spotify:artist:1\">Ines &amp; Co</a>.<br><br>Second &#39;one&#x27;<BR/>next  line\n\n\n\n<p>Third&nbsp;para</p>"),
+      "Hi Ines & Co.\n\nSecond 'one'\nnext line\n\nThird para"
+    );
+    assert_eq!(about_text(""), "");
+    assert_eq!(about_text(" <br> <p></p> "), "");
+  }
+
+  #[test]
+  fn malformed_markup_in_a_biography_survives() {
+    assert_eq!(about_text("a < b and <b>bold"), "a < b and bold");
+    assert_eq!(
+      about_text("tom &amp jerry &#xZZ; &unknown; &"),
+      "tom &amp jerry &#xZZ; &unknown; &"
+    );
+    assert_eq!(about_text("<a href=\"x"), "<a href=\"x");
+  }
+
+  #[test]
+  fn active_periods_make_one_short_line() {
+    use ActivePeriod::{Decade, Span};
+    assert_eq!(
+      active_line(&[Span {
+        start: 1994,
+        end: Some(2009)
+      }]),
+      "Active 1994 to 2009"
+    );
+    assert_eq!(
+      active_line(&[Span {
+        start: 1994,
+        end: None
+      }]),
+      "Active since 1994"
+    );
+    assert_eq!(active_line(&[Decade(1990)]), "Active in the 1990s");
+    assert_eq!(
+      active_line(&[
+        Span {
+          start: 1994,
+          end: Some(2001)
+        },
+        Span {
+          start: 2010,
+          end: None
+        }
+      ]),
+      "Active 1994 to 2001, since 2010"
+    );
+    assert_eq!(active_line(&[]), "");
+    assert_eq!(
+      active_line(&[
+        Span {
+          start: 0,
+          end: None
+        },
+        Span {
+          start: 2009,
+          end: Some(1999)
+        }
+      ]),
+      ""
+    );
+  }
+
+  #[test]
+  fn the_artist_view_carries_the_biography_and_years() {
+    let mut app = App::default();
+    app.artist = Some(crate::core::app::Artist {
+      artist_id: "ar".into(),
+      artist_name: "Oku".into(),
+      image_url: None,
+      albums: Default::default(),
+      related_artists: Vec::new(),
+      top_tracks: Vec::new(),
+      biography: "Hello<br>there".into(),
+      active_periods: vec![ActivePeriod::Decade(1990)],
+      selected_album_index: 0,
+      selected_related_artist_index: 0,
+      selected_top_track_index: 0,
+      artist_hovered_block: crate::core::app::ArtistBlock::Empty,
+      artist_selected_block: crate::core::app::ArtistBlock::Empty,
+    });
+    let view = artist_view(&app).unwrap();
+    assert_eq!(
+      (view.about.as_str(), view.active.as_str()),
+      ("Hello\nthere", "Active in the 1990s")
+    );
+  }
+
+  #[test]
   fn an_artist_the_engine_holds_publishes_its_albums_with_their_types_aligned() {
     use crate::core::app::{Artist, ArtistBlock};
     use crate::core::pagination::Paged;
@@ -466,6 +630,8 @@ mod tests {
       image_url: None,
       related_artists: Vec::new(),
       top_tracks: Vec::new(),
+      biography: String::new(),
+      active_periods: Vec::new(),
       selected_album_index: 0,
       selected_related_artist_index: 0,
       selected_top_track_index: 0,

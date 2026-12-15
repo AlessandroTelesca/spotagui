@@ -5,7 +5,7 @@ mod cast;
 mod catalog;
 pub mod credentials;
 mod details;
-mod json;
+pub(crate) mod json;
 mod lan;
 mod library;
 mod listening;

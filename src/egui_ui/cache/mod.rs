@@ -5,6 +5,7 @@
 mod backfill;
 mod covers;
 mod disk;
+pub mod djorders;
 mod download;
 pub mod features;
 mod local_art;

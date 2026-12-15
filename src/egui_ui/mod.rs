@@ -258,6 +258,8 @@ struct Window {
   shell: shell::State,
   /// Decides and fades the colours the regions draw with.
   themer: theme::Themer,
+  /// Whether the playing item's latest change was missed (the window was hidden).
+  change: link::Change,
   /// No engine: commands go to the in-memory echo.
   offline: bool,
   first_frame: FirstFrame,
@@ -334,6 +336,7 @@ impl Window {
       settings,
       shell,
       themer: theme::Themer::new(Instant::now()),
+      change: link::Change::default(),
       offline: false,
       pages,
       startup,
@@ -704,6 +707,7 @@ impl eframe::App for Window {
       self.restore(key);
     }
     let view = self.link.shared.snapshot();
+    link::set_snapping(ui.ctx(), self.change.frame(view.item_changed, now));
     self.settle_renames(&view);
     self.settle_adds(ui.ctx(), &view);
     // The cover of the opened album, artist or playlist tints the page; Home and Library are no
