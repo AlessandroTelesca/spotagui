@@ -15,6 +15,7 @@ use super::model::{
   RowValue, SavedPlayback, SearchView, SettingRow, SettingsView, Snapshot, SoloistTexts,
   StatusView,
 };
+use super::queue_locals;
 use crate::core::app::{App, DisplayDomain, DisplayRevisions, SettingItem, SettingValue};
 use crate::core::plugin_api::{
   device_list, queue_snapshot, recently_played_snapshot, PlaylistInfo, TrackInfo,
@@ -602,7 +603,15 @@ impl Publisher {
     // The same for the lists: an empty one the engine has not filled yet keeps last session's.
     let queue = changes
       .queue
-      .then(|| queue_view(app))
+      .then(|| {
+        let held = self.shared.snapshot();
+        let scanned = held
+          .collections
+          .local
+          .as_ref()
+          .map_or(&[][..], |list| &list.tracks[..]);
+        queue_view(app, scanned)
+      })
       .filter(|view| !(waiting && view.len() == 0 && held.stale.queue))
       .map(Arc::new);
     if let Some(view) = &queue {
@@ -1362,7 +1371,7 @@ fn history_view(app: &App) -> HistoryView {
   }
 }
 
-fn queue_view(app: &App) -> QueueView {
+fn queue_view(app: &App, scanned: &[TrackInfo]) -> QueueView {
   let mut spotify = queue_snapshot(app);
   let mut manual = app.queue_manual_count();
   let mut origin: Vec<usize> = (0..spotify.items.len()).collect();
@@ -1372,7 +1381,7 @@ fn queue_view(app: &App) -> QueueView {
     &mut origin,
     &mut manual,
   );
-  QueueView {
+  let mut view = QueueView {
     origin,
     spotify,
     native: app.queue_view().1.clone(),
@@ -1382,7 +1391,13 @@ fn queue_view(app: &App) -> QueueView {
     switch: app
       .pending_context_switch()
       .map(|switch| (switch.uri.clone(), switch.name.clone())),
+    locals: Vec::new(),
+  };
+  // A mixed playlist's local songs at the place where they will play.
+  if let Some(next) = app.mixed_upcoming(&queue_locals::context_uris(&view)) {
+    queue_locals::lay(&mut view, next, scanned);
   }
+  view
 }
 
 /// Takes the rows of Spotify's queue group that the own queue mirrors out of the Spotify list, so
@@ -2752,6 +2767,79 @@ mod local_row_tests {
     );
     // The row's track keeps no uri, so nothing takes it for a Spotify track.
     assert!(view.tracks.iter().skip(1).all(|track| track.uri.is_none()));
+  }
+
+  /// A mixed session of "spotify:playlist:p" at its first song, Spotify's list holding `b`.
+  fn app_in_a_mixed_session() -> App {
+    use crate::core::mixed_plan::Entry;
+    let mut app = App::default();
+    app.mixed_set_library(true);
+    app.queue = Some(crate::core::app::QueueState {
+      currently_playing: None,
+      queue: vec![crate::core::plugin_api::PlayableInfo::Track(
+        crate::core::test_helpers::queued_track("spotify:track:b", "Bee"),
+      )],
+    });
+    app.mixed_play(crate::core::app::MixedPlay {
+      playlist: "spotify:playlist:p".to_owned(),
+      order: Some(vec![
+        Entry::spotify("spotify:track:a"),
+        Entry::local(
+          "spotify:local:Band:Album:Beta:200",
+          "file:///music/beta.mp3",
+        ),
+        Entry::spotify("spotify:track:b"),
+      ]),
+      shown: None,
+      shuffle: Some(false),
+      target: crate::core::app::MixedTarget::Entry {
+        uri: "spotify:track:a".to_owned(),
+        position: Some(0),
+        file: None,
+      },
+    });
+    app.note_display_changes();
+    app
+  }
+
+  #[test]
+  fn the_published_queue_lists_the_sessions_local_song_between_spotifys_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let app = app_in_a_mixed_session();
+    publisher.publish(&app, Instant::now());
+    let queue = Arc::clone(&shared.snapshot().queue);
+    assert_eq!(queue.titles(), ["Beta", "Bee"]);
+    let local = queue.local_at(0).expect("the first row is the local song");
+    assert_eq!(
+      (local.entry, local.uri.as_str()),
+      (1, "spotify:local:Band:Album:Beta:200")
+    );
+    // Spotify's row keeps its place in the engine's list.
+    assert_eq!(queue.engine_index(1), 0);
+    assert!(queue.local_at(1).is_none());
+  }
+
+  #[test]
+  fn a_playlist_with_no_session_publishes_the_engines_queue_as_it_was() {
+    let mut app = app_in_a_mixed_session();
+    let with = queue_view(&app, &[]);
+    assert_eq!(with.locals.len(), 1);
+    app.mixed_play(crate::core::app::MixedPlay {
+      playlist: "spotify:playlist:p".to_owned(),
+      order: Some(vec![crate::core::mixed_plan::Entry::spotify(
+        "spotify:track:a",
+      )]),
+      shown: None,
+      shuffle: Some(false),
+      target: crate::core::app::MixedTarget::First,
+    });
+    assert_eq!(app.mixed_context(), None);
+    let without = queue_view(&app, &[]);
+    assert!(without.locals.is_empty());
+    assert_eq!(without.titles(), ["Bee"]);
+    assert_eq!(without.origin, [0]);
+    assert_eq!(without.manual, 0);
   }
 
   #[test]

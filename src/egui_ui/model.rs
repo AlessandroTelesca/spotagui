@@ -251,12 +251,38 @@ pub struct QueueView {
   /// (`App::pending_context_switch`).
   #[serde(default)]
   pub switch: Option<(String, String)>,
+  /// The local songs of a mixed playlist that the continuation lists between Spotify's own
+  /// entries (`App::mixed_upcoming`): which items of `spotify.items` they are, ascending. Empty
+  /// with no mixed session, and in a view from before this field.
+  #[serde(default)]
+  pub locals: Vec<LocalNext>,
 }
 
+/// A local song listed in the continuation of the Queue tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalNext {
+  /// Its place in `QueueView::spotify.items`.
+  pub at: usize,
+  /// Its place in the playlist's order the session holds. Only a hint: the order may have
+  /// changed since, so a press also names `uri`.
+  pub entry: usize,
+  /// The entry as the playlist holds it (`spotify:local:...`).
+  pub uri: String,
+}
+
+/// What `QueueView::origin` holds for a local song: it has no place in the engine's list.
+pub const NO_ENGINE_PLACE: usize = usize::MAX;
+
 impl QueueView {
-  /// The engine's index of Spotify entry `at` (its place in `spotify.items`).
+  /// The engine's index of Spotify entry `at` (its place in `spotify.items`); meaningless for a
+  /// local song (`NO_ENGINE_PLACE`).
   pub fn engine_index(&self, at: usize) -> usize {
     self.origin.get(at).copied().unwrap_or(at)
+  }
+
+  /// The local song listed at `at` of `spotify.items`, if the item is one.
+  pub fn local_at(&self, at: usize) -> Option<&LocalNext> {
+    self.locals.iter().find(|local| local.at == at)
   }
 
   /// The place in `spotify.items` of the entry the engine knows at `index`.
@@ -272,21 +298,38 @@ impl QueueView {
     self.spotify.items.remove(at);
     if at < self.origin.len() {
       self.origin.remove(at);
-      for o in &mut self.origin[at..] {
+      for o in self.origin[at..]
+        .iter_mut()
+        .filter(|o| **o != NO_ENGINE_PLACE)
+      {
         *o = o.saturating_sub(1);
       }
     }
+    self.locals.retain(|local| local.at != at);
+    for local in self.locals.iter_mut().filter(|local| local.at > at) {
+      local.at -= 1;
+    }
   }
 
-  /// Drops Spotify entries up to and including `at` (a play now), the rest move up.
+  /// Drops the items up to and including `at` (a play now), the rest move up. The engine's own
+  /// list shifts only when the item is one of its entries: a local song starts from the
+  /// playlist, and the engine's list stays as it is until it is read again.
   pub fn drain_spotify_through(&mut self, at: usize) {
-    let gone = self.engine_index(at) + 1;
+    let gone = if self.local_at(at).is_some() {
+      0
+    } else {
+      self.engine_index(at) + 1
+    };
     self.spotify.items.drain(..=at);
     if !self.origin.is_empty() {
       self.origin.drain(..=at.min(self.origin.len() - 1));
-      for o in &mut self.origin {
+      for o in self.origin.iter_mut().filter(|o| **o != NO_ENGINE_PLACE) {
         *o = o.saturating_sub(gone);
       }
+    }
+    self.locals.retain(|local| local.at > at);
+    for local in &mut self.locals {
+      local.at -= at + 1;
     }
   }
 

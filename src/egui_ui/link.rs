@@ -104,6 +104,11 @@ pub enum Call {
   PlayQueueEntry { uri: String, index: usize },
   /// `App::remove_spotify_queue_entry`, addressed the same way.
   RemoveQueueEntry { uri: String, index: usize },
+  /// `App::mixed_play_entry`: start the local song of the playing mixed playlist that the Queue
+  /// tab lists, and go on with the playlist from it. `entry` is its place in the playlist's
+  /// order and `uri` its entry; the order may have changed since the row was shown, so the
+  /// engine looks `uri` up when `entry` no longer holds it.
+  PlayQueueLocal { entry: usize, uri: String },
   /// Play next: `App::queue_next_many`, the tracks go in front of the own queue in this order (a
   /// selection keeps its row order; the next press plays before an earlier one).
   QueueNext(Vec<TrackInfo>),
@@ -241,6 +246,10 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
     }
     Call::RemoveQueueEntry { uri, index } => {
       app.remove_spotify_queue_entry(uri, index);
+      app.note_display_changes();
+    }
+    Call::PlayQueueLocal { entry, uri } => {
+      app.mixed_play_entry(entry, &uri);
       app.note_display_changes();
     }
     Call::QueueNext(tracks) => {

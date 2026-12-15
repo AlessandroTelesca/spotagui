@@ -101,6 +101,7 @@ fixtures are `pub(super) fn`s in `test_support.rs`, imported as
   The session itself reads the player through `raw_playback_snapshot`, never through the snapshot
   with the state laid over it. A new producer of a shuffle change goes through `App::shuffle` or an
   `IoEvent::Shuffle`; one that writes the player's shuffle by another way calls `mixed_note_shuffle`.
+- Every random pair a shuffle boundary needs comes from `Dice::take` (the queue drawn ahead by `mixed_tick`), never from `Dice::next` directly: the Queue tab's preview (`mixed_upcoming`) reads the same queue, and a boundary that drew its own numbers would make the preview lie. A new boundary-like decision that rolls goes through `take` too, and a change to what the preview depends on is covered by `mixed_note_preview`'s key (it bumps `DisplayDomain::Queue`).
 - With no session every hook is a no-op: `mixed_transport` returns false, `mixed_tick` returns
   before it observes anything when no library exists.
 
