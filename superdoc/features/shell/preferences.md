@@ -9,7 +9,7 @@ A centred modal dialog of the window (`src/egui_ui/prefs/`: `mod.rs` the rows an
 
   | Tab | Rows |
   | --- | --- |
-  | Playback | the Soloist setup panel (`soloist::show`: engine, player, access, pairing, quality), `soloist::quality_section` when there is no Soloist build |
+  | Playback | the Soloist setup panel (`soloist::show`: engine, player, "Start Soloist at login" (`behavior.soloist_at_login`, only with a systemd user manager; [soloist-service.md](soloist-service.md)), access, pairing, quality), `soloist::quality_section` when there is no Soloist build |
   | Audio | "Maximum volume" (`max_volume_row`, a percentage slider 10..100, `Command::MaxVolume`; its note names the method in force: player gain, or scaling under Soloist (the stream method is off); see [player-bar](player-bar.md)), "Normalize volume" (engine row `behavior.normalize_volume`, both engines), the engine's audio cache (librespot's switch, or Soloist's read-only line) |
   | Appearance | "Dynamic colouring" and its status line, "Colour amount" (Subtle by default / Colorful, see [theme-and-colour](theme-and-colour.md)), "Default visualizer", "Visualizer smoothing", "Glow style" (Smooth / Reactive / Static, see [visualizer](../pages/visualizer.md#glow-styles)), "Lyrics timing", "Scroll speed" |
   | Library | "Folders first" |
