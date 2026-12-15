@@ -469,26 +469,28 @@ pub fn seed_membership(shared: &super::link::Shared) {
   }
 }
 
-/// The Smart DJ state a `SPOTAGUI_OFFLINE_DJ` scenario shows (`analysing` or `on`).
+/// The Smart DJ state a `SPOTAGUI_OFFLINE_DJ` scenario shows: `reading`, `analysing`, `ordering`,
+/// `ready`, `on` (or `active`), `stopping`. The demo's playlist has a stored order in every one,
+/// so the button's right-click menu offers "Continue last order".
 const DJ_ENV: &str = "SPOTAGUI_OFFLINE_DJ";
 
 fn dj_scenario(value: &str) -> super::smartdj::DjView {
   use super::smartdj::{DjView, Stage};
-  let name = "夜勤 シフト 한국어 ★".to_owned();
-  match value {
-    "analysing" => DjView {
-      stage: Stage::Analysing,
-      name,
-      done: 96,
-      total: 240,
-    },
-    "on" => DjView {
-      stage: Stage::On,
-      name,
-      done: 240,
-      total: 240,
-    },
-    _ => DjView::default(),
+  let (stage, done) = match value {
+    "reading" => (Stage::Reading, 0),
+    "analysing" => (Stage::Analysing, 96),
+    "ordering" => (Stage::Ordering, 240),
+    "ready" => (Stage::Ready, 240),
+    "on" | "active" => (Stage::Active, 240),
+    "stopping" => (Stage::Stopping, 240),
+    _ => (Stage::Off, 0),
+  };
+  DjView {
+    stage,
+    name: "夜勤 シフト 한국어 ★".to_owned(),
+    done,
+    total: if stage == Stage::Off { 0 } else { 240 },
+    stored: vec!["spotify:playlist:pl0".to_owned()],
   }
 }
 
@@ -538,8 +540,14 @@ pub fn echo_search_page(
 }
 
 pub fn echo_call(snapshot: &mut Snapshot, call: &super::link::Call, _now: Instant) {
-  if let super::link::Call::SmartDj(on) = call {
-    snapshot.smart_dj = Arc::new(dj_scenario(if *on { "on" } else { "off" }));
+  if let super::link::Call::SmartDj(cmd) = call {
+    use super::smartdj::{DjCmd, Stage};
+    let off = snapshot.smart_dj.stage == Stage::Off;
+    let on = match cmd {
+      DjCmd::Toggle => off,
+      DjCmd::New | DjCmd::Continue => true,
+    };
+    snapshot.smart_dj = Arc::new(dj_scenario(if on { "on" } else { "off" }));
   }
   if let super::link::Call::QueueNext(tracks) = call {
     let queue = Arc::make_mut(&mut snapshot.queue);

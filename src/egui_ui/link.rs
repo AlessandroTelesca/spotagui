@@ -115,8 +115,9 @@ pub enum Call {
   /// `App::request_track_details`: everything Spotify says about the track, for the Info dialog;
   /// the runtime also starts publishing it.
   TrackDetails { uri: String },
-  /// Smart DJ on or off for the playing playlist. Run by the runtime, which owns the session.
-  SmartDj(bool),
+  /// A Smart DJ click (start or stop, a new order, continue the stored one) for the playing
+  /// playlist or album. Run by the runtime, which owns the session.
+  SmartDj(super::smartdj::DjCmd),
   /// `App::move_library_item`: a playlist or folder of the library goes before `before`, else to
   /// the end of folder `into`, else to the end of the top level.
   MoveLibraryItem {
