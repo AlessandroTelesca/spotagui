@@ -621,6 +621,12 @@ pub struct CollectionView {
   /// `tracks`. Empty when no row is local, else as long as `tracks` (see [`CollectionView::local`]).
   #[serde(default)]
   pub locals: Vec<Option<LocalRow>>,
+  /// An artist's biography as plain paragraphs (Spotify's markup already cleaned); empty for none.
+  #[serde(default)]
+  pub about: String,
+  /// An artist's active years as one line ("Active 1994 to 2009"); empty for none.
+  #[serde(default)]
+  pub active: String,
 }
 
 /// One row of a collection as the table draws it.
@@ -1318,6 +1324,21 @@ pub struct Snapshot {
   pub local: Arc<LocalStatus>,
   pub position: Position,
   pub stale: Stale,
+  /// When the playing item last changed (see [`item_key`]), stamped by `Shared::update`. The
+  /// window compares it with the time of its first frame after the change, to tell a change it
+  /// watched from one that happened while it was hidden (`link::Change`).
+  pub item_changed: Instant,
+}
+
+/// What makes a different playing item for the track-change animations: the track and its cover.
+pub fn item_key(playback: &PlaybackView) -> Option<(&str, Option<&str>, Option<&str>)> {
+  playback.item.as_ref().map(|item| {
+    (
+      item.title.as_str(),
+      item.uri.as_deref(),
+      item.image_url.as_deref(),
+    )
+  })
 }
 
 impl Default for Snapshot {
@@ -1347,6 +1368,7 @@ impl Default for Snapshot {
       local: Arc::default(),
       position: Position::new(0, Instant::now()),
       stale: Stale::default(),
+      item_changed: Instant::now(),
     }
   }
 }

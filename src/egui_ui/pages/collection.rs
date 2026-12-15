@@ -153,6 +153,8 @@ pub struct State {
   popular_more: bool,
   /// The artist shelves that show every card instead of one row.
   shelves_open: Vec<&'static str>,
+  /// The artist's About text shows in full.
+  about_open: bool,
 }
 
 #[derive(Default)]
@@ -756,6 +758,7 @@ pub fn show(
     }
     if view.kind == Kind::Artist {
       super::artist::sections(ui, palette, covers, view, &mut state.shelves_open, picks);
+      super::artist::about(ui, palette, view, &mut state.about_open);
     }
     if view.kind == Kind::Album {
       album_footer(
@@ -2269,6 +2272,10 @@ mod tests {
     assert_eq!(super::super::artist::shelves(&full).len(), 4);
     let bare = demo::artist_bare_page();
     assert!(super::super::artist::shelves(&bare).is_empty() && bare.related.is_empty());
+    // One long biography, one short, one none.
+    let quiet = demo::artist_quiet_page();
+    assert!(full.about.lines().count() > 4 && !bare.about.is_empty() && !bare.about.contains('<'));
+    assert!(quiet.about.is_empty() && quiet.active.is_empty());
   }
 
   #[test]

@@ -47,9 +47,9 @@ worth knowing before adding an event:
 - `GetTrackDetails(uri)` and `GetTrackFeatures(uris, generation)` start on the pump behind the
   auth gate and hand the work to a detached task (`track_info.rs`), like `GetAudioAnalysis`. They
   write `App` only through generation-checked setters (`set_track_features` ignores a run that
-  `cancel_track_features` or a newer `request_track_features` replaced). A features run is one
-  request in flight with a 150 ms pause (`FEATURES_PACE`) and one retry after a rate-limit window;
-  nothing else paces it, the shared rate window is the limit.
+  `cancel_track_features` or a newer `request_track_features` replaced). A features run has
+  up to 6 requests in flight (`FEATURES_IN_FLIGHT`, the first track alone, starts 60 ms apart), no
+  new start while a rate-limit window is open, and one retry after a window; nothing else paces it.
 - `GET tracks/{id}/details` (our own path, `infra/spotify/details.rs`) is one extended-metadata read
   for the track and one for its album, as raw protobuf (the parsed `Track`/`Album` lose the date
   precision). `GET audio-features/{id}` is an UNVERIFIED probe of Spotify's internal

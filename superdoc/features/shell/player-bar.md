@@ -56,6 +56,8 @@ The bar's 56-point cover and the title block are the same spots as the left colu
 - Fullscreen and Lyrics buttons do nothing until the shell drains `asked`; the bar alone cannot open a page.
 - No queue or lyrics-offset controls here; those live in [now-column.md](now-column.md) and the pages.
 
+The bar's cover and text follow the same stale-change rule as the left column: see [Track changes while the window is hidden](now-column.md#track-changes-while-the-window-is-hidden).
+
 ## Related
 
 [small-layout.md](small-layout.md), [now-column.md](now-column.md), [widgets.md](widgets.md), [keys.md](keys.md) (the `d` key), [theme-and-colour.md](theme-and-colour.md), [../../architecture/overview.md](../../architecture/overview.md)

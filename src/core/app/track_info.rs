@@ -265,6 +265,30 @@ impl App {
     self.track_info.revision += 1;
   }
 
+  /// The tracks Spotify answered "no analysis" for, for a window that persists them so they are
+  /// not asked again at the next start.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn track_features_missing(&self) -> Vec<String> {
+    self
+      .track_info
+      .features
+      .entries
+      .iter()
+      .filter(|(_, entry)| matches!(entry, FeatureEntry::Missing))
+      .map(|(uri, _)| uri.clone())
+      .collect()
+  }
+
+  /// Seeds "Spotify has no analysis" answers a window persisted; never overwrites an entry.
+  #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
+  pub fn seed_track_features_missing(&mut self, uris: Vec<String>) {
+    let cache = &mut self.track_info.features.entries;
+    for uri in uris {
+      cache.entry(uri).or_insert(FeatureEntry::Missing);
+    }
+    self.track_info.revision += 1;
+  }
+
   /// Whether a features run of this generation should go on.
   pub(crate) fn track_features_run_is_current(&self, generation: u64) -> bool {
     self.track_info.features.generation == generation
@@ -450,6 +474,17 @@ mod tests {
       .track_details(&format!("spotify:track:{:022}", 39))
       .is_some());
     assert_eq!(app.track_info.details.len(), TRACK_DETAILS_CAPACITY);
+  }
+
+  #[test]
+  fn missing_answers_can_be_saved_and_seeded_without_replacing_found_ones() {
+    let (mut app, _rx) = app_with_events();
+    let found = "spotify:track:found".to_string();
+    app.seed_track_features(vec![(found.clone(), TrackFeatures::default())]);
+    app.seed_track_features_missing(vec![found.clone(), "spotify:track:none".into()]);
+    assert_eq!(app.track_features_missing(), vec!["spotify:track:none"]);
+    assert!(app.track_features(&found).is_some(), "found stays found");
+    assert!(app.track_features_known("spotify:track:none"));
   }
 
   #[test]

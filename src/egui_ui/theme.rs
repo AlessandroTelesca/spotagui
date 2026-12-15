@@ -354,6 +354,17 @@ pub fn ease(t: f32) -> f32 {
   bez(0.1, 1.0, (lo + hi) / 2.0)
 }
 
+/// The length of a fade that follows the playing track: none when its change happened while the
+/// window was hidden (`link::snapping`), so the colours are simply the new ones, however late
+/// their palette arrives.
+fn playback_fade(ctx: &egui::Context) -> Duration {
+  if super::link::snapping(ctx) {
+    Duration::ZERO
+  } else {
+    PLAYBACK_FADE
+  }
+}
+
 /// `from` faded `t` (0 to 1) of the way to `to`, eased.
 pub fn fade(from: &Palette, to: &Palette, t: f32) -> Palette {
   Palette::lerp(from, to, ease(t))
@@ -563,7 +574,7 @@ impl Themer {
     } else if navigated {
       NAVIGATION_FADE
     } else {
-      PLAYBACK_FADE
+      playback_fade(ctx)
     };
     self.app.retarget(app, length, now);
     self.page.retarget(page.unwrap_or(app), length, now);
@@ -730,7 +741,7 @@ impl Surround {
     let length = if wanted != self.lyrics {
       NAVIGATION_FADE
     } else {
-      PLAYBACK_FADE
+      playback_fade(ctx)
     };
     self.lyrics = wanted;
     // Coming in for the first time from nothing: the colours of the tone it fades in from are
@@ -1290,5 +1301,52 @@ mod tests {
       assert_eq!(tone.apply(&p), p);
       assert!(!surround.running(t0 + Duration::from_millis(ms)));
     }
+  }
+
+  #[test]
+  fn a_track_change_the_window_was_hidden_for_takes_its_colours_at_once_even_when_they_come_late() {
+    let t0 = Instant::now();
+    let mut themer = Themer::new(t0);
+    let ctx = egui::Context::default();
+    let (old, new) = (marker(90), marker(140));
+    themer.fade(&ctx, nav(None, None), [None, None, Some(old)], t0);
+    crate::egui_ui::link::set_snapping(&ctx, true);
+    // The new track's palette is not there yet: the old one is held, then the new one arrives.
+    let later = t0 + Duration::from_secs(600);
+    themer.fade(&ctx, nav(None, None), [None, None, Some(old)], later);
+    let theme = themer.fade(&ctx, nav(None, None), [None, None, Some(new)], later);
+    assert_eq!(theme.app, new);
+    assert_eq!(theme.fullscreen, new);
+    assert!(!themer.app.running(later));
+  }
+
+  #[test]
+  fn a_live_track_change_after_a_long_idle_still_fades() {
+    let t0 = Instant::now();
+    let mut themer = Themer::new(t0);
+    let ctx = egui::Context::default();
+    themer.fade(&ctx, nav(None, None), [None, None, Some(marker(90))], t0);
+    let later = t0 + Duration::from_secs(600);
+    themer.fade(
+      &ctx,
+      nav(None, None),
+      [None, None, Some(marker(140))],
+      later,
+    );
+    assert!(themer.app.running(later));
+  }
+
+  #[test]
+  fn a_fade_running_when_the_window_was_hidden_is_over_on_return() {
+    let t0 = Instant::now();
+    let mut themer = Themer::new(t0);
+    let ctx = egui::Context::default();
+    themer.fade(&ctx, nav(None, None), [None, None, Some(marker(90))], t0);
+    let live = t0 + Duration::from_secs(10);
+    themer.fade(&ctx, nav(None, None), [None, None, Some(marker(140))], live);
+    let back = live + Duration::from_secs(300);
+    let theme = themer.fade(&ctx, nav(None, None), [None, None, Some(marker(140))], back);
+    assert_eq!(theme.app, marker(140));
+    assert!(!themer.app.running(back));
   }
 }

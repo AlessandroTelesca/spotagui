@@ -157,7 +157,23 @@ pub fn distance(a: &TrackFeatures, b: &TrackFeatures) -> f32 {
   total / weight
 }
 
-/// Orders `tracks` (id, features) into a smooth listening chain.
+/// How much chance enters the pick of each next track (see [`smart_order_varied`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Variety {
+  /// The next track is drawn from this many cheapest candidates.
+  pub pool: usize,
+  /// A candidate `d` dearer than the cheapest has the weight `exp(-d / temperature)`.
+  pub temperature: f32,
+}
+
+/// What the Smart DJ uses. Why these numbers: see `superdoc/features/shell/smart-dj.md`
+/// ("Randomisation") and the `variety_*` tests, which print the measurements.
+pub const VARIETY: Variety = Variety {
+  pool: 5,
+  temperature: 0.08,
+};
+
+/// Orders `tracks` (id, features) into a smooth listening chain, deterministically.
 ///
 /// - The result holds every id once, in a new order; the same input gives the same output.
 /// - `start` (when it is in the list) is first; otherwise the chain begins with the first track
@@ -169,6 +185,31 @@ pub fn smart_order<Id: Clone + PartialEq>(
   tracks: &[(Id, Option<TrackFeatures>)],
   start: Option<&Id>,
 ) -> Vec<Id> {
+  order_with(tracks, start, None)
+}
+
+/// [`smart_order`] with chance: each next track is drawn by weight from the cheapest few
+/// candidates instead of always the cheapest, a start-less chain opens with a random track,
+/// and the tracks without features are shuffled and their places jittered. The same `rng` state
+/// gives the same order, so a test seeds it.
+pub fn smart_order_varied<Id: Clone + PartialEq>(
+  tracks: &[(Id, Option<TrackFeatures>)],
+  start: Option<&Id>,
+  rng: &mut dyn rand::Rng,
+  variety: Variety,
+) -> Vec<Id> {
+  order_with(tracks, start, Some((rng, variety)))
+}
+
+type Chance<'a> = Option<(&'a mut dyn rand::Rng, Variety)>;
+
+fn order_with<Id: Clone + PartialEq>(
+  tracks: &[(Id, Option<TrackFeatures>)],
+  start: Option<&Id>,
+  mut chance: Chance,
+) -> Vec<Id> {
+  use rand::seq::SliceRandom;
+  use rand::RngExt;
   let total = tracks.len();
   if total == 0 {
     return Vec::new();
@@ -187,25 +228,40 @@ pub fn smart_order<Id: Clone + PartialEq>(
       head = Some(index);
     }
   }
+  let mut first = start_index.filter(|i| usable(*i).is_some());
+  if let Some((rng, _)) = chance.as_mut() {
+    plain.shuffle(&mut **rng);
+    if first.is_none() && !rich.is_empty() {
+      first = Some(rich[rng.random_range(0..rich.len())]);
+    }
+  }
 
-  let chain = chain_order(
-    tracks,
-    &mut rich,
-    start_index.filter(|i| usable(*i).is_some()),
-  );
+  let chain = chain_order(tracks, &mut rich, first, &mut chance);
 
   // Merge: the plain tracks go to evenly spaced slots of the rest of the result.
   let offset = usize::from(head.is_some());
   let rest = total - offset;
+  let spare = plain.len();
+  let mut slots: Vec<usize> = (0..spare).map(|k| ((k + 1) * rest) / (spare + 1)).collect();
+  if let Some((rng, _)) = chance.as_mut() {
+    // Each slot moves by up to a third of the gap to its neighbour, either way.
+    let wobble = rest / (spare + 1) / 3;
+    if wobble > 0 {
+      for slot in &mut slots {
+        let shift = rng.random_range(0..=2 * wobble);
+        *slot = (*slot + shift).saturating_sub(wobble).min(rest - 1);
+      }
+      slots.sort_unstable();
+    }
+  }
   let mut order: Vec<usize> = Vec::with_capacity(total);
   order.extend(head);
   let mut chain = chain.into_iter();
   let mut plain = plain.into_iter();
-  let spare = plain.len();
   let mut next_plain = 0usize;
   for slot in 0..rest {
-    // The k-th plain track (0-based) sits at slot (k+1)*rest/(spare+1).
-    let due = spare > 0 && next_plain < spare && slot == ((next_plain + 1) * rest) / (spare + 1);
+    // The k-th plain track (0-based) sits at the k-th slot (a slot already passed moves on).
+    let due = next_plain < spare && slot >= slots[next_plain];
     let pick = if due {
       next_plain += 1;
       plain.next()
@@ -219,10 +275,50 @@ pub fn smart_order<Id: Clone + PartialEq>(
   order.into_iter().map(|i| tracks[i].0.clone()).collect()
 }
 
+/// The index into `scored` (position, cost) of the candidate to take: the cheapest (the first on
+/// a tie) without chance; with it, a weighted draw among the cheapest `pool`.
+fn pick_candidate(scored: &mut [(usize, f32)], chance: &mut Chance) -> Option<usize> {
+  use rand::RngExt;
+  let (rng, variety) = match chance {
+    Some((rng, variety)) if scored.len() > 1 => (rng, *variety),
+    _ => {
+      // Strictly smaller wins, so the earliest track in the input breaks ties.
+      let mut best: Option<usize> = None;
+      for (i, (_, cost)) in scored.iter().enumerate() {
+        if best.is_none_or(|b| *cost < scored[b].1) {
+          best = Some(i);
+        }
+      }
+      return best;
+    }
+  };
+  let pool = variety.pool.clamp(1, scored.len());
+  // The cheapest `pool` to the front, ties by position so the draw does not depend on how the
+  // sort happened to arrange equals.
+  let by_cost = |a: &(usize, f32), b: &(usize, f32)| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0));
+  scored.select_nth_unstable_by(pool - 1, by_cost);
+  let head = &mut scored[..pool];
+  head.sort_by(by_cost);
+  let floor = head[0].1;
+  let weights: Vec<f32> = head
+    .iter()
+    .map(|(_, cost)| (-(cost - floor) / variety.temperature.max(1e-3)).exp())
+    .collect();
+  let mut draw = rng.random_range(0.0..weights.iter().sum::<f32>());
+  for (i, weight) in weights.iter().enumerate() {
+    if draw < *weight {
+      return Some(i);
+    }
+    draw -= weight;
+  }
+  Some(pool - 1)
+}
+
 fn chain_order<Id>(
   tracks: &[(Id, Option<TrackFeatures>)],
   rich: &mut Vec<usize>,
   start: Option<usize>,
+  chance: &mut Chance,
 ) -> Vec<usize> {
   let features = |index: usize| tracks[index].1.unwrap_or_default();
   let mut chain = Vec::with_capacity(rich.len());
@@ -241,7 +337,7 @@ fn chain_order<Id>(
     let last = *chain.last().unwrap_or(&first);
     let last_features = features(last);
     let last_intensity = intensity(&last_features);
-    let mut best: Option<(usize, f32)> = None;
+    let mut scored: Vec<(usize, f32)> = Vec::with_capacity(rich.len());
     for (position, &candidate) in rich.iter().enumerate() {
       let candidate_features = features(candidate);
       let mut cost = distance(&last_features, &candidate_features);
@@ -258,14 +354,12 @@ fn chain_order<Id>(
           cost += WAVE_PENALTY * (run + 1 - WAVE_MAX_RUN) as f32;
         }
       }
-      // Strictly smaller wins, so the earliest track in the input breaks ties.
-      if best.is_none_or(|(_, best_cost)| cost < best_cost) {
-        best = Some((position, cost));
-      }
+      scored.push((position, cost));
     }
-    let Some((position, _)) = best else {
+    let Some(pick) = pick_candidate(&mut scored, chance) else {
       break;
     };
+    let position = scored[pick].0;
     let picked = rich.remove(position);
     if let (Some(from), Some(to)) = (last_intensity, intensity(&features(picked))) {
       let step = to - from;
@@ -432,5 +526,155 @@ mod tests {
       longest = longest.max(run);
     }
     assert!(longest <= WAVE_MAX_RUN + 1, "{order:?}");
+  }
+
+  // --- chance ---
+
+  use rand::rngs::StdRng;
+  use rand::seq::SliceRandom;
+  use rand::SeedableRng;
+  use std::collections::HashSet;
+
+  /// A playlist of `n` tracks with spread-out features, `plain` of them without any.
+  fn playlist(n: u32, plain: u32) -> Vec<(u32, Option<TrackFeatures>)> {
+    let mut rng = StdRng::seed_from_u64(99);
+    (0..n)
+      .map(|i| {
+        let features = (i >= plain).then(|| {
+          let r = |rng: &mut StdRng| rand::RngExt::random_range(rng, 0.0f32..1.0);
+          TrackFeatures {
+            tempo: Some(70.0 + 100.0 * r(&mut rng)),
+            key: Some((r(&mut rng) * 12.0) as u8 % 12),
+            mode: Some((r(&mut rng) * 2.0) as u8 % 2),
+            loudness: Some(-24.0 + 16.0 * r(&mut rng)),
+            ..TrackFeatures::default()
+          }
+        });
+        (i, features)
+      })
+      .collect()
+  }
+
+  fn pairs(order: &[u32]) -> HashSet<(u32, u32)> {
+    order
+      .windows(2)
+      .map(|w| (w[0].min(w[1]), w[0].max(w[1])))
+      .collect()
+  }
+
+  fn mean_step(tracks: &[(u32, Option<TrackFeatures>)], order: &[u32]) -> f32 {
+    let of = |id: &u32| tracks[*id as usize].1.unwrap_or_default();
+    let sum: f32 = order
+      .windows(2)
+      .map(|w| distance(&of(&w[0]), &of(&w[1])))
+      .sum();
+    sum / (order.len() - 1) as f32
+  }
+
+  fn varied(tracks: &[(u32, Option<TrackFeatures>)], seed: u64, v: Variety) -> Vec<u32> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    smart_order_varied(tracks, Some(&0), &mut rng, v)
+  }
+
+  /// Mean share of neighbour pairs two seeds have in common, and the mean step, for `v`.
+  fn measure(v: Variety) -> (f32, f32) {
+    let tracks = playlist(150, 0);
+    let orders: Vec<Vec<u32>> = (1..=8).map(|seed| varied(&tracks, seed, v)).collect();
+    let (mut shared, mut count) = (0.0, 0);
+    for a in 0..orders.len() {
+      for b in a + 1..orders.len() {
+        let common = pairs(&orders[a]).intersection(&pairs(&orders[b])).count();
+        shared += common as f32 / (orders[a].len() - 1) as f32;
+        count += 1;
+      }
+    }
+    let step = orders.iter().map(|o| mean_step(&tracks, o)).sum::<f32>() / orders.len() as f32;
+    (shared / count as f32, step)
+  }
+
+  #[test]
+  #[ignore = "prints the sweep the strength was chosen from: cargo test variety_numbers -- --ignored --nocapture"]
+  fn variety_numbers_for_choosing_the_strength() {
+    let tracks = playlist(150, 0);
+    let greedy = smart_order(&tracks, Some(&0));
+    let mut shuffled: Vec<u32> = (0..150).collect();
+    shuffled.shuffle(&mut StdRng::seed_from_u64(5));
+    println!(
+      "greedy step {:.3}, shuffle step {:.3}",
+      mean_step(&tracks, &greedy),
+      mean_step(&tracks, &shuffled)
+    );
+    for pool in [1, 3, 4, 5, 6, 8] {
+      for temperature in [0.04, 0.08, 0.12, 0.2] {
+        let (shared, step) = measure(Variety { pool, temperature });
+        println!("pool {pool} temp {temperature}: shared pairs {shared:.3}, step {step:.3}");
+      }
+    }
+  }
+
+  #[test]
+  fn the_chosen_variety_differs_between_seeds_yet_stays_smooth() {
+    let tracks = playlist(150, 0);
+    let greedy = smart_order(&tracks, Some(&0));
+    let greedy_step = mean_step(&tracks, &greedy);
+    let mut shuffled: Vec<u32> = (0..150).collect();
+    shuffled.shuffle(&mut StdRng::seed_from_u64(5));
+    let shuffle_step = mean_step(&tracks, &shuffled);
+    let (shared, step) = measure(VARIETY);
+    // Two orders share well under half of their neighbour pairs ...
+    assert!(shared < 0.45, "shared pairs {shared}");
+    // ... the average step stays near greedy's and far below a shuffle's.
+    assert!(
+      step < greedy_step * 1.6,
+      "step {step} vs greedy {greedy_step}"
+    );
+    assert!(
+      step < shuffle_step * 0.6,
+      "step {step} vs shuffle {shuffle_step}"
+    );
+  }
+
+  #[test]
+  fn the_same_seed_gives_the_same_varied_order_and_every_id_once() {
+    let tracks = playlist(60, 7);
+    let a = varied(&tracks, 3, VARIETY);
+    assert_eq!(a, varied(&tracks, 3, VARIETY));
+    assert_ne!(a, varied(&tracks, 4, VARIETY));
+    assert_eq!(a[0], 0, "the start stays first");
+    let mut sorted = a.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..60).collect::<Vec<u32>>());
+  }
+
+  #[test]
+  fn without_a_start_the_opening_track_and_the_plain_tracks_vary_with_the_seed() {
+    let tracks = playlist(60, 8);
+    let open = |seed| {
+      let mut rng = StdRng::seed_from_u64(seed);
+      smart_order_varied(&tracks, None, &mut rng, VARIETY)
+    };
+    let firsts: HashSet<u32> = (1..=12).map(|seed| open(seed)[0]).collect();
+    assert!(firsts.len() >= 4, "openers {firsts:?}");
+    // The tracks without features (ids 0..8) land in different places, yet stay spread out:
+    // none of the three quarters is without one for any seed.
+    let places: HashSet<Vec<usize>> = (1..=6)
+      .map(|seed| {
+        let order = open(seed);
+        let at: Vec<usize> = (0..60).filter(|&i| order[i] < 8).collect();
+        assert!(at[0] < 20 && at[7] > 40, "{at:?}");
+        at
+      })
+      .collect();
+    assert!(places.len() >= 4);
+  }
+
+  #[test]
+  fn a_pool_of_one_is_the_greedy_order() {
+    let tracks = playlist(80, 0);
+    let one = Variety {
+      pool: 1,
+      temperature: 0.08,
+    };
+    assert_eq!(varied(&tracks, 9, one), smart_order(&tracks, Some(&0)));
   }
 }
