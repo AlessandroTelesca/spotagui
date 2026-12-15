@@ -66,8 +66,8 @@ worth knowing before adding an event:
   `core/local_entry.rs`.
 - `AddTrackToPlaylist` with a `spotify:local:` uri has its own arm in `handle_network_event`
   (`add_local_track_to_playlist`): `ids::track_id` cannot read it and the add used to be dropped
-  silently. It posts the uri as it is; whether Spotify's service accepts it is UNVERIFIED, and a
-  refusal goes through `handle_error` like any failed add.
+  silently. It posts the uri as it is; the user confirmed in the real app that the service accepts adds and
+  removals of local entries, and a refusal still goes through `handle_error` like any failed add.
 - `MoveLibraryItem(item, before, into_folder)` and `CreateLibraryFolder(name)` edit the rootlist
   (`PUT me/playlists/order`, `POST me/playlists/folders`); both fetch `GetPlaylists` afterwards, a
   failed move too. Addressing is by identity (`spotify:playlist:..`, `spotify:folder:<group id>`);

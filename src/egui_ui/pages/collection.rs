@@ -416,6 +416,10 @@ fn play_all_seeded(view: &CollectionView, shuffle: bool, seed: u64) -> Vec<Comma
   if shuffle {
     commands.push(Command::act(Action::SetShuffle(true)));
   }
+  if let Some(mixed) = table::mixed_first(view, shuffle) {
+    commands.push(mixed);
+    return commands;
+  }
   match view.context_uri() {
     Some(uri) => commands.push(Command::act(Action::PlayContext { uri, offset: None })),
     None => {

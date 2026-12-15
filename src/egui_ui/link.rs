@@ -140,6 +140,9 @@ pub enum Call {
     playlist: String,
     items: Vec<(String, usize)>,
   },
+  /// `App::mixed_play`: play a playlist that holds local songs from a row, the whole list in the
+  /// order it plays in (or none, when the engine has to read it).
+  PlayMixed(crate::core::app::MixedPlay),
   /// Reads the open playlist again from its first page (`App::reload_playlist_tracks`): what the
   /// window shows before an answer is undone when the answer is a refusal.
   ReloadPlaylist { playlist: String },
@@ -202,6 +205,7 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
         "[playlist] move {}: from={from} count={count} insert_before={insert_before}",
         short(&playlist)
       );
+      app.mixed_playlist_edited(&playlist);
       app.move_playlist_items(playlist, first_uri, from, count, insert_before);
     }
     Call::AddTracksAt {
@@ -209,6 +213,7 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
       uris,
       position,
     } => {
+      app.mixed_playlist_edited(&playlist);
       for (at, chunk) in add_requests(&uris, position) {
         log::debug!(
           "[playlist] add {}: count={} insert_before={at}",
@@ -253,6 +258,7 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
     }
     Call::TrackDetails { uri } => app.request_track_details(&uri),
     Call::MoveLibraryItem { item, before, into } => app.move_library_item(item, before, into),
+    Call::PlayMixed(play) => app.mixed_play(play),
     Call::ReloadPlaylist { playlist } => {
       let id = playlist
         .strip_prefix("spotify:playlist:")

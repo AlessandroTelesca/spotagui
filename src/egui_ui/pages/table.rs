@@ -176,6 +176,10 @@ pub fn play(
   reordered: bool,
   sort: Sort,
 ) -> Vec<Command> {
+  // A playlist that holds local songs plays its whole list in order, whichever row starts it.
+  if let Some(command) = mixed_start(view, shown, at, reordered, sort) {
+    return vec![command];
+  }
   // A local row of a Spotify playlist plays its file, alone and never inside a context (a
   // `file://` uri is no part of a Spotify context); with no file it says why instead.
   if let Some(local) = shown.get(at).and_then(|&index| view.local(index)) {
@@ -223,6 +227,94 @@ pub fn play(
     uris,
     offset: Some(offset),
   })]
+}
+
+/// Whether the page is a playlist with a local row that matched a file: only then does a start
+/// go through the mixed session (an unmatched row is skipped by Spotify's player as well).
+pub fn holds_matched_local(view: &CollectionView) -> bool {
+  view.kind == Kind::Playlist
+    && view
+      .locals
+      .iter()
+      .flatten()
+      .any(|local| local.file.is_some())
+}
+
+/// The rows `shown` as the entries of the mixed session's order.
+fn mixed_order(view: &CollectionView, shown: &[usize]) -> Vec<crate::core::mixed_plan::Entry> {
+  use crate::core::mixed_plan::Entry;
+  shown
+    .iter()
+    .map(|&index| match view.local(index) {
+      Some(local) => match &local.file {
+        Some(file) => Entry::local(local.uri.clone(), file.clone()),
+        None => Entry::skipped(local.uri.clone()),
+      },
+      None => match view.line(index).and_then(|line| line.uri) {
+        Some(uri) => Entry::spotify(uri),
+        None => Entry::skipped(String::new()),
+      },
+    })
+    .collect()
+}
+
+/// The Play (or Shuffle) button of a playlist page that holds the whole list and a local song:
+/// the page's own order goes to the engine, so no read is waited for.
+pub fn mixed_first(view: &CollectionView, shuffle: bool) -> Option<Command> {
+  use crate::core::app::{MixedPlay, MixedTarget};
+  if !holds_matched_local(view) || view.tracks.len() as u32 != view.total {
+    return None;
+  }
+  let all: Vec<usize> = (0..view.len()).collect();
+  Some(Command::Call(Call::PlayMixed(MixedPlay {
+    playlist: view.context_uri()?,
+    order: Some(mixed_order(view, &all)),
+    shown: None,
+    // Play leaves the player's own shuffle state to decide; the Shuffle button says it is on.
+    shuffle: shuffle.then_some(true),
+    target: MixedTarget::First,
+  })))
+}
+
+/// The start of a playlist that holds local songs, from the row at `at` of `shown`: the engine
+/// plays the whole list in order, inserting the files where Spotify's player would skip them
+/// (`core/app/mixed_playlist.rs`). Why the window sends the order: it holds every row (and, for a
+/// sorted or filtered table, the shown order), so the engine needs no read and the order is the
+/// one on screen. A page that does not hold the whole playlist sends no order for a local row
+/// (the engine reads the playlist's own) and leaves a Spotify row to the plain start.
+fn mixed_start(
+  view: &CollectionView,
+  shown: &[usize],
+  at: usize,
+  reordered: bool,
+  sort: Sort,
+) -> Option<Command> {
+  use crate::core::app::{MixedPlay, MixedTarget};
+  if !holds_matched_local(view) {
+    return None;
+  }
+  let playlist = view.context_uri()?;
+  let &row = shown.get(at)?;
+  let (uri, file, is_local) = match view.local(row) {
+    Some(local) => (local.uri.clone(), Some(local.file.clone()?), true),
+    None => (view.line(row)?.uri?.to_owned(), None, false),
+  };
+  let whole = view.tracks.len() as u32 == view.total;
+  if !whole && !is_local {
+    return None;
+  }
+  let order = whole.then(|| mixed_order(view, shown));
+  Some(Command::Call(Call::PlayMixed(MixedPlay {
+    playlist,
+    order,
+    shown: (whole && reordered).then(|| sort_criteria(sort)),
+    shuffle: None,
+    target: MixedTarget::Entry {
+      uri,
+      position: whole.then_some(at),
+      file,
+    },
+  })))
 }
 
 /// A middle click or the queue button: the engine's queue takes the track (or the episode).
@@ -2788,21 +2880,101 @@ mod local_row_tests {
     assert!(view.line(0).unwrap().is_playable());
   }
 
-  #[test]
-  fn clicking_a_matched_row_plays_that_file_alone_and_never_inside_a_context() {
-    let view = mixed();
-    let shown = [0, 1, 2, 3];
-    for reordered in [false, true] {
-      let done = play(&view, &shown, 1, reordered, Sort::default());
-      assert_eq!(
-        only(done),
-        Action::PlayUris {
-          uris: vec![FILE.into()],
-          offset: Some(0)
-        },
-        "reordered: {reordered}"
-      );
+  fn mixed_play(commands: Vec<Command>) -> crate::core::app::MixedPlay {
+    match commands.as_slice() {
+      [Command::Call(Call::PlayMixed(play))] => play.clone(),
+      other => panic!("expected one mixed play, got {other:?}"),
     }
+  }
+
+  #[test]
+  fn clicking_a_matched_row_plays_the_whole_playlist_from_it_in_the_shown_order() {
+    use crate::core::app::MixedTarget;
+    use crate::core::mixed_plan::{Entry, Kind as EntryKind};
+    let view = mixed();
+    let play = mixed_play(play(&view, &[0, 1, 2, 3], 1, false, Sort::default()));
+    assert_eq!(play.playlist, "spotify:playlist:p");
+    assert_eq!(play.shown, None, "the playlist's own order");
+    assert_eq!(
+      play.target,
+      MixedTarget::Entry {
+        uri: MATCHED.into(),
+        position: Some(1),
+        file: Some(FILE.into())
+      }
+    );
+    let order = play.order.expect("the page holds the whole playlist");
+    assert_eq!(order[0], Entry::spotify(spotify(&view, 0)));
+    assert_eq!(order[1], Entry::local(MATCHED, FILE));
+    assert_eq!(
+      order[3].kind,
+      EntryKind::Skip,
+      "an unmatched row is stepped over"
+    );
+  }
+
+  #[test]
+  fn a_sorted_view_sends_the_shown_order_with_its_sort() {
+    use crate::core::app::MixedTarget;
+    let view = mixed();
+    let sort = Sort {
+      column: Column::Title,
+      ascending: false,
+    };
+    let play = mixed_play(play(&view, &[2, 1, 0, 3], 1, true, sort));
+    assert_eq!(play.shown, Some(Some("title DESC".to_owned())));
+    let order = play.order.unwrap();
+    assert_eq!(order[0].uri, spotify(&view, 2));
+    assert_eq!(order[1].file.as_deref(), Some(FILE));
+    assert!(matches!(
+      play.target,
+      MixedTarget::Entry {
+        position: Some(1),
+        ..
+      }
+    ));
+  }
+
+  #[test]
+  fn a_local_row_of_a_page_that_holds_part_of_the_playlist_leaves_the_order_to_the_engine() {
+    let mut view = mixed();
+    view.total = 40;
+    let play = mixed_play(play(&view, &[0, 1, 2, 3], 1, false, Sort::default()));
+    assert_eq!(play.order, None);
+    assert_eq!(play.shown, None);
+  }
+
+  #[test]
+  fn a_page_whose_local_rows_all_lack_a_file_plays_exactly_as_before() {
+    let mut view = mixed();
+    view.locals[1] = Some(LocalRow::unmatched(MATCHED.into(), LocalWhy::NotFound));
+    assert_eq!(
+      only(play(&view, &[0, 1, 2, 3], 2, false, Sort::default())),
+      Action::PlayTrackInContext {
+        context: "spotify:playlist:p".into(),
+        track: spotify(&view, 2),
+      }
+    );
+    assert!(mixed_first(&view, false).is_none());
+  }
+
+  #[test]
+  fn the_play_and_shuffle_buttons_of_a_whole_page_send_the_order_and_no_read_is_waited_for() {
+    use crate::core::app::MixedTarget;
+    let view = mixed();
+    for shuffle in [false, true] {
+      let play = mixed_play(vec![mixed_first(&view, shuffle).expect("a mixed start")]);
+      assert_eq!(play.target, MixedTarget::First);
+      assert_eq!(
+        play.shuffle,
+        shuffle.then_some(true),
+        "Play leaves shuffle alone"
+      );
+      assert_eq!(play.order.map(|order| order.len()), Some(4));
+    }
+    let mut partial = mixed();
+    partial.total = 40;
+    assert!(mixed_first(&partial, false).is_none());
   }
 
   #[test]
@@ -2816,8 +2988,20 @@ mod local_row_tests {
   }
 
   #[test]
-  fn a_spotify_row_of_a_playlist_with_local_rows_plays_exactly_as_before() {
+  fn a_spotify_row_of_a_playlist_with_local_rows_plays_the_whole_playlist_from_it() {
     let view = mixed();
+    let play = mixed_play(play(&view, &[0, 1, 2, 3], 2, false, Sort::default()));
+    assert_eq!(play.order.as_ref().map(Vec::len), Some(4));
+    assert!(matches!(
+      play.target,
+      crate::core::app::MixedTarget::Entry { ref uri, position: Some(2), file: None } if *uri == spotify(&view, 2)
+    ));
+  }
+
+  #[test]
+  fn a_spotify_row_of_a_partial_page_plays_exactly_as_before() {
+    let mut view = mixed();
+    view.total = 40;
     assert_eq!(
       only(play(&view, &[0, 1, 2, 3], 2, false, Sort::default())),
       Action::PlayTrackInContext {

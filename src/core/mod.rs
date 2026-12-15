@@ -39,6 +39,7 @@ pub mod limits;
 #[allow(dead_code)]
 pub mod local_entry;
 pub mod migrations;
+pub mod mixed_plan;
 pub mod onboarding;
 pub mod pagination;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
