@@ -7,7 +7,8 @@
 
 use super::cache::{has_picture, pick, Mosaics, PageKey};
 use super::catalogue::{album_card, artist_card};
-use super::model::{CollectionView, Kind};
+use super::local_match::Matcher;
+use super::model::{CollectionView, Kind, LocalRow};
 use crate::core::app::{AlbumTableContext, App, EpisodeTableContext};
 use crate::core::plugin_api::{AlbumInfo, TrackInfo};
 use std::collections::HashSet;
@@ -55,6 +56,34 @@ pub fn playlist_view(app: &App) -> Option<CollectionView> {
     description: made_for_you_description(app, uri),
     ..CollectionView::default()
   })
+}
+
+/// Gives each local-file row of an open playlist its entry and the file it matches (or the reason
+/// it has none). The entry comes from the engine's record of the playlist's rows
+/// (`App::playlist_item_local_uri_for_row`), because `TrackInfo.uri` of such a row stays `None`.
+/// A hash lookup per local row; nothing else is touched, so a playlist with no local row costs a
+/// scan of its flags.
+pub fn resolve_locals(view: &mut CollectionView, app: &App, matcher: &Matcher) {
+  view.locals.clear();
+  if view.kind != Kind::Playlist || !view.tracks.iter().any(|track| track.is_local) {
+    return;
+  }
+  let locals: Vec<Option<LocalRow>> = view
+    .tracks
+    .iter()
+    .enumerate()
+    .map(|(row, track)| {
+      if track.uri.is_some() || !track.is_local {
+        return None;
+      }
+      app
+        .playlist_item_local_uri_for_row(row)
+        .map(|uri| matcher.resolve(uri))
+    })
+    .collect();
+  if locals.iter().any(Option::is_some) {
+    view.locals = locals;
+  }
 }
 
 /// The description of one of Spotify's own playlists from the Made For You shelves (the only

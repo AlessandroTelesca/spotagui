@@ -18,6 +18,7 @@ mod icon;
 mod keys;
 mod layout;
 pub mod link;
+pub mod local_match;
 mod menu;
 pub mod model;
 mod nav;
@@ -279,6 +280,9 @@ struct Window {
   /// Renames sent and not yet settled: the playlist, its old name and when it was asked. An
   /// error toast soon after puts the old name back.
   renames: std::cell::RefCell<Vec<(String, String, Instant)>>,
+  /// Adds to a playlist sent and not yet answered: an error toast soon after takes the row the
+  /// window showed back (`edit::PendingAdd`).
+  adds: std::cell::RefCell<Vec<edit::PendingAdd>>,
 }
 
 /// How long after a rename request an error toast still counts as its failure.
@@ -344,6 +348,7 @@ impl Window {
       ),
       probe,
       renames: Default::default(),
+      adds: Default::default(),
       repaints: trace::RepaintTrace::new(Instant::now()),
       first_frame: FirstFrame {
         probe,
@@ -377,6 +382,29 @@ impl Window {
           .update(|snapshot| edit::optimistic(snapshot, &call, now::playing::known));
       } else {
         renames.push((playlist, old, at));
+      }
+    }
+  }
+
+  /// An add the engine refused (an error toast soon after the request) takes back the row the
+  /// window showed at once: the playlist is read again. A refused local song also gets a notice
+  /// that says so in plain words, because whether Spotify takes such entries at all is untested.
+  fn settle_adds(&mut self, ctx: &egui::Context, view: &model::Snapshot) {
+    if self.adds.borrow().is_empty() {
+      return;
+    }
+    let failed = edit::settle_adds(&mut self.adds.borrow_mut(), &view.status, Instant::now());
+    for add in failed {
+      if !self.offline {
+        let _ = self.link.inbox.send(Inbound::Call(Call::ReloadPlaylist {
+          playlist: add.playlist.clone(),
+        }));
+      }
+      if add.local {
+        self
+          .shell
+          .raise_notice(ctx, toast::Notice::plain(edit::refused_text(&add.error)));
+        ctx.request_repaint();
       }
     }
   }
@@ -465,6 +493,15 @@ impl Window {
 
   fn dispatch(&self, ctx: &egui::Context, commands: Vec<Command>) {
     for command in commands {
+      // The last guard: nothing that is not a Spotify track or a local entry goes into a playlist.
+      let Some(command) = edit::vet(command) else {
+        continue;
+      };
+      if !self.offline {
+        let status = self.link.shared.snapshot().status;
+        let pending = edit::PendingAdd::of(&command, &status, Instant::now());
+        self.adds.borrow_mut().extend(pending);
+      }
       edit::note_membership(
         &self.link.shared.membership,
         self.link.shared.snapshot().collections.playlist.as_deref(),
@@ -668,6 +705,7 @@ impl eframe::App for Window {
     }
     let view = self.link.shared.snapshot();
     self.settle_renames(&view);
+    self.settle_adds(ui.ctx(), &view);
     // The cover of the opened album, artist or playlist tints the page; Home and Library are no
     // collection, so they have none.
     let opened = pages::opened_cover(self.shell.content.pages.nav.current(), &view);
@@ -785,6 +823,65 @@ mod window_tests {
       settings::load(dir.path()).colouring,
       settings::Colouring::Off
     );
+  }
+
+  /// Every command that goes into a playlist leaves through `Window::dispatch`: a local song
+  /// reaches the engine as its `spotify:local:` entry, and a `file://` uri never does.
+  #[test]
+  fn no_command_leaves_the_window_with_a_file_uri_for_a_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+    let ctx = egui::Context::default();
+    let pages = Arc::new(cache::Pages::open(
+      dir.path().join("pages"),
+      1 << 20,
+      Duration::from_millis(1),
+    ));
+    let (ui_link, mut engine) = pair(
+      ctx.clone(),
+      crate::core::i18n::Language::En,
+      Arc::clone(&pages),
+      Arc::clone(&settings),
+    );
+    let window = Window::new(
+      ui_link,
+      Covers::off(),
+      settings,
+      false,
+      Instant::now(),
+      pages,
+    );
+    let entry = "spotify:local:Band:Album:Song:200";
+    let file = "file:///music/a.mp3";
+    let add = |track: &str| {
+      Command::act(Action::AddTrackToPlaylist {
+        playlist: "spotify:playlist:p".into(),
+        track: track.into(),
+      })
+    };
+    let insert = Command::Call(Call::AddTracksAt {
+      playlist: "spotify:playlist:p".into(),
+      uris: vec![file.into(), entry.into()],
+      position: 0,
+    });
+    window.dispatch(&ctx, vec![add(file), add(entry), insert]);
+    let mut sent = Vec::new();
+    while let Ok(message) = engine.inbox.try_recv() {
+      sent.push(message);
+    }
+    assert_eq!(sent.len(), 2, "the file add never left: {sent:?}");
+    assert!(matches!(
+      &sent[0],
+      Inbound::Action(action) if matches!(&**action, Action::AddTrackToPlaylist { track, .. } if track == entry)
+    ));
+    assert!(matches!(
+      &sent[1],
+      Inbound::Call(Call::AddTracksAt { uris, .. }) if uris == &[entry.to_owned()]
+    ));
+    // Both adds wait for the engine's answer, so a refusal can take the shown row back.
+    assert_eq!(window.adds.borrow().len(), 2);
+    assert!(window.adds.borrow().iter().all(|add| add.local));
   }
 
   /// Sends `DismissError` through the window and returns what reached the engine's inbox.

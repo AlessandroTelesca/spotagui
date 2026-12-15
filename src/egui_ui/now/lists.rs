@@ -127,8 +127,7 @@ pub fn keyed(queue: &QueueView, rows: &[usize], press: &Press) -> Keyed {
   let copy = || {
     let uris: Vec<String> = rows
       .iter()
-      .filter_map(|&at| queue.row(at)?.uri)
-      .filter(|uri| crate::egui_ui::model::can_join_playlist(uri))
+      .filter_map(|&at| queue.row(at)?.playlist_uri())
       .collect();
     (!uris.is_empty()).then_some(uris)
   };
@@ -262,11 +261,8 @@ impl Rows<'_> {
   fn pointer(&self, ui: &Ui, index: usize, row: &TrackRow, result: &RowOut) {
     if !self.multi {
       dnd::drag_source(&result.response, || {
-        dnd::Tracks::of_rows([(
-          row.uri.as_deref()?,
-          row.title.as_str(),
-          row.image_url.as_deref(),
-        )])
+        let uri = row.playlist_uri()?;
+        dnd::Tracks::of_rows([(uri.as_str(), row.title.as_str(), row.image_url.as_deref())])
       });
       return;
     }
@@ -280,9 +276,10 @@ impl Rows<'_> {
     dnd::drag_source(&result.response, || {
       let selected = self.selected(ctx);
       let rows: Vec<TrackRow> = selected.iter().filter_map(|&at| (self.row)(at)).collect();
-      let mut tracks = dnd::Tracks::of_rows(rows.iter().filter_map(|row| {
+      let uris: Vec<Option<String>> = rows.iter().map(TrackRow::playlist_uri).collect();
+      let mut tracks = dnd::Tracks::of_rows(rows.iter().zip(&uris).filter_map(|(row, uri)| {
         Some((
-          row.uri.as_deref()?,
+          uri.as_deref()?,
           row.title.as_str(),
           row.image_url.as_deref(),
         ))

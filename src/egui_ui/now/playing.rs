@@ -7,7 +7,7 @@ use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::link::Command;
 use crate::egui_ui::menu::{self, Act, Place, Subject};
 use crate::egui_ui::model::{
-  can_join_playlist, is_local_uri, Card, CardKind, NowPlaying, Snapshot,
+  can_join_playlist, is_local_uri, playlist_uri_of, Card, CardKind, NowPlaying, Snapshot,
 };
 use crate::egui_ui::pages::{LIKED_URI, LOCAL_URI};
 use crate::egui_ui::style::Palette;
@@ -127,12 +127,13 @@ pub fn context_cover(view: &Snapshot) -> Option<&str> {
 }
 
 /// What dragging the cover or the title carries: the playing track, when a playlist may take it
-/// (`model::can_join_playlist`: an episode cannot go into a playlist, nor today a local song).
+/// (`model::playlist_uri_of`: a Spotify track as it is, a local song as its `spotify:local:`
+/// entry; an episode cannot go into a playlist).
 pub fn tracks(view: &Snapshot) -> Option<dnd::Tracks> {
   let item = view.playback.item.as_ref()?;
-  let uri = item.uri.as_deref().filter(|uri| can_join_playlist(uri))?;
+  let uri = playlist_uri_of(&track(view)?).filter(|uri| can_join_playlist(uri))?;
   Some(dnd::Tracks::one(
-    uri,
+    &uri,
     &item.title,
     item.image_url.as_deref(),
   ))
@@ -533,12 +534,18 @@ mod tests {
   }
 
   #[test]
-  fn a_playing_song_file_plays_from_the_local_files_list_and_cannot_be_dragged_to_a_playlist() {
+  fn a_playing_song_file_plays_from_the_local_files_list_and_drags_as_its_playlist_entry() {
     let view = playing_file("file:///music/a.mp3");
     let from = playing_from(&view).unwrap();
     assert_eq!(from.name, "Local files");
     assert_eq!(from.card.uri, LOCAL_URI);
-    assert!(tracks(&view).is_none());
+    let dragged = tracks(&view).unwrap();
+    assert_eq!(dragged.uris.len(), 1);
+    assert!(
+      dragged.uris[0].starts_with("spotify:local:"),
+      "never the file: {:?}",
+      dragged.uris
+    );
     // A Spotify track with no context still has no "Playing from" line.
     assert_eq!(playing_from(&playing(None, None)), None);
     // A context the engine names wins over the guess.
@@ -549,7 +556,7 @@ mod tests {
   }
 
   #[test]
-  fn the_playing_song_file_is_found_in_the_local_list_and_its_menu_has_no_playlist_or_like() {
+  fn the_playing_song_file_is_found_in_the_local_list_and_its_menu_has_the_playlist_but_no_like() {
     use crate::egui_ui::model::Collections;
     let page = crate::egui_ui::demo::local_page();
     let song = page.tracks[7].clone();
@@ -563,7 +570,17 @@ mod tests {
     assert!(found.is_local);
     let list = menu::entries(&subject(&view).unwrap(), &Place::Playing);
     let labels: Vec<_> = list.iter().map(menu::Entry::label).collect();
-    assert_eq!(labels, vec!["Add to queue"]);
+    assert_eq!(labels, vec!["Add to playlist", "Add to queue"]);
+    let entry = subject(&view).unwrap().playlist_uri.unwrap();
+    assert_eq!(
+      entry,
+      crate::core::local_entry::build_uri(
+        &crate::core::local_entry::join_artists(&song.artists),
+        &song.album,
+        &song.name,
+        song.duration_ms,
+      )
+    );
   }
 
   #[test]
