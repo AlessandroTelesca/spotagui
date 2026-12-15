@@ -94,6 +94,7 @@ The feature indices are [features/pages/README.md](../features/pages/README.md) 
 | Path | Role |
 | --- | --- |
 | `src/runtime/egui.rs` | Entry point: argument parsing, engine thread, `serve_until_quit`, background cover lookup, `--probe-viz` |
+| `src/egui_ui/local_match.rs` | The `Matcher` that resolves a Spotify playlist's local rows (`spotify:local:...`) to scanned files; built per scan by `runtime/local_library.rs`, used by the `Publisher` ([local-files](../features/pages/local-files.md)) |
 | `src/runtime/smart_dj.rs`, `src/runtime/local_library.rs` | Engine-thread sessions the window reads from the snapshot: the Smart DJ session ([smart-dj](../features/shell/smart-dj.md)) and the Local files list, scanned off the loop with a generation per scan ([local-files](../features/pages/local-files.md)) |
 | `src/bin/spotagui.rs` | Binary shim (`--version` shortcut, then `run_spotagui`) |
 | `src/egui_ui/mod.rs` | `run_window` (eframe setup, caches open before the engine), `Window` (the `eframe::App`), `Window::dispatch` (where `Command`s are routed), remembering size and page |

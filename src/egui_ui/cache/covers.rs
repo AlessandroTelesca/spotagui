@@ -95,6 +95,17 @@ pub enum FetchError {
   Failed(String),
 }
 
+impl FetchError {
+  /// What to tell a person: no debug spelling.
+  pub fn plain(&self) -> String {
+    match self {
+      FetchError::Refused => "this picture cannot be fetched".to_owned(),
+      FetchError::BackedOff => "it failed a moment ago, try again shortly".to_owned(),
+      FetchError::Failed(why) => why.clone(),
+    }
+  }
+}
+
 #[derive(Default)]
 struct Pending {
   inflight: HashSet<String>,
@@ -216,7 +227,7 @@ impl Fetcher {
       .local
       .read(key, self.max_bytes)
       .map_err(|miss| match miss {
-        Miss::NoPicture => FetchError::Failed("no embedded picture".into()),
+        Miss::NoPicture => FetchError::Failed("this song has no embedded picture".into()),
         Miss::Unreadable => {
           self.pending().failed.insert(key.to_owned(), Instant::now());
           FetchError::Failed("the file cannot be read".into())
@@ -325,6 +336,18 @@ mod tests {
   fn fetcher(dir: &std::path::Path, max: u64) -> Fetcher {
     let disk = Arc::new(DiskLru::new(dir.to_path_buf(), 1 << 20));
     Fetcher::with(disk, Policy::loopback_http("127.0.0.1"), max, RETRY_AFTER)
+  }
+
+  #[test]
+  fn a_local_cover_that_cannot_be_read_fails_in_plain_words_for_open_and_download_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = format!("{}file:///no/such/song.mp3", super::local_art::PREFIX);
+    let error = fetcher(dir.path(), MAX_BYTES).bytes(&key).unwrap_err();
+    assert_eq!(error.plain(), "the file cannot be read");
+    assert_eq!(
+      FetchError::Refused.plain(),
+      "this picture cannot be fetched"
+    );
   }
 
   #[test]

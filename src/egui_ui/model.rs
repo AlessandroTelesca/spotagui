@@ -519,11 +519,11 @@ impl LocalWhy {
   pub fn text(self) -> &'static str {
     match self {
       LocalWhy::Waiting => "Checking your music folder for this song",
-      LocalWhy::NoFolder => "This song is a local file; set your music folder in Preferences to play it",
-      LocalWhy::Unreadable => "This song is a local file; your music folder cannot be read",
-      LocalWhy::NotFound => {
-        "This song is not in your music folder (or more than one file fits it)"
+      LocalWhy::NoFolder => {
+        "This song is a local file; set your music folder in Preferences to play it"
       }
+      LocalWhy::Unreadable => "This song is a local file; your music folder cannot be read",
+      LocalWhy::NotFound => "This song is not in your music folder (or more than one file fits it)",
     }
   }
 }
@@ -1609,5 +1609,37 @@ mod tests {
       line(LocalState::Scanning { done: 0, total: 0 }, 0),
       "Scanning…"
     );
+  }
+
+  #[test]
+  fn a_playlist_row_with_an_entry_answers_with_it_and_rows_move_insert_and_go_in_step() {
+    let mut view = CollectionView {
+      kind: Kind::Playlist,
+      key: "p".into(),
+      tracks: vec![
+        crate::egui_ui::demo::track("A", "x", 1),
+        crate::egui_ui::demo::track("B", "x", 2),
+      ],
+      ..CollectionView::default()
+    };
+    let (a, b) = (view.tracks[0].uri.clone(), view.tracks[1].uri.clone());
+    assert_eq!(view.playlist_uri(0), a);
+    let mut local = crate::egui_ui::demo::track("L", "x", 3);
+    local.uri = None;
+    view.insert_row(
+      1,
+      local,
+      Some(LocalRow::unmatched(
+        "spotify:local:::L:1".into(),
+        LocalWhy::NotFound,
+      )),
+    );
+    assert_eq!(view.locals.len(), 3);
+    assert_eq!(view.playlist_uri(1).as_deref(), Some("spotify:local:::L:1"));
+    assert_eq!(view.playlist_uri(2), b);
+    view.remove_row(1);
+    assert!(view.locals.is_empty(), "no local row, no slots");
+    view.remove_row(9);
+    assert_eq!(view.tracks.len(), 2);
   }
 }

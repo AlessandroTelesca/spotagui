@@ -252,7 +252,9 @@ pub fn run_call(app: &mut crate::core::app::App, call: Call) {
     Call::TrackDetails { uri } => app.request_track_details(&uri),
     Call::MoveLibraryItem { item, before, into } => app.move_library_item(item, before, into),
     Call::ReloadPlaylist { playlist } => {
-      let id = playlist.strip_prefix("spotify:playlist:").unwrap_or(&playlist);
+      let id = playlist
+        .strip_prefix("spotify:playlist:")
+        .unwrap_or(&playlist);
       if let Ok(id) = rspotify::model::PlaylistId::from_id(id.to_owned()) {
         log::debug!("[playlist] reload {}", short(&playlist));
         app.reload_playlist_tracks(id);

@@ -719,7 +719,12 @@ fn a_local_song_is_added_as_its_spotify_local_entry_and_never_as_a_file() {
     })
   };
   assert_eq!(
-    run(&Act::AddTo("spotify:playlist:p".into()), &subject, &Place::Local).commands,
+    run(
+      &Act::AddTo("spotify:playlist:p".into()),
+      &subject,
+      &Place::Local
+    )
+    .commands,
     vec![add(&entry)]
   );
   // The picker's own uris (`AddNew`) go through the same guard: a file is refused, an entry is not.
@@ -728,7 +733,12 @@ fn a_local_song_is_added_as_its_spotify_local_entry_and_never_as_a_file() {
     uris,
   };
   assert_eq!(
-    run(&new(vec![subject.uri.clone().unwrap()]), &subject, &Place::Local).commands,
+    run(
+      &new(vec![subject.uri.clone().unwrap()]),
+      &subject,
+      &Place::Local
+    )
+    .commands,
     vec![]
   );
   assert_eq!(
@@ -741,7 +751,10 @@ fn a_local_song_is_added_as_its_spotify_local_entry_and_never_as_a_file() {
 fn a_new_playlist_is_never_made_from_a_local_song_it_would_lose() {
   let subject = Subject::of_track(&local_song("a"), false);
   assert!(!subject.offers_new_playlist());
-  assert_eq!(run(&Act::NewPlaylist, &subject, &Place::Local).commands, vec![]);
+  assert_eq!(
+    run(&Act::NewPlaylist, &subject, &Place::Local).commands,
+    vec![]
+  );
   let mut mixed = vec![Member {
     subject: subject.clone(),
     position: None,
@@ -753,7 +766,10 @@ fn a_new_playlist_is_never_made_from_a_local_song_it_would_lose() {
     removable: false,
   });
   let group = Subject::of_group(mixed);
-  assert_eq!(run(&Act::NewPlaylist, &group, &Place::Local).commands, vec![]);
+  assert_eq!(
+    run(&Act::NewPlaylist, &group, &Place::Local).commands,
+    vec![]
+  );
   assert!(Subject::of_track(&track(&[], None), false).offers_new_playlist());
 }
 
@@ -808,5 +824,125 @@ fn a_file_with_an_unreadable_duration_is_offered_with_zero_seconds() {
   assert_eq!(
     playlist_uri_of(&file).as_deref(),
     Some("spotify:local:::Plain:0")
+  );
+}
+
+fn local_row(name: &str, file: Option<&str>) -> (TrackInfo, LocalRow) {
+  let mut row = demo::track(name, "Band", 1);
+  row.uri = None;
+  row.id = None;
+  row.is_local = true;
+  row.artist_refs.clear();
+  let entry = format!("spotify:local:Band:Album:{name}:200");
+  let local = match file {
+    Some(file) => LocalRow::matched(entry, file.to_owned()),
+    None => LocalRow::unmatched(entry, crate::egui_ui::model::LocalWhy::NotFound),
+  };
+  (row, local)
+}
+
+#[test]
+fn a_local_row_of_a_playlist_offers_the_playlist_the_queue_and_the_removal_and_no_like() {
+  let (row, local) = local_row("Beta", Some("file:///music/beta.mp3"));
+  let subject = Subject::of_local_row(&row, &local);
+  assert_eq!(subject.uri.as_deref(), Some("file:///music/beta.mp3"));
+  assert_eq!(subject.playlist_uri.as_deref(), Some(local.uri.as_str()));
+  let list = labels(&entries(&subject, &playlist(true, Some(4))));
+  assert_eq!(
+    list,
+    vec![
+      "Add to playlist",
+      "Play next",
+      "Add to queue",
+      "Remove from this playlist"
+    ]
+  );
+  // With no file there is nothing to play or queue, but it can still be moved to a playlist.
+  let (row, local) = local_row("Delta", None);
+  let loose = Subject::of_local_row(&row, &local);
+  assert_eq!(loose.uri, None);
+  let list = labels(&entries(&loose, &playlist(true, Some(4))));
+  assert_eq!(list, vec!["Add to playlist", "Remove from this playlist"]);
+  assert_eq!(
+    labels(&entries(&loose, &playlist(false, Some(4)))),
+    vec!["Add to playlist"]
+  );
+}
+
+#[test]
+fn removing_a_local_row_sends_one_request_by_entry_and_position() {
+  let (row, local) = local_row("Delta", None);
+  let subject = Subject::of_local_row(&row, &local);
+  let sent = run(&Act::RemoveFromPlaylist, &subject, &playlist(true, Some(7))).commands;
+  assert_eq!(
+    sent,
+    vec![Command::Call(Call::RemoveAt {
+      playlist: "spotify:playlist:p".into(),
+      items: vec![(local.uri.clone(), 7)],
+    })]
+  );
+  assert!(run(
+    &Act::RemoveFromPlaylist,
+    &subject,
+    &playlist(false, Some(7))
+  )
+  .commands
+  .is_empty());
+}
+
+#[test]
+fn removing_a_group_with_a_local_row_is_one_request_with_every_position_and_without_it_goes_last_first(
+) {
+  let (row, local) = local_row("Delta", None);
+  let member = |subject: Subject, position: usize| Member {
+    subject,
+    position: Some(position),
+    removable: false,
+  };
+  let mixed = Subject::of_group(vec![
+    member(subject(&[], None, false), 3),
+    member(Subject::of_local_row(&row, &local), 5),
+  ]);
+  let sent = run(&Act::RemoveFromPlaylist, &mixed, &playlist(true, None)).commands;
+  assert_eq!(
+    sent,
+    vec![Command::Call(Call::RemoveAt {
+      playlist: "spotify:playlist:p".into(),
+      items: vec![("spotify:track:abc123".into(), 3), (local.uri.clone(), 5)],
+    })]
+  );
+  let plain = Subject::of_group(vec![
+    member(subject(&[], None, false), 3),
+    member(subject(&[], None, false), 5),
+  ]);
+  let positions: Vec<usize> = run(&Act::RemoveFromPlaylist, &plain, &playlist(true, None))
+    .commands
+    .iter()
+    .filter_map(|command| match command {
+      Command::Act(action) => match &**action {
+        Action::RemoveTrackFromPlaylist { position, .. } => Some(*position),
+        _ => None,
+      },
+      _ => None,
+    })
+    .collect();
+  assert_eq!(positions, vec![5, 3]);
+}
+
+#[test]
+fn the_pickers_check_mark_click_takes_a_local_entry_out_by_that_entry() {
+  let (row, local) = local_row("Beta", Some("file:///music/beta.mp3"));
+  let subject = Subject::of_local_row(&row, &local);
+  let act = Act::RemoveFrom {
+    playlist: "spotify:playlist:q".into(),
+    name: "Q".into(),
+  };
+  assert_eq!(
+    run(&act, &subject, &Place::Local).commands,
+    vec![Command::Call(Call::RemoveFromPlaylist {
+      playlist: "spotify:playlist:q".into(),
+      name: "Q".into(),
+      uris: vec![local.uri],
+    })]
   );
 }

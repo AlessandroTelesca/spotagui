@@ -1255,10 +1255,9 @@ pub fn drop_commands(
       .map(Command::Call)
       .collect();
   }
-  let held: std::collections::HashSet<&str> = view
-    .tracks
-    .iter()
-    .filter_map(|track| track.uri.as_deref())
+  // What the playlist holds, by what a playlist takes (a local row counts by its entry).
+  let held: std::collections::HashSet<String> = (0..view.tracks.len())
+    .filter_map(|row| view.playlist_uri(row))
     .collect();
   let (already, new): (Vec<String>, Vec<String>) = tracks
     .uris

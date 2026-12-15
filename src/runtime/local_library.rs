@@ -436,4 +436,68 @@ mod tests {
       assert_eq!(lib.songs(), 2);
     });
   }
+
+  fn entry_of(song: &TrackInfo) -> String {
+    crate::core::local_entry::build_uri(
+      &crate::core::local_entry::join_artists(&song.artists),
+      &song.album,
+      &song.name,
+      song.duration_ms,
+    )
+  }
+
+  #[test]
+  fn a_finished_scan_hands_out_a_matcher_that_finds_its_files_and_a_rescan_keeps_it_meanwhile() {
+    let mut lib = library();
+    let job = lib.begin(Some("/music".into()), true).unwrap();
+    assert_eq!(
+      lib.matcher().resolve("spotify:local:::a:1").why,
+      LocalWhy::Waiting
+    );
+    let songs = vec![song("a"), song("b")];
+    let entry = entry_of(&songs[1]);
+    lib.on_event(Event::Done {
+      generation: job.generation,
+      songs: Some(songs),
+      matcher: None,
+    });
+    assert_eq!(
+      lib.matcher().resolve(&entry).file.as_deref(),
+      Some("file:///music/b.mp3")
+    );
+    // Read again: the old files still match, with the reason that it is being read.
+    lib.begin(Some("/music".into()), false).unwrap();
+    let during = lib.matcher().resolve(&entry);
+    assert!(during.file.is_some());
+    let unknown = lib.matcher().resolve("spotify:local:Some:One:Else:5");
+    assert_eq!((unknown.file, unknown.why), (None, LocalWhy::Waiting));
+  }
+
+  #[test]
+  fn another_folder_an_unset_one_and_an_unreadable_one_leave_no_file_and_say_why() {
+    let mut lib = library();
+    let job = lib.begin(Some("/music".into()), true).unwrap();
+    let songs = vec![song("a")];
+    let entry = entry_of(&songs[0]);
+    lib.on_event(Event::Done {
+      generation: job.generation,
+      songs: Some(songs),
+      matcher: None,
+    });
+    let why = |lib: &Library| {
+      let row = lib.matcher().resolve(&entry);
+      (row.file, row.why)
+    };
+    lib.begin(Some("/other".into()), true).unwrap();
+    assert_eq!(why(&lib), (None, LocalWhy::Waiting));
+    lib.begin(None, true);
+    assert_eq!(why(&lib), (None, LocalWhy::NoFolder));
+    let job = lib.begin(Some("/gone".into()), true).unwrap();
+    lib.on_event(Event::Done {
+      generation: job.generation,
+      songs: None,
+      matcher: None,
+    });
+    assert_eq!(why(&lib), (None, LocalWhy::Unreadable));
+  }
 }

@@ -42,3 +42,4 @@ appending. This file stays in context for the whole session.
 - **offline / demo mode** — `spotagui --offline`: the window with no engine and invented data (`offline.rs`, `demo.rs`). See `superdoc/architecture/building-and-testing.md`.
 - **context switch** — a pending "play this playlist/album next": the playing track and own queue finish, then it starts (`core/app/context_switch.rs`). See `superdoc/features/pages/card-menu.md`.
 - **Local files** — the one flat list of every song under the music folder (`behavior.local_music_path`), owned by `runtime/local_library.rs`; page `Page::LocalFiles`. See `superdoc/features/pages/local-files.md`.
+- **local entry** — a song file as a Spotify playlist holds it, `spotify:local:<artist>:<album>:<title>:<seconds>`, built from its tags (`model.rs:playlist_uri_of`) and matched back to a file (`local_match.rs`). See `superdoc/features/pages/local-files.md`.

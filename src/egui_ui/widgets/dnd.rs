@@ -399,11 +399,32 @@ mod tests {
     assert_eq!(tracks.image_url.as_deref(), Some("img-a"));
     assert_eq!(tracks.ghost_text(), "2 tracks");
     assert_eq!(Tracks::of_rows([("local:file", "Local", None)]), None);
-    // A song file of the Local files list is no drag payload either: a Spotify playlist cannot
-    // take it (the rule is `model::can_join_playlist`).
+    // A bare song file is no drag payload: a Spotify playlist cannot take a `file://` uri, so
+    // the callers hand over the entry (`model::playlist_uri_of`) and this refuses the file.
     assert_eq!(
       Tracks::of_rows([("file:///music/a.mp3", "Local", None)]),
       None
+    );
+    let entry = "spotify:local:Band:Album:Song:200";
+    assert_eq!(
+      Tracks::of_rows([(entry, "Song", None)]).unwrap().uris,
+      [entry]
+    );
+  }
+
+  #[test]
+  fn dropping_a_local_entry_sends_the_add_with_that_entry_and_a_file_sends_nothing() {
+    let entry = "spotify:local:Band:Album:Song:200";
+    let tracks = Tracks {
+      uris: vec![entry.into(), "file:///music/a.mp3".into()],
+      ..Tracks::one(entry, "Song", None)
+    };
+    assert_eq!(
+      add_commands(&tracks, "spotify:playlist:p"),
+      vec![Command::act(Action::AddTrackToPlaylist {
+        playlist: "spotify:playlist:p".into(),
+        track: entry.into(),
+      })]
     );
   }
 

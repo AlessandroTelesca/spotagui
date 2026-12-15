@@ -825,6 +825,65 @@ mod window_tests {
     );
   }
 
+  /// Every command that goes into a playlist leaves through `Window::dispatch`: a local song
+  /// reaches the engine as its `spotify:local:` entry, and a `file://` uri never does.
+  #[test]
+  fn no_command_leaves_the_window_with_a_file_uri_for_a_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+      settings::SettingsHandle::new(dir.path().to_path_buf(), settings::Settings::default());
+    let ctx = egui::Context::default();
+    let pages = Arc::new(cache::Pages::open(
+      dir.path().join("pages"),
+      1 << 20,
+      Duration::from_millis(1),
+    ));
+    let (ui_link, mut engine) = pair(
+      ctx.clone(),
+      crate::core::i18n::Language::En,
+      Arc::clone(&pages),
+      Arc::clone(&settings),
+    );
+    let window = Window::new(
+      ui_link,
+      Covers::off(),
+      settings,
+      false,
+      Instant::now(),
+      pages,
+    );
+    let entry = "spotify:local:Band:Album:Song:200";
+    let file = "file:///music/a.mp3";
+    let add = |track: &str| {
+      Command::act(Action::AddTrackToPlaylist {
+        playlist: "spotify:playlist:p".into(),
+        track: track.into(),
+      })
+    };
+    let insert = Command::Call(Call::AddTracksAt {
+      playlist: "spotify:playlist:p".into(),
+      uris: vec![file.into(), entry.into()],
+      position: 0,
+    });
+    window.dispatch(&ctx, vec![add(file), add(entry), insert]);
+    let mut sent = Vec::new();
+    while let Ok(message) = engine.inbox.try_recv() {
+      sent.push(message);
+    }
+    assert_eq!(sent.len(), 2, "the file add never left: {sent:?}");
+    assert!(matches!(
+      &sent[0],
+      Inbound::Action(action) if matches!(&**action, Action::AddTrackToPlaylist { track, .. } if track == entry)
+    ));
+    assert!(matches!(
+      &sent[1],
+      Inbound::Call(Call::AddTracksAt { uris, .. }) if uris == &[entry.to_owned()]
+    ));
+    // Both adds wait for the engine's answer, so a refusal can take the shown row back.
+    assert_eq!(window.adds.borrow().len(), 2);
+    assert!(window.adds.borrow().iter().all(|add| add.local));
+  }
+
   /// Sends `DismissError` through the window and returns what reached the engine's inbox.
   fn dismiss_roundtrip(window: &Window, ctx: &egui::Context) -> Option<Inbound> {
     let (ui_link, mut engine) = pair(

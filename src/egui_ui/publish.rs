@@ -2630,3 +2630,229 @@ mod known_track_tests {
     assert_eq!(spotify.image_url, None);
   }
 }
+
+#[cfg(test)]
+mod local_row_tests {
+  use super::*;
+  use crate::core::app::{PlaylistItemMeta, TrackTableContext};
+  use crate::core::plugin_api::TrackInfo;
+  use crate::egui_ui::local_match::Matcher;
+  use crate::egui_ui::model::{LocalWhy, Snapshot};
+
+  fn song(name: &str, artist: &str, album: &str, seconds: u64, file: &str) -> TrackInfo {
+    TrackInfo {
+      uri: Some(format!("file:///music/{file}")),
+      artists: vec![artist.to_owned()],
+      album: album.to_owned(),
+      duration_ms: seconds * 1000,
+      is_local: true,
+      ..crate::egui_ui::demo::track(name, artist, 1)
+    }
+  }
+
+  fn files() -> Vec<TrackInfo> {
+    vec![
+      song("Beta", "Band", "Album", 200, "beta.mp3"),
+      // Two different songs that both fit an entry without an artist.
+      song("Intro", "One", "A", 60, "one.mp3"),
+      song("Intro", "Two", "B", 60, "two.mp3"),
+    ]
+  }
+
+  const MATCHED: &str = "spotify:local:Band:Album:Beta:200";
+  const MISSING: &str = "spotify:local:Band:Album:Nowhere:90";
+  const AMBIGUOUS: &str = "spotify:local:::Intro:60";
+
+  /// The open playlist "a": a Spotify row and three local rows.
+  fn app_with_local_rows() -> App {
+    let mut app = App::default();
+    *app.all_playlists_mut() = vec![crate::core::test_helpers::playlist_info(
+      "a", "Mine", "me", false,
+    )];
+    let mut tracks = vec![crate::egui_ui::demo::track("Alpha", "Band", 1)];
+    for name in ["Beta", "Nowhere", "Intro"] {
+      tracks.push(TrackInfo {
+        uri: None,
+        id: None,
+        is_local: true,
+        ..crate::egui_ui::demo::track(name, "Band", 2)
+      });
+    }
+    app.set_track_table(tracks, TrackTableContext::MyPlaylists);
+    app.playlist_track_table_id = rspotify::model::PlaylistId::from_id("a").ok();
+    app.playlist_track_positions = Some(vec![0, 1, 2, 3]);
+    app.note_display_changes();
+    app
+  }
+
+  fn record_entries(app: &mut App) {
+    let meta = |uri: &str| PlaylistItemMeta {
+      local_uri: Some(uri.to_owned()),
+      ..Default::default()
+    };
+    app.record_playlist_page_meta(
+      "a",
+      0,
+      4,
+      4,
+      vec![(1, meta(MATCHED)), (2, meta(MISSING)), (3, meta(AMBIGUOUS))],
+    );
+  }
+
+  fn publisher(dir: &std::path::Path) -> (Publisher, Arc<Shared>) {
+    let shared = Shared::new(eframe::egui::Context::default());
+    let pages = Pages::open(
+      dir.to_path_buf(),
+      1 << 20,
+      std::time::Duration::from_millis(1),
+    );
+    (Publisher::new(Arc::clone(&shared), Arc::new(pages)), shared)
+  }
+
+  fn playlist(shared: &Shared) -> Arc<CollectionView> {
+    Arc::clone(shared.snapshot().collections.playlist.as_ref().unwrap())
+  }
+
+  #[test]
+  fn a_matched_an_unmatched_and_an_ambiguous_local_row_each_resolve_their_own_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_local_rows();
+    record_entries(&mut app);
+    publisher.set_matcher(Matcher::build(&files()));
+    publisher.publish(&app, Instant::now());
+    let view = playlist(&shared);
+    assert!(view.local(0).is_none(), "a Spotify row has no local entry");
+    let matched = view.local(1).unwrap();
+    assert_eq!(matched.uri, MATCHED);
+    assert_eq!(matched.file.as_deref(), Some("file:///music/beta.mp3"));
+    let missing = view.local(2).unwrap();
+    assert_eq!(
+      (missing.file.as_deref(), missing.why),
+      (None, LocalWhy::NotFound)
+    );
+    let ambiguous = view.local(3).unwrap();
+    assert_eq!(
+      ambiguous.file, None,
+      "two different files fit: none is chosen"
+    );
+    // The row's track keeps no uri, so nothing takes it for a Spotify track.
+    assert!(view.tracks.iter().skip(1).all(|track| track.uri.is_none()));
+  }
+
+  #[test]
+  fn a_finished_rescan_resolves_the_open_playlist_again_without_any_engine_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_local_rows();
+    record_entries(&mut app);
+    publisher.set_matcher(Matcher::empty(LocalWhy::Waiting));
+    publisher.publish(&app, Instant::now());
+    let before = playlist(&shared);
+    assert_eq!(before.local(1).unwrap().file, None);
+    assert_eq!(before.local(1).unwrap().why, LocalWhy::Waiting);
+    // The scan ends: the same rows now find their files.
+    publisher.set_matcher(Matcher::build(&files()));
+    publisher.publish(&app, Instant::now());
+    assert!(playlist(&shared).local(1).unwrap().file.is_some());
+    // The folder is read again: the rows keep the files they had and say why they are unsure.
+    let again = Matcher::build(&files()).with_why(LocalWhy::Waiting);
+    publisher.set_matcher(again);
+    publisher.publish(&app, Instant::now());
+    // The folder changes: the files are gone.
+    publisher.set_matcher(Matcher::empty(LocalWhy::NoFolder));
+    publisher.publish(&app, Instant::now());
+    let view = playlist(&shared);
+    assert_eq!(view.local(1).unwrap().file, None);
+    assert_eq!(view.local(1).unwrap().why, LocalWhy::NoFolder);
+  }
+
+  #[test]
+  fn an_entry_that_arrives_after_its_rows_still_reaches_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_local_rows();
+    publisher.set_matcher(Matcher::build(&files()));
+    publisher.publish(&app, Instant::now());
+    assert!(playlist(&shared).locals.is_empty(), "no entry known yet");
+    record_entries(&mut app);
+    publisher.publish(&app, Instant::now());
+    assert!(playlist(&shared)
+      .local(1)
+      .is_some_and(|row| row.file.is_some()));
+  }
+
+  #[test]
+  fn the_publishers_own_updates_never_reset_the_local_files_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let list = Arc::new(CollectionView {
+      kind: Kind::Local,
+      key: crate::egui_ui::model::LOCAL_KEY.into(),
+      tracks: files(),
+      ..CollectionView::default()
+    });
+    {
+      let list = Arc::clone(&list);
+      shared.update(move |snapshot: &mut Snapshot| {
+        Arc::make_mut(&mut snapshot.collections).local = Some(list);
+      });
+    }
+    let mut app = app_with_local_rows();
+    record_entries(&mut app);
+    // A playlist opening, a matcher change and an edit of the open page all rebuild collections.
+    publisher.publish(&app, Instant::now());
+    publisher.set_matcher(Matcher::build(&files()));
+    publisher.publish(&app, Instant::now());
+    shared.update(|snapshot| {
+      crate::egui_ui::edit::forget_playlist(snapshot, "spotify:playlist:zzz");
+    });
+    app.note_display_changes();
+    publisher.publish(&app, Instant::now());
+    let kept = shared.snapshot().collections.local.clone();
+    assert!(
+      kept.as_ref().is_some_and(|held| Arc::ptr_eq(held, &list)),
+      "the Local files list is still the one the runtime published"
+    );
+  }
+
+  #[test]
+  fn a_saved_playlist_keeps_the_entry_of_a_local_row_and_never_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let mut app = app_with_local_rows();
+    record_entries(&mut app);
+    publisher.set_matcher(Matcher::build(&files()));
+    publisher.publish(&app, Instant::now());
+    let view = playlist(&shared);
+    let saved = serde_json::to_string(&*view).unwrap();
+    assert!(saved.contains(MATCHED));
+    assert!(
+      !saved.contains("file:///"),
+      "no file path is saved: {saved}"
+    );
+    let back: CollectionView = serde_json::from_str(&saved).unwrap();
+    let row = back.local(1).unwrap();
+    assert_eq!(row.uri, MATCHED);
+    assert_eq!(
+      row.file, None,
+      "it must be matched again before it points anywhere"
+    );
+    assert_eq!(row.why, LocalWhy::Waiting);
+    assert_eq!(back.playlist_uri(1).as_deref(), Some(MATCHED));
+  }
+
+  #[test]
+  fn a_playlist_page_saved_by_an_older_build_loads_with_no_local_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut publisher, shared) = publisher(dir.path());
+    let app = app_with_local_rows();
+    publisher.publish(&app, Instant::now());
+    let mut json: serde_json::Value = serde_json::to_value(&*playlist(&shared)).unwrap();
+    json.as_object_mut().unwrap().remove("locals");
+    let old: CollectionView = serde_json::from_value(json).unwrap();
+    assert!(old.locals.is_empty());
+    assert_eq!(old.len(), 4);
+    assert!(old.local(1).is_none() && old.playlist_uri(0).is_some());
+  }
+}

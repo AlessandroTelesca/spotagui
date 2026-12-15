@@ -514,10 +514,13 @@ async fn serve_until_quit(
             && view.tracks.len() as u32 == view.total;
           let stamp = (view.key.clone(), view.tracks.len());
           if whole && member_seen.as_ref() != Some(&stamp) {
-            shared.membership.set(
-              &view.key,
-              view.tracks.iter().filter_map(|t| t.uri.as_deref()),
-            );
+            // A local row counts by its entry, so the picker's marks see it too.
+            let held: Vec<String> = (0..view.tracks.len())
+              .filter_map(|row| view.playlist_uri(row))
+              .collect();
+            shared
+              .membership
+              .set(&view.key, held.iter().map(String::as_str));
             member_seen = Some(stamp);
           }
         }

@@ -123,7 +123,10 @@ fn local_entry(
     image_url: None,
     release_date: None,
   };
-  Some((row, Some(LocalRow::unmatched(uri.to_owned(), LocalWhy::Waiting))))
+  Some((
+    row,
+    Some(LocalRow::unmatched(uri.to_owned(), LocalWhy::Waiting)),
+  ))
 }
 
 /// The rows an insert of `uris` shows: a Spotify track as `lookup` knows it, a local entry as
@@ -133,11 +136,11 @@ fn entries_for(
   uris: &[String],
   lookup: &impl Fn(&Snapshot, &str) -> Option<TrackInfo>,
 ) -> Option<Vec<(TrackInfo, Option<LocalRow>)>> {
-  let places = uris
-    .iter()
-    .any(|uri| is_local_uri(uri))
-    .then(|| local_places(snapshot))
-    .unwrap_or_default();
+  let places = if uris.iter().any(|uri| is_local_uri(uri)) {
+    local_places(snapshot)
+  } else {
+    HashMap::new()
+  };
   uris
     .iter()
     .map(|uri| {
@@ -281,11 +284,7 @@ pub fn optimistic(
     }
     Call::RemoveFromPlaylist { playlist, uris, .. } => on_playlist(snapshot, playlist, |view| {
       let gone: Vec<usize> = (0..view.tracks.len())
-        .filter(|&at| {
-          view
-            .playlist_uri(at)
-            .is_some_and(|uri| uris.contains(&uri))
-        })
+        .filter(|&at| view.playlist_uri(at).is_some_and(|uri| uris.contains(&uri)))
         .collect();
       drop_rows(view, gone);
     }),
@@ -1017,5 +1016,271 @@ mod move_tests {
       snapshot.collections.playlist.as_ref().unwrap().tracks.len(),
       3
     );
+  }
+
+  const ENTRY: &str = "spotify:local:Band:Album:Beta:200";
+
+  /// A playlist "p" of three rows: Spotify, local (matched), Spotify.
+  fn with_local_row() -> Snapshot {
+    let mut local = crate::egui_ui::demo::track("Beta", "Band", 2);
+    local.uri = None;
+    local.id = None;
+    local.is_local = true;
+    let view = CollectionView {
+      kind: Kind::Playlist,
+      key: "p".into(),
+      total: 3,
+      positions: Some(vec![0, 1, 2]),
+      tracks: vec![
+        crate::egui_ui::demo::track("A", "Band", 1),
+        local,
+        crate::egui_ui::demo::track("C", "Band", 3),
+      ],
+      locals: vec![
+        None,
+        Some(LocalRow::matched(ENTRY.into(), "file:///m/beta.mp3".into())),
+        None,
+      ],
+      ..CollectionView::default()
+    };
+    let mut snapshot = Snapshot::default();
+    Arc::make_mut(&mut snapshot.collections).playlist = Some(Arc::new(view));
+    snapshot
+  }
+
+  fn held(snapshot: &Snapshot) -> &CollectionView {
+    snapshot.collections.playlist.as_ref().unwrap()
+  }
+
+  #[test]
+  fn a_move_takes_the_local_entries_along_with_their_rows() {
+    let mut snapshot = with_local_row();
+    let call = Call::MovePlaylistItems {
+      playlist: "p".into(),
+      first_uri: ENTRY.into(),
+      from: 1,
+      count: 1,
+      insert_before: 3,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    let view = held(&snapshot);
+    assert_eq!(view.tracks[2].name, "Beta");
+    assert_eq!(view.playlist_uri(2).as_deref(), Some(ENTRY));
+    assert!(view.local(1).is_none());
+  }
+
+  #[test]
+  fn removing_by_entry_and_position_drops_that_row_and_keeps_the_rest_aligned() {
+    let mut snapshot = with_local_row();
+    // A stale position (another row there) removes nothing.
+    let stale = Call::RemoveAt {
+      playlist: "p".into(),
+      items: vec![(ENTRY.into(), 0)],
+    };
+    optimistic(&mut snapshot, &stale, |_, _| None);
+    assert_eq!(held(&snapshot).tracks.len(), 3);
+    let call = Call::RemoveAt {
+      playlist: "p".into(),
+      items: vec![(ENTRY.into(), 1)],
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    let view = held(&snapshot);
+    assert_eq!(view.tracks.len(), 2);
+    assert_eq!(view.total, 2);
+    assert!(view.locals.is_empty(), "no local row left, no slots left");
+    assert_eq!(view.positions, Some(vec![0, 1]));
+    assert_eq!(view.tracks[1].name, "C");
+  }
+
+  #[test]
+  fn removing_by_uri_takes_every_local_copy_like_it_takes_every_spotify_copy() {
+    let mut snapshot = with_local_row();
+    let twin = Call::AddTracksAt {
+      playlist: "p".into(),
+      uris: vec![ENTRY.into()],
+      position: 3,
+    };
+    optimistic(&mut snapshot, &twin, |_, _| None);
+    assert_eq!(held(&snapshot).tracks.len(), 4, "the entry is added again");
+    let call = Call::RemoveFromPlaylist {
+      playlist: "p".into(),
+      name: "P".into(),
+      uris: vec![ENTRY.into()],
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    let view = held(&snapshot);
+    assert_eq!(view.tracks.len(), 2);
+    assert!(view.locals.is_empty());
+  }
+
+  #[test]
+  fn an_added_local_entry_shows_at_once_as_the_song_of_the_local_list_it_was_built_from() {
+    use crate::core::local_entry::{build_uri, join_artists};
+    let mut snapshot = with_local_row();
+    let page = crate::egui_ui::demo::local_page();
+    let song = page.tracks[3].clone();
+    let entry = build_uri(
+      &join_artists(&song.artists),
+      &song.album,
+      &song.name,
+      song.duration_ms,
+    );
+    Arc::make_mut(&mut snapshot.collections).local = Some(Arc::new(page));
+    let call = Call::AddTracksAt {
+      playlist: "p".into(),
+      uris: vec![entry.clone()],
+      position: 1,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    let view = held(&snapshot);
+    assert_eq!(view.tracks.len(), 4);
+    assert_eq!(view.tracks[1].name, song.name);
+    assert_eq!(
+      view.tracks[1].uri, None,
+      "never a file uri in a playlist row"
+    );
+    assert_eq!(view.playlist_uri(1).as_deref(), Some(entry.as_str()));
+    assert_eq!(
+      view.local(1).and_then(|local| local.file.as_deref()),
+      song.uri.as_deref(),
+      "it plays the file it was made from"
+    );
+    // The row that was local before keeps its own entry, one place down.
+    assert_eq!(view.playlist_uri(2).as_deref(), Some(ENTRY));
+  }
+
+  #[test]
+  fn an_added_local_entry_that_is_in_no_list_shows_as_its_own_words() {
+    let mut snapshot = with_local_row();
+    let action = Action::AddTrackToPlaylist {
+      playlist: "p".into(),
+      track: "spotify:local:Some+One:Some+Album:A+Song:61".into(),
+    };
+    optimistic_action(&mut snapshot, &action, |_, _| None);
+    let view = held(&snapshot);
+    let added = view.tracks.last().unwrap();
+    assert_eq!(added.name, "A Song");
+    assert_eq!(added.artists, vec!["Some One".to_owned()]);
+    assert_eq!(added.duration_ms, 61_000);
+    assert!(view.local(3).is_some_and(|local| local.file.is_none()));
+  }
+
+  #[test]
+  fn the_last_guard_lets_spotify_tracks_and_local_entries_through_and_stops_every_file() {
+    let add = |track: &str| {
+      Command::act(Action::AddTrackToPlaylist {
+        playlist: "p".into(),
+        track: track.into(),
+      })
+    };
+    assert!(vet(add("spotify:track:abc")).is_some());
+    assert!(vet(add(ENTRY)).is_some());
+    assert!(vet(add("file:///music/a.mp3")).is_none());
+    assert!(vet(add("spotify:episode:e")).is_none());
+    let insert = |uris: &[&str]| {
+      Command::Call(Call::AddTracksAt {
+        playlist: "p".into(),
+        uris: uris.iter().map(|uri| (*uri).to_owned()).collect(),
+        position: 0,
+      })
+    };
+    assert_eq!(
+      vet(insert(&["file:///a.mp3", ENTRY, "spotify:track:t"])),
+      Some(insert(&[ENTRY, "spotify:track:t"]))
+    );
+    assert_eq!(vet(insert(&["file:///a.mp3"])), None);
+    // A new playlist is made of Spotify tracks only (the engine would lose a local entry).
+    let create = Command::act(Action::CreatePlaylist {
+      name: "N".into(),
+      track_uris: vec![
+        "spotify:track:t".into(),
+        ENTRY.into(),
+        "file:///a.mp3".into(),
+      ],
+    });
+    assert_eq!(
+      vet(create),
+      Some(Command::act(Action::CreatePlaylist {
+        name: "N".into(),
+        track_uris: vec!["spotify:track:t".into()],
+      }))
+    );
+    // Anything else passes untouched.
+    assert!(vet(Command::act(Action::TogglePlayback)).is_some());
+  }
+
+  fn status(
+    message: Option<&str>,
+    is_error: bool,
+    api_error: &str,
+  ) -> super::super::model::StatusView {
+    super::super::model::StatusView {
+      message: message.map(str::to_owned),
+      is_error,
+      api_error: api_error.to_owned(),
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn a_refused_add_is_settled_by_a_new_error_and_a_done_one_by_a_new_message() {
+    let t0 = std::time::Instant::now();
+    let add = Command::act(Action::AddTrackToPlaylist {
+      playlist: "p".into(),
+      track: ENTRY.into(),
+    });
+    let mut pending: Vec<PendingAdd> = PendingAdd::of(&add, &status(None, false, ""), t0)
+      .into_iter()
+      .collect();
+    assert!(pending[0].local);
+    // Nothing yet.
+    assert!(settle_adds(&mut pending, &status(None, false, ""), t0).is_empty());
+    assert_eq!(pending.len(), 1);
+    // The engine's refusal: an error the add was sent without.
+    let failed = settle_adds(&mut pending, &status(None, false, "Spotify said no"), t0);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].error, "Spotify said no");
+    assert!(pending.is_empty());
+    assert!(refused_text("Spotify said no").starts_with("Spotify did not accept the local song"));
+    // A success message ends the wait without a failure.
+    let mut pending: Vec<PendingAdd> = PendingAdd::of(&add, &status(None, false, ""), t0)
+      .into_iter()
+      .collect();
+    assert!(settle_adds(&mut pending, &status(Some("Added"), false, ""), t0).is_empty());
+    assert!(pending.is_empty());
+    // An error that was already on screen when the add left is not its answer, and the wait ends.
+    let old = status(None, false, "old trouble");
+    let mut pending: Vec<PendingAdd> = PendingAdd::of(&add, &old, t0).into_iter().collect();
+    assert!(settle_adds(&mut pending, &old, t0).is_empty());
+    assert_eq!(pending.len(), 1);
+    assert!(settle_adds(&mut pending, &old, t0 + ADD_WINDOW).is_empty());
+    assert!(pending.is_empty(), "too old to be an answer");
+  }
+
+  #[test]
+  fn only_adds_are_waited_for_and_a_plain_spotify_add_has_no_local_notice() {
+    let quiet = status(None, false, "");
+    let t0 = std::time::Instant::now();
+    assert!(PendingAdd::of(&Command::act(Action::TogglePlayback), &quiet, t0).is_none());
+    let spotify = Command::Call(Call::AddTracksAt {
+      playlist: "p".into(),
+      uris: vec!["spotify:track:t".into()],
+      position: 0,
+    });
+    assert!(!PendingAdd::of(&spotify, &quiet, t0).unwrap().local);
+  }
+
+  #[test]
+  fn a_removal_by_position_takes_the_mark_only_when_no_other_copy_stays() {
+    let record = Membership::default();
+    let snapshot = with_local_row();
+    record.set("p", [ENTRY]);
+    assert_eq!(record.contains("p", ENTRY), Some(true));
+    let call = Command::Call(Call::RemoveAt {
+      playlist: "p".into(),
+      items: vec![(ENTRY.into(), 1)],
+    });
+    note_membership(&record, Some(held(&snapshot)), &call);
+    assert_eq!(record.contains("p", ENTRY), Some(false));
   }
 }

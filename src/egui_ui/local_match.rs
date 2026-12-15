@@ -39,7 +39,11 @@ fn file_name(uri: &str) -> String {
   url::Url::parse(uri)
     .ok()
     .and_then(|url| url.to_file_path().ok())
-    .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+    .and_then(|path| {
+      path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    })
     .unwrap_or_default()
 }
 
@@ -175,7 +179,10 @@ mod tests {
   #[test]
   fn a_matcher_with_no_files_gives_the_reason_it_was_made_with() {
     let matcher = Matcher::empty(LocalWhy::NoFolder);
-    assert_eq!(matcher.resolve("spotify:local:a:b:c:1").why, LocalWhy::NoFolder);
+    assert_eq!(
+      matcher.resolve("spotify:local:a:b:c:1").why,
+      LocalWhy::NoFolder
+    );
     let built = Matcher::build(&[song("Aria", "Band", "First", 200, "a.mp3")]);
     let reading = built.with_why(LocalWhy::Waiting);
     assert!(!built.same_as(&reading));
