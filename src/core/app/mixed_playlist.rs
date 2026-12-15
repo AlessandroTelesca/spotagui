@@ -19,9 +19,19 @@ const START_PATIENCE: Duration = Duration::from_secs(10);
 /// under a second; a refused or rejected file leaves silence until this is over).
 const FILE_PATIENCE: Duration = Duration::from_secs(6);
 /// How long a window start waits for the playlist's order before it falls back to a plain start.
-const READ_PATIENCE: Duration = Duration::from_secs(8);
+const READ_PATIENCE: Duration = Duration::from_millis(2_500);
 /// How long after an edit of the playlist its order is read again.
 const REFRESH_DELAY: Duration = Duration::from_millis(2_500);
+/// How many playlists' orders are kept.
+const CACHE_MAX: usize = 16;
+/// How long a failed read is remembered (nothing is read again for the playlist meanwhile).
+const FAILURE_MEMORY: Duration = Duration::from_secs(30);
+/// A kept order older than this is read again in the background when its playlist starts.
+const STALE_AFTER: Duration = Duration::from_secs(20);
+/// Ticks in a row the player must report another context before the session gives up.
+const FOREIGN_TICKS: u8 = 3;
+/// A Previous press this recently makes a track change the user's, not a natural end.
+const MANUAL_GRACE: Duration = Duration::from_secs(4);
 /// A queue head is also started from the playlist's continuation: at most this many uris.
 const CONTINUATION_MAX: usize = 50;
 
@@ -108,6 +118,15 @@ struct Session {
   repeat: Repeat,
   /// The repeat state the Spotify player last reported: what the player holds while a file plays.
   spotify_repeat: Repeat,
+  /// The entry to go on with after the file that plays, when an edit of the playlist removed that
+  /// file's own entry (the order was read again while it played).
+  resume_at: Option<usize>,
+  /// Ticks in a row the player reported a context that is not this playlist.
+  foreign_ticks: u8,
+  /// The last context the player reported.
+  last_context: Option<String>,
+  /// When a Previous was last left to the player: its track change is the user's.
+  manual_at: Option<Instant>,
 }
 
 /// The order of one playlist, kept after a session ends so a restart costs no read.
@@ -117,6 +136,10 @@ struct Orders {
   entries: Arc<Vec<Entry>>,
   /// Whether any entry is a playable local song, counted once (the tick asks every time).
   has_local: bool,
+  /// When it was read.
+  at: Instant,
+  /// A read that failed: no entries, remembered for [`FAILURE_MEMORY`] only.
+  failed: bool,
 }
 
 impl Orders {
@@ -126,7 +149,21 @@ impl Orders {
       playlist,
       entries,
       has_local,
+      at: Instant::now(),
+      failed: false,
     }
+  }
+
+  fn failed(playlist: String) -> Self {
+    Self {
+      failed: true,
+      ..Self::new(playlist, Arc::new(Vec::new()))
+    }
+  }
+
+  /// A failure is forgotten after a while; a read order stays until it is replaced.
+  fn usable(&self) -> bool {
+    !self.failed || self.at.elapsed() < FAILURE_MEMORY
   }
 }
 
@@ -173,7 +210,8 @@ impl Dice {
 pub(super) struct MixedState {
   /// The runtime has a local library to match entries against. Without one nothing is read.
   library_ready: bool,
-  cache: Option<Orders>,
+  /// The orders of the last playlists, the oldest first (at most [`CACHE_MAX`]).
+  cache: Vec<Orders>,
   session: Option<Session>,
   /// The playlist the runtime should read now (taken by `mixed_take_read`).
   want_read: Option<String>,
@@ -188,13 +226,40 @@ pub(super) struct MixedState {
   /// What the Spotify player holds now, where a test needs to say.
   #[cfg(test)]
   held_item_for_test: Option<Option<String>>,
+  /// How often a test saw the decoded session latched.
+  #[cfg(test)]
+  latches: u32,
+  /// A test says Soloist is the target.
+  #[cfg(test)]
+  soloist_for_test: bool,
+}
+
+impl MixedState {
+  fn cached(&self, playlist: &str) -> Option<&Orders> {
+    self
+      .cache
+      .iter()
+      .find(|orders| orders.playlist == playlist && orders.usable())
+  }
+
+  fn keep(&mut self, orders: Orders) {
+    self.cache.retain(|kept| kept.playlist != orders.playlist);
+    self.cache.push(orders);
+    if self.cache.len() > CACHE_MAX {
+      self.cache.remove(0);
+    }
+  }
+
+  fn forget(&mut self, playlist: &str) {
+    self.cache.retain(|kept| kept.playlist != playlist);
+  }
 }
 
 impl Default for MixedState {
   fn default() -> Self {
     Self {
       library_ready: false,
-      cache: None,
+      cache: Vec::new(),
       session: None,
       want_read: None,
       reading: None,
@@ -204,6 +269,10 @@ impl Default for MixedState {
       dice: Dice::seeded(),
       #[cfg(test)]
       held_item_for_test: None,
+      #[cfg(test)]
+      latches: 0,
+      #[cfg(test)]
+      soloist_for_test: false,
     }
   }
 }
@@ -226,6 +295,10 @@ pub(super) struct Observation {
   pub(super) local: Option<LocalObservation>,
   /// The decoded repeat mode (what the bar shows while a file plays).
   pub(super) decoded_repeat: Repeat,
+  /// Soloist's reported song and the polled one agree (or there is no Soloist report).
+  pub(super) agree: bool,
+  /// The position came from Soloist's own anchor, not the tick's clock.
+  pub(super) position_live: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -233,6 +306,21 @@ pub(super) struct LocalObservation {
   pub(super) file: Option<String>,
   pub(super) advancing: bool,
   pub(super) finished: bool,
+}
+
+/// What the log says about where a decision's numbers came from: whether Soloist's reported song
+/// and the polled one agreed, and the position's source (Soloist's own anchor, or the tick's
+/// clock, which is the overlay's value).
+fn obs_detail(obs: &Observation) -> String {
+  format!(
+    "soloist and polled song {}, position from the {}",
+    if obs.agree { "agree" } else { "differ" },
+    if obs.position_live {
+      "live anchor"
+    } else {
+      "overlay clock"
+    }
+  )
 }
 
 fn repeat_of_state(state: RepeatState) -> Repeat {
@@ -283,7 +371,7 @@ impl App {
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   pub fn mixed_set_library(&mut self, ready: bool) {
     self.mixed.library_ready = ready;
-    self.mixed.cache = None;
+    self.mixed.cache.clear();
     if let Some(session) = self.mixed.session.as_ref() {
       if ready && session.shown.is_none() {
         self.mixed.want_read = Some(session.playlist.clone());
@@ -296,14 +384,7 @@ impl App {
   /// asynchronously, and a read right away would still show the old list).
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   pub fn mixed_playlist_edited(&mut self, playlist: &str) {
-    if self
-      .mixed
-      .cache
-      .as_ref()
-      .is_some_and(|c| c.playlist == playlist)
-    {
-      self.mixed.cache = None;
-    }
+    self.mixed.forget(playlist);
     if self.mixed.library_ready {
       self.mixed.refresh_after = Some((playlist.to_owned(), Instant::now() + REFRESH_DELAY));
     }
@@ -339,34 +420,74 @@ impl App {
       entries.len()
     );
     let entries = Arc::new(entries);
-    self.mixed.cache = Some(Orders::new(playlist.clone(), Arc::clone(&entries)));
-    // A running session on this playlist takes the fresh order, keeping its place.
+    self
+      .mixed
+      .keep(Orders::new(playlist.clone(), Arc::clone(&entries)));
+    // A running session on this playlist takes the fresh order, keeping its place: every place it
+    // stored is in the old numbering and goes through the song it names.
     if let Some(session) = self.mixed.session.as_mut() {
       if session.playlist == playlist && session.shown.is_none() {
-        let anchor = session.last_uri.clone().or_else(|| match &session.phase {
-          Phase::Local { file, .. } => Some(file.clone()),
-          Phase::Spotify => None,
-        });
-        session.order = Arc::clone(&entries);
-        if let Some(at) = anchor.and_then(|uri| plan::find_from(&entries, &uri, 0)) {
-          session.index = at;
-        } else {
-          session.index = session.index.min(entries.len().saturating_sub(1));
-        }
-        session.played.clear();
+        Self::mixed_renumber(session, Arc::clone(&entries));
       }
     }
     if let Some(pending) = self.mixed.pending.take_if(|p| p.play.playlist == playlist) {
       let mut play = pending.play;
       play.order = Some((*entries).clone());
-      self.mixed_play(play);
+      // The order was just read: nothing to refresh behind this start.
+      self.mixed_play_inner(play, false);
     }
   }
 
+  /// Moves a session onto a new order of its playlist (an edit, a rescan, a refresh).
+  fn mixed_renumber(session: &mut Session, new: Arc<Vec<Entry>>) {
+    let old = Arc::clone(&session.order);
+    let last = new.len().saturating_sub(1);
+    let found = plan::relocate(&old, &new, session.index);
+    let after = plan::relocate_after(&old, &new, session.index);
+    match &mut session.phase {
+      Phase::Local {
+        entry: Some(entry), ..
+      } => {
+        // A file plays: its own entry may have been removed, then what followed it is next.
+        match plan::relocate(&old, &new, *entry) {
+          Some(place) => {
+            *entry = place;
+            session.index = place;
+          }
+          None => {
+            let next = plan::relocate_after(&old, &new, *entry);
+            session.resume_at = next;
+            session.index = next.unwrap_or(last);
+            if let Phase::Local { entry, .. } = &mut session.phase {
+              *entry = None;
+            }
+          }
+        }
+      }
+      _ => {
+        session.index = found.or(after).unwrap_or(last).min(last);
+      }
+    }
+    session.played = session
+      .played
+      .iter()
+      .filter_map(|&at| plan::relocate(&old, &new, at))
+      .collect();
+    session.history = session
+      .history
+      .drain(..)
+      .filter_map(|played| match played {
+        Played::Local(at) => plan::relocate(&old, &new, at).map(Played::Local),
+        spotify => Some(spotify),
+      })
+      .collect();
+    session.order = new;
+  }
+
   /// A read failed: a waiting start goes ahead plainly, and nothing is read again for this
-  /// playlist until it is edited or the library changes.
+  /// playlist for [`FAILURE_MEMORY`] (an edit or a library change also lifts it).
   fn mixed_read_failed(&mut self, playlist: &str) {
-    self.mixed.cache = Some(Orders::new(playlist.to_owned(), Arc::new(Vec::new())));
+    self.mixed.keep(Orders::failed(playlist.to_owned()));
     if let Some(pending) = self.mixed.pending.take_if(|p| p.play.playlist == playlist) {
       self.mixed_plain_start(&pending.play);
     }
@@ -375,21 +496,33 @@ impl App {
   /// The window asks to play a playlist that holds local songs, from `play.target`.
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   pub fn mixed_play(&mut self, play: MixedPlay) {
+    self.mixed_play_inner(play, true);
+  }
+
+  /// `refresh`: read the order again behind the start when it came from the window's page or from
+  /// a kept order that may be out of date (never delaying the start).
+  fn mixed_play_inner(&mut self, play: MixedPlay, refresh: bool) {
+    let mut stale = false;
     let order: Option<Arc<Vec<Entry>>> = match (&play.order, play.shown.is_some()) {
       (Some(order), shown) => {
         let order = Arc::new(order.clone());
         if !shown {
-          self.mixed.cache = Some(Orders::new(play.playlist.clone(), Arc::clone(&order)));
+          self
+            .mixed
+            .keep(Orders::new(play.playlist.clone(), Arc::clone(&order)));
         }
+        // The page may show a list from the disk cache: read it once in the background.
+        stale = !shown;
         Some(order)
       }
-      (None, _) => self
-        .mixed
-        .cache
-        .as_ref()
-        .filter(|c| c.playlist == play.playlist)
-        .map(|c| Arc::clone(&c.entries)),
+      (None, _) => self.mixed.cached(&play.playlist).map(|c| {
+        stale = c.at.elapsed() > STALE_AFTER;
+        Arc::clone(&c.entries)
+      }),
     };
+    if refresh && stale && self.mixed.library_ready && self.mixed.reading.is_none() {
+      self.mixed.want_read = Some(play.playlist.clone());
+    }
     let Some(order) = order else {
       // The order is not known: the runtime reads it, and the start waits for it.
       log::info!("[mixed] start waits for the order");
@@ -447,6 +580,10 @@ impl App {
       shuffle,
       repeat,
       spotify_repeat: repeat,
+      resume_at: None,
+      foreign_ticks: 0,
+      last_context: None,
+      manual_at: None,
     };
     // A whole-playlist start with shuffle on begins at a random song: nothing to aim at, and no
     // local song comes first.
@@ -471,6 +608,8 @@ impl App {
 
   /// A start with no mixed session: what the window would have sent before.
   fn mixed_plain_start(&mut self, play: &MixedPlay) {
+    // A plain start is a start of something else: an older session is over.
+    self.mixed_end("a plain start");
     self.mixed.own_dispatch = true;
     match &play.target {
       Target::First => self.start_playback_context(play.playlist.clone(), None),
@@ -521,16 +660,69 @@ impl App {
   /// The order of `playlist` when it is already known (a start then needs no read).
   #[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
   pub fn mixed_known_without_local(&self, playlist: &str) -> bool {
-    self
-      .mixed
-      .cache
-      .as_ref()
-      .is_some_and(|c| c.playlist == playlist && !c.has_local)
+    self.mixed.cached(playlist).is_some_and(|c| !c.has_local)
   }
 
   fn mixed_end(&mut self, why: &str) {
     if self.mixed.session.take().is_some() {
       log::info!("[mixed] session ended: {why}");
+      self.mixed_drop_orphan_files();
+    }
+  }
+
+  /// Takes the first entry of the own queue out (a file the session starts) and tells the Queue
+  /// tab.
+  fn mixed_pop_queued_file(&mut self) -> Option<String> {
+    if self.native_queue.is_empty() {
+      return None;
+    }
+    let uri = self.native_queue.remove(0).uri;
+    self.queue_push_pending = true;
+    self
+      .plugin_data_generations
+      .bump(crate::core::app::PluginDataKind::Queue);
+    self.display_revisions.bump(DisplayDomain::Queue);
+    uri
+  }
+
+  fn mixed_soloist_plays(&self) -> bool {
+    #[cfg(test)]
+    if self.mixed.soloist_for_test {
+      return true;
+    }
+    self.soloist_is_target()
+  }
+
+  /// Queued files the session would have started are left at the front of the own queue when it
+  /// ends. Under Soloist nothing else starts them, and Spotify songs queued behind them would
+  /// wait for ever (the hand-over stops at the first non-Spotify entry), so they are dropped, with
+  /// a plain message. Why dropped and not played at the next boundary: without a session nothing
+  /// watches boundaries, and a second watcher for one queued file is not worth building.
+  fn mixed_drop_orphan_files(&mut self) {
+    if !self.mixed_soloist_plays() {
+      return;
+    }
+    let before = self.native_queue.len();
+    while self
+      .native_queue
+      .first()
+      .and_then(|track| track.uri.as_deref())
+      .is_some_and(|uri| uri.starts_with("file:"))
+    {
+      self.native_queue.remove(0);
+    }
+    if self.native_queue.len() != before {
+      log::info!("[mixed] queued files dropped when the session ended");
+      self.queue_push_pending = true;
+      self
+        .plugin_data_generations
+        .bump(crate::core::app::PluginDataKind::Queue);
+      self.display_revisions.bump(DisplayDomain::Queue);
+      self.set_status_message(
+        "Queued local songs were removed: the playlist that played them is no longer playing"
+          .to_owned(),
+        6,
+      );
     }
   }
 
@@ -580,8 +772,9 @@ impl App {
     if let Some(since) = waiting {
       if since.elapsed() > READ_PATIENCE {
         if let Some(pending) = self.mixed.pending.take() {
+          // A late answer is still taken in (the tick adopts the playlist), and `reading` stays
+          // set until it comes so the read is not asked for twice.
           log::info!("[mixed] fallback: the order did not arrive in time");
-          self.mixed.reading = None;
           self.mixed_plain_start(&pending.play);
         }
       }
@@ -639,7 +832,8 @@ impl App {
     let consistent = live.is_none() || live == polled;
     let uri = live.clone().or(polled);
     // Soloist's own report of the position is exact; the tick's clock is at most a tick behind.
-    let position = self.soloist_position_ms().unwrap_or(progress);
+    let live_position = self.soloist_position_ms();
+    let position = live_position.unwrap_or(progress);
     let remaining_ms = (duration > 0 && consistent).then(|| duration.saturating_sub(position));
     Observation {
       ours,
@@ -652,6 +846,8 @@ impl App {
       lead_ms: LEAD_MS + self.user_config.behavior.tick_rate_milliseconds,
       local: self.mixed_local_observation(),
       decoded_repeat: repeat_of_mode(self.decoded_repeat),
+      agree: consistent,
+      position_live: live_position.is_some(),
     }
   }
 
@@ -684,6 +880,10 @@ impl App {
 
   /// Latches the decoded session's own auto-advance: the mixed session decides what follows.
   fn mixed_latch_local(&mut self) {
+    #[cfg(test)]
+    {
+      self.mixed.latches += 1;
+    }
     #[cfg(feature = "local-files")]
     if let Some(local) = self.local_playback.as_mut() {
       local.advancing = true;
@@ -734,8 +934,7 @@ impl App {
     {
       return;
     }
-    let known = self.mixed.cache.as_ref().filter(|c| c.playlist == context);
-    let Some(known) = known else {
+    let Some(known) = self.mixed.cached(context) else {
       self.mixed.want_read = Some(context.to_owned());
       return;
     };
@@ -743,6 +942,10 @@ impl App {
       return;
     }
     let order = Arc::clone(&known.entries);
+    // A kept order may be out of date: read it again behind the start.
+    if known.at.elapsed() > STALE_AFTER {
+      self.mixed.want_read = Some(context.to_owned());
+    }
     let Some(index) = plan::find_from(&order, uri, 0) else {
       return;
     };
@@ -770,6 +973,10 @@ impl App {
       shuffle: obs.shuffle,
       repeat: obs.repeat,
       spotify_repeat: obs.repeat,
+      resume_at: None,
+      foreign_ticks: 0,
+      last_context: None,
+      manual_at: None,
     });
   }
 
@@ -800,14 +1007,37 @@ impl App {
         return;
       }
     }
+    // The player holds another context for a few ticks in a row: someone else (a phone) started
+    // something that is not ours, and files must not be inserted into it. Our own list starts
+    // (`spotify:track:`) and the moments right after our starts are not judged.
+    if let Some(context) = obs.context.as_deref() {
+      session.last_context = Some(context.to_owned());
+      let foreign = context.starts_with("spotify:")
+        && !context.starts_with("spotify:track:")
+        && !context.starts_with("spotify:episode:")
+        && context != session.playlist;
+      if foreign && !session.on_queued {
+        session.foreign_ticks += 1;
+        if session.foreign_ticks >= FOREIGN_TICKS {
+          self.mixed_end("another context plays");
+          return;
+        }
+      } else {
+        session.foreign_ticks = 0;
+      }
+    }
     let Some(uri) = obs.uri.clone() else {
       return;
     };
     if session.last_uri.as_deref() != Some(uri.as_str()) {
-      let natural = session
-        .last_remaining
-        .is_some_and(|remaining| remaining <= NATURAL_END_MS.max(obs.lead_ms));
-      if !self.mixed_track_changed(&uri, natural) {
+      let manual = session
+        .manual_at
+        .is_some_and(|at| now.duration_since(at) < MANUAL_GRACE);
+      let natural = !manual
+        && session
+          .last_remaining
+          .is_some_and(|remaining| remaining <= NATURAL_END_MS.max(obs.lead_ms));
+      if !self.mixed_track_changed(&uri, natural, &obs_detail(obs)) {
         return;
       }
     }
@@ -821,11 +1051,11 @@ impl App {
       return;
     }
     session.acted_seq = Some(session.seq);
-    self.mixed_boundary(obs.remaining_ms.unwrap_or(0));
+    self.mixed_boundary(obs.remaining_ms.unwrap_or(0), &obs_detail(obs));
   }
 
   /// The Spotify player moved to `uri`. Returns whether the session goes on.
-  fn mixed_track_changed(&mut self, uri: &str, natural: bool) -> bool {
+  fn mixed_track_changed(&mut self, uri: &str, natural: bool, detail: &str) -> bool {
     let Some(session) = self.mixed.session.as_mut() else {
       return false;
     };
@@ -855,16 +1085,21 @@ impl App {
       session.index
     };
     let Some(found) = plan::find_from(&session.order, uri, start) else {
-      self.mixed_end("a track outside the playlist plays");
+      self.mixed_end(&format!(
+        "a track outside the playlist plays (changed at a natural end: {natural}, {detail})"
+      ));
       return false;
     };
     let session = self.mixed.session.as_mut().expect("checked above");
-    if !session.shuffle && natural {
+    // A change backwards (a Previous) is no skipped stretch: only a step forward, or the wrap of
+    // repeat all, can have stepped over a local song.
+    let forward = found > previous || session.repeat == Repeat::All;
+    if !session.shuffle && natural && forward {
       if let Some(skipped) = plan::skipped_local(&session.order, previous, found) {
         // The player stepped over a local song that was due: it plays now, and the song the
         // player went to is started again after it.
         session.acted_seq = Some(session.seq);
-        log::info!("[mixed] fallback: the player skipped a due local song");
+        log::info!("[mixed] fallback: the player skipped a due local song, {detail}");
         session.index = found;
         let from = Some(uri.to_owned());
         self.mixed_start_local_from(Some(skipped), None, "fallback", from);
@@ -878,7 +1113,7 @@ impl App {
   }
 
   /// A Spotify song is near its end: a local song may be due next.
-  fn mixed_boundary(&mut self, remaining_ms: u64) {
+  fn mixed_boundary(&mut self, remaining_ms: u64, detail: &str) {
     // The own queue goes first: a queued Spotify song is handed to the player by itself; a queued
     // file is ours to start.
     if let Some(head) = self.native_queue.first() {
@@ -888,12 +1123,11 @@ impl App {
         .filter(|u| u.starts_with("file:"))
         .map(str::to_owned);
       if let Some(file) = file {
-        self.native_queue.remove(0);
-        self.queue_push_pending = true;
-        log::info!("[mixed] boundary: a queued file is due, {remaining_ms} ms left");
+        self.mixed_pop_queued_file();
+        log::info!("[mixed] boundary: a queued file is due, {remaining_ms} ms left, {detail}");
         self.mixed_start_local(None, Some(file), "queued file");
       } else {
-        log::info!("[mixed] boundary: the own queue plays first, {remaining_ms} ms left");
+        log::info!("[mixed] boundary: the own queue plays first, {remaining_ms} ms left, {detail}");
       }
       return;
     }
@@ -918,18 +1152,22 @@ impl App {
       let session = self.mixed.session.as_ref().expect("checked above");
       match plan::shuffle_pick(&session.order, &session.played, roll, pick) {
         Some(entry) => {
-          log::info!("[mixed] boundary: shuffle inserts a local song, {remaining_ms} ms left");
+          log::info!(
+            "[mixed] boundary: shuffle inserts a local song, {remaining_ms} ms left, {detail}"
+          );
           self.mixed_start_local(Some(entry), None, "shuffle insert");
         }
         None => {
-          log::info!("[mixed] boundary: shuffle goes on with Spotify, {remaining_ms} ms left")
+          log::info!(
+            "[mixed] boundary: shuffle goes on with Spotify, {remaining_ms} ms left, {detail}"
+          )
         }
       }
       return;
     }
     match plan::step_forward(&session.order, session.index, repeat) {
       Step::To(next) if session.order[next].is_local() => {
-        log::info!("[mixed] boundary: the next entry is local, {remaining_ms} ms left");
+        log::info!("[mixed] boundary: the next entry is local, {remaining_ms} ms left, {detail}");
         self.mixed_start_local(Some(next), None, "boundary");
       }
       Step::To(_) => log::info!("[mixed] boundary: the next entry is Spotify, left to the player"),
@@ -1121,8 +1359,7 @@ impl App {
     if let Some(head) = self.native_queue.first().cloned() {
       match head.uri.as_deref() {
         Some(file) if file.starts_with("file:") => {
-          self.native_queue.remove(0);
-          self.queue_push_pending = true;
+          self.mixed_pop_queued_file();
           self.mixed_start_local(None, Some(file.to_owned()), "queued file");
         }
         Some(uri) if uri.starts_with("spotify:track:") => {
@@ -1138,7 +1375,17 @@ impl App {
     session.repeat = repeat;
     let current = entry.unwrap_or(session.index);
     if session.shuffle {
+      session.resume_at = None;
       self.mixed_resume_shuffled();
+      return;
+    }
+    // An edit removed the file's own entry while it played: what followed it comes next.
+    if let Some(next) = session.resume_at.take() {
+      if session.order.get(next).is_some_and(|e| e.is_local()) {
+        self.mixed_start_local(Some(next), None, "after an edit");
+      } else if session.order.get(next).is_some() {
+        self.mixed_resume_context(next);
+      }
       return;
     }
     let step = if pressed {
@@ -1221,12 +1468,33 @@ impl App {
       Phase::Local { from_uri, .. } => from_uri.clone(),
       Phase::Spotify => None,
     };
+    let playlist = session.playlist.clone();
+    // No Spotify song of this playlist was seen first (a file was clicked, or Next landed on
+    // one), or the player last held another playlist: its next song is not this playlist's.
+    let elsewhere = session
+      .last_context
+      .as_deref()
+      .is_some_and(|context| context != playlist);
+    let plain = from.is_none() || elsewhere;
     session.phase = Phase::Spotify;
     session.expect = None;
     session.queued_uri = None;
     session.on_queued = false;
     session.last_remaining = None;
     self.mixed_drop_local();
+    if plain {
+      log::info!("[mixed] resume the shuffle: the playlist itself starts");
+      if let Some(session) = self.mixed.session.as_mut() {
+        session.last_uri = None;
+      }
+      let switch = self.context_switch.take();
+      self.mixed.own_dispatch = true;
+      self.start_playback_context(playlist, None);
+      self.mixed.own_dispatch = false;
+      self.context_switch = switch;
+      self.mixed_sync_repeat();
+      return;
+    }
     let now = self.mixed_spotify_item_uri();
     let moved_on = from.is_some() && now.is_some() && now != from;
     if let Some(session) = self.mixed.session.as_mut() {
@@ -1286,7 +1554,8 @@ impl App {
     match key {
       Transport::Next => {
         log::info!("[mixed] next pressed during a local song");
-        self.mixed_latch_local();
+        // Not latched here: a press at the last entry changes nothing, and a latched session
+        // would never end. Whatever starts next latches (or takes down) the old session itself.
         self.mixed_continue_after_local(entry, true, repeat);
         true
       }
@@ -1343,8 +1612,7 @@ impl App {
         .and_then(|t| t.uri.as_deref())
         .is_some_and(|u| u.starts_with("file:"))
       {
-        let file = self.native_queue.remove(0).uri.unwrap_or_default();
-        self.queue_push_pending = true;
+        let file = self.mixed_pop_queued_file().unwrap_or_default();
         self.mixed_start_local(None, Some(file), "queued file");
         return true;
       }
@@ -1391,6 +1659,8 @@ impl App {
           return false;
         }
         let session = self.mixed.session.as_mut().expect("checked above");
+        // Whatever the player does with it, the track change that follows is the user's.
+        session.manual_at = Some(Instant::now());
         let target = if shuffle {
           match session
             .history
@@ -2272,5 +2542,394 @@ mod tests {
       }
       _ => panic!("expected the ordered start at the shown a"),
     }
+  }
+
+  #[test]
+  fn a_shuffle_after_a_clicked_local_song_starts_the_playlist_itself() {
+    let (mut app, rx) = mixed_app();
+    app.mixed_play(MixedPlay {
+      playlist: LIST.to_owned(),
+      order: Some(vec![sp("a"), lo("z"), sp("b")]),
+      shown: None,
+      shuffle: Some(true),
+      target: Target::Entry {
+        uri: "spotify:local:z".to_owned(),
+        position: Some(1),
+        file: Some(file("z")),
+      },
+    });
+    assert!(is_file_start(&drain(&rx)[0], "z"));
+    at(&mut app, file_obs("z", false, false));
+    at(&mut app, file_obs("z", false, true));
+    let events = drain(&rx);
+    assert_eq!(events.len(), 1, "no skip of whatever the player held");
+    assert!(matches!(
+      events[0],
+      IoEvent::StartPlayback(Some(ref context), None, None) if context == LIST
+    ));
+  }
+
+  #[test]
+  fn a_shuffle_after_a_song_of_another_context_starts_the_playlist_itself() {
+    let (mut app, rx) = adopted(vec![sp("a"), sp("b"), lo("z")], "a");
+    app.mixed.dice.script = vec![0.0, 0.0];
+    let mut obs = spotify_obs("a", 300);
+    obs.shuffle = true;
+    at(&mut app, obs);
+    drain(&rx);
+    if let Some(session) = app.mixed.session.as_mut() {
+      session.last_context = Some("spotify:album:other".to_owned());
+    }
+    at(&mut app, file_obs("z", false, false));
+    at(&mut app, file_obs("z", false, true));
+    let events = drain(&rx);
+    assert!(matches!(
+      events[0],
+      IoEvent::StartPlayback(Some(ref context), None, None) if context == LIST
+    ));
+  }
+
+  /// A file plays at entry `at` of `order`, as after a boundary.
+  fn playing_file(order: Vec<Entry>, at: usize, name: &str) -> (App, Receiver<IoEvent>) {
+    let (mut app, rx) = mixed_app();
+    app.mixed_play(MixedPlay {
+      playlist: LIST.to_owned(),
+      order: Some(order),
+      shown: None,
+      shuffle: Some(false),
+      target: Target::Entry {
+        uri: format!("spotify:local:{name}"),
+        position: Some(at),
+        file: Some(file(name)),
+      },
+    });
+    assert!(is_file_start(&drain(&rx)[0], name));
+    app.mixed.want_read = None;
+    at_file(&mut app, name);
+    (app, rx)
+  }
+
+  fn at_file(app: &mut App, name: &str) {
+    at(app, file_obs(name, false, false));
+  }
+
+  fn read_again(app: &mut App, order: Vec<Entry>) {
+    app.mixed.want_read = Some(LIST.to_owned());
+    assert_eq!(app.mixed_take_read().as_deref(), Some(LIST));
+    app.mixed_order_read(LIST.to_owned(), Some(order));
+  }
+
+  #[test]
+  fn a_row_removed_above_a_playing_file_leaves_what_follows_it_next() {
+    let (mut app, rx) = playing_file(
+      vec![sp("r1"), sp("r2"), lo("c"), sp("r5"), sp("r6")],
+      2,
+      "c",
+    );
+    read_again(&mut app, vec![sp("r2"), lo("c"), sp("r5"), sp("r6")]);
+    at(&mut app, file_obs("c", false, true));
+    assert!(is_context_start(&drain(&rx)[0], "r5"));
+  }
+
+  #[test]
+  fn a_row_added_above_a_playing_file_leaves_what_follows_it_next() {
+    let (mut app, rx) = playing_file(vec![sp("r1"), lo("c"), sp("r5"), sp("r6")], 1, "c");
+    read_again(
+      &mut app,
+      vec![sp("n1"), sp("n2"), sp("r1"), lo("c"), sp("r5"), sp("r6")],
+    );
+    at(&mut app, file_obs("c", false, true));
+    assert!(is_context_start(&drain(&rx)[0], "r5"));
+  }
+
+  #[test]
+  fn a_playing_file_whose_row_was_removed_goes_on_with_what_followed_it() {
+    let (mut app, rx) = playing_file(vec![sp("r1"), lo("c"), sp("r5"), sp("r6")], 1, "c");
+    read_again(&mut app, vec![sp("r1"), sp("r5"), sp("r6")]);
+    at(&mut app, file_obs("c", false, true));
+    assert!(is_context_start(&drain(&rx)[0], "r5"));
+  }
+
+  #[test]
+  fn a_playing_file_whose_row_was_removed_from_the_front_goes_on_with_the_new_first_entry() {
+    let (mut app, rx) = playing_file(vec![lo("c"), sp("r5"), sp("r6")], 0, "c");
+    read_again(&mut app, vec![sp("r5"), sp("r6")]);
+    at(&mut app, file_obs("c", false, true));
+    assert!(is_context_start(&drain(&rx)[0], "r5"));
+  }
+
+  #[test]
+  fn a_file_twice_in_the_playlist_keeps_the_copy_nearest_to_its_place() {
+    let (mut app, rx) = playing_file(vec![lo("c"), sp("a"), lo("c"), sp("b")], 2, "c");
+    // One row removed at the front: the playing copy is now at 1.
+    read_again(&mut app, vec![sp("a"), lo("c"), sp("b")]);
+    at(&mut app, file_obs("c", false, true));
+    assert!(is_context_start(&drain(&rx)[0], "b"));
+  }
+
+  #[test]
+  fn next_on_the_last_entry_when_it_is_a_file_changes_nothing_and_latches_nothing() {
+    let (mut app, rx) = playing_file(vec![sp("a"), lo("z")], 1, "z");
+    let latched = app.mixed.latches;
+    assert!(app.mixed_transport(MixedTransport::Next));
+    assert_eq!(
+      app.mixed.latches, latched,
+      "the file's own end is still judged"
+    );
+    assert!(drain(&rx).is_empty());
+    // And the end still ends the session and gives the sink back.
+    at(&mut app, file_obs("z", false, true));
+    assert!(app.mixed_context().is_none());
+  }
+
+  #[test]
+  fn another_context_for_a_few_ticks_ends_the_session() {
+    let (mut app, _rx) = adopted(two_in_a_row(), "r1");
+    let mut foreign = spotify_obs("r5", 100_000);
+    foreign.context = Some("spotify:playlist:other".to_owned());
+    at(&mut app, foreign.clone());
+    at(&mut app, foreign.clone());
+    assert_eq!(app.mixed_context(), Some(LIST));
+    at(&mut app, foreign);
+    assert!(app.mixed_context().is_none());
+  }
+
+  #[test]
+  fn our_own_list_starts_and_a_passing_context_do_not_end_the_session() {
+    let (mut app, _rx) = adopted(two_in_a_row(), "r1");
+    let mut list = spotify_obs("r1", 100_000);
+    list.context = Some(track("r1"));
+    for _ in 0..6 {
+      at(&mut app, list.clone());
+    }
+    assert_eq!(app.mixed_context(), Some(LIST));
+    // Two ticks of another context, then ours again: the count starts over.
+    let mut foreign = spotify_obs("r1", 100_000);
+    foreign.context = Some("spotify:album:other".to_owned());
+    at(&mut app, foreign.clone());
+    at(&mut app, foreign.clone());
+    at(&mut app, spotify_obs("r1", 100_000));
+    at(&mut app, foreign.clone());
+    at(&mut app, foreign);
+    assert_eq!(app.mixed_context(), Some(LIST));
+  }
+
+  #[test]
+  fn a_plain_start_after_a_failed_read_ends_an_older_session() {
+    let (mut app, _rx) = adopted(two_in_a_row(), "r1");
+    app.mixed_play(MixedPlay {
+      playlist: "spotify:playlist:next".to_owned(),
+      order: None,
+      shown: None,
+      shuffle: Some(false),
+      target: Target::First,
+    });
+    // The user's own start is already ended by dispatch; a session that came back by itself is
+    // ended by the plain start that follows a read that failed.
+    app.mixed.session = adopted(two_in_a_row(), "r1").0.mixed.session.take();
+    assert!(app.mixed_context().is_some());
+    app.mixed_take_read();
+    app.mixed_order_read("spotify:playlist:next".to_owned(), None);
+    assert!(app.mixed_context().is_none());
+  }
+
+  #[test]
+  fn a_failed_read_is_forgotten_after_a_while_and_the_order_is_read_again() {
+    let (mut app, _rx) = mixed_app();
+    at(&mut app, spotify_obs("a", 100_000));
+    app.mixed_take_read();
+    app.mixed_order_read(LIST.to_owned(), None);
+    at(&mut app, spotify_obs("a", 100_000));
+    assert!(app.mixed_take_read().is_none());
+    for orders in app.mixed.cache.iter_mut() {
+      orders.at = Instant::now() - FAILURE_MEMORY - Duration::from_secs(1);
+    }
+    at(&mut app, spotify_obs("a", 100_000));
+    assert_eq!(app.mixed_take_read().as_deref(), Some(LIST));
+  }
+
+  #[test]
+  fn the_orders_of_several_playlists_are_kept_and_the_oldest_dropped() {
+    let (mut app, _rx) = mixed_app();
+    for at in 0..CACHE_MAX + 2 {
+      app.mixed_order_read(
+        format!("spotify:playlist:{at}"),
+        Some(vec![sp("a"), lo("z")]),
+      );
+    }
+    assert_eq!(app.mixed.cache.len(), CACHE_MAX);
+    assert!(app.mixed.cached("spotify:playlist:0").is_none());
+    assert!(app.mixed.cached("spotify:playlist:1").is_none());
+    assert!(app.mixed.cached("spotify:playlist:2").is_some());
+    assert!(app
+      .mixed
+      .cached(&format!("spotify:playlist:{}", CACHE_MAX + 1))
+      .is_some());
+  }
+
+  #[test]
+  fn switching_between_two_playlists_needs_no_second_read() {
+    let (mut app, rx) = mixed_app();
+    app.mixed_order_read(
+      "spotify:playlist:a".to_owned(),
+      Some(vec![lo("a"), sp("x")]),
+    );
+    app.mixed_order_read(
+      "spotify:playlist:b".to_owned(),
+      Some(vec![lo("b"), sp("y")]),
+    );
+    for list in ["spotify:playlist:a", "spotify:playlist:b"] {
+      app.mixed_play(MixedPlay {
+        playlist: list.to_owned(),
+        order: None,
+        shown: None,
+        shuffle: Some(false),
+        target: Target::First,
+      });
+    }
+    let starts = drain(&rx);
+    assert_eq!(starts.len(), 2, "both started at once, no wait for a read");
+  }
+
+  #[test]
+  fn a_start_waits_no_longer_than_the_patience_for_the_order() {
+    let (mut app, rx) = mixed_app();
+    app.mixed_play(MixedPlay {
+      playlist: LIST.to_owned(),
+      order: None,
+      shown: None,
+      shuffle: Some(false),
+      target: Target::First,
+    });
+    app.mixed_take_read();
+    if let Some(pending) = app.mixed.pending.as_mut() {
+      pending.since = Instant::now() - READ_PATIENCE - Duration::from_millis(50);
+    }
+    assert!(READ_PATIENCE <= Duration::from_millis(2_500));
+    app.mixed_tick();
+    assert!(matches!(
+      drain(&rx)[0],
+      IoEvent::StartPlayback(Some(ref context), None, None) if context == LIST
+    ));
+    // The late answer is still taken in, and the playing playlist is adopted from it.
+    app.mixed_order_read(LIST.to_owned(), Some(vec![sp("a"), lo("z")]));
+    at(&mut app, spotify_obs("a", 100_000));
+    assert_eq!(app.mixed_context(), Some(LIST));
+  }
+
+  #[test]
+  fn a_start_from_the_windows_page_reads_the_order_again_behind_the_start() {
+    let (mut app, rx) = mixed_app();
+    app.mixed_play(MixedPlay {
+      playlist: LIST.to_owned(),
+      order: Some(vec![sp("a"), lo("z")]),
+      shown: None,
+      shuffle: Some(false),
+      target: Target::First,
+    });
+    assert!(is_context_start(&drain(&rx)[0], "a"));
+    assert_eq!(app.mixed_take_read().as_deref(), Some(LIST));
+  }
+
+  #[test]
+  fn a_start_from_a_stale_kept_order_reads_it_again_but_a_fresh_one_does_not() {
+    let (mut app, rx) = mixed_app();
+    app.mixed_order_read(LIST.to_owned(), Some(vec![sp("a"), lo("z")]));
+    let play = || MixedPlay {
+      playlist: LIST.to_owned(),
+      order: None,
+      shown: None,
+      shuffle: Some(false),
+      target: Target::First,
+    };
+    app.mixed_play(play());
+    assert!(app.mixed_take_read().is_none());
+    drain(&rx);
+    for orders in app.mixed.cache.iter_mut() {
+      orders.at = Instant::now() - STALE_AFTER - Duration::from_secs(1);
+    }
+    app.mixed_play(play());
+    assert_eq!(app.mixed_take_read().as_deref(), Some(LIST));
+  }
+
+  #[test]
+  fn a_previous_near_the_end_of_a_song_is_no_skipped_local_song() {
+    let order = vec![sp("a"), sp("b"), lo("x"), sp("c"), sp("d")];
+    let (mut app, rx) = adopted(order, "a");
+    // Walk to d without boundaries acting (far from each end).
+    for name in ["b", "c", "d"] {
+      at(&mut app, spotify_obs(name, 100_000));
+    }
+    drain(&rx);
+    // d is about to end, Previous is pressed and the player goes back to c.
+    at(&mut app, spotify_obs("d", 900));
+    app.song_progress_ms = 500;
+    assert!(!app.mixed_transport(MixedTransport::Previous));
+    at(&mut app, spotify_obs("c", 100_000));
+    assert!(drain(&rx).is_empty(), "no file is started by a step back");
+    assert_eq!(app.mixed_context(), Some(LIST));
+  }
+
+  #[test]
+  fn a_step_back_is_no_skipped_stretch_even_without_a_press_we_saw() {
+    let order = vec![sp("a"), sp("b"), lo("x"), sp("c"), sp("d")];
+    let (mut app, rx) = adopted(order, "a");
+    for name in ["b", "c", "d"] {
+      at(&mut app, spotify_obs(name, 100_000));
+    }
+    drain(&rx);
+    at(&mut app, spotify_obs("d", 900));
+    at(&mut app, spotify_obs("c", 100_000));
+    assert!(drain(&rx).is_empty());
+  }
+
+  #[test]
+  fn a_queued_file_is_dropped_when_the_session_ends_under_soloist_and_the_queue_tab_follows() {
+    let (mut app, _rx) = adopted(two_in_a_row(), "r1");
+    app.mixed.soloist_for_test = true;
+    app.native_queue.push(queued_track(&file("q"), "q"));
+    app.native_queue.push(queued_track(&track("s"), "s"));
+    let revision = app.display_revisions().get(DisplayDomain::Queue);
+    app.dispatch(IoEvent::StartPlayback(
+      Some("spotify:playlist:other".into()),
+      None,
+      None,
+    ));
+    assert!(app.mixed_context().is_none());
+    let left: Vec<_> = app
+      .native_queue
+      .iter()
+      .filter_map(|t| t.uri.clone())
+      .collect();
+    assert_eq!(
+      left,
+      [track("s")],
+      "the Spotify song behind it is not blocked"
+    );
+    assert_ne!(app.display_revisions().get(DisplayDomain::Queue), revision);
+    assert!(app
+      .status_message()
+      .is_some_and(|m| m.contains("Queued local songs")));
+  }
+
+  #[test]
+  fn a_queued_file_stays_when_the_session_ends_under_another_engine() {
+    let (mut app, _rx) = adopted(two_in_a_row(), "r1");
+    app.native_queue.push(queued_track(&file("q"), "q"));
+    app.dispatch(IoEvent::StartPlayback(
+      Some("spotify:playlist:other".into()),
+      None,
+      None,
+    ));
+    assert_eq!(app.native_queue.len(), 1);
+  }
+
+  #[test]
+  fn starting_a_queued_file_tells_the_queue_tab() {
+    let (mut app, _rx) = adopted(vec![sp("a"), sp("b"), lo("z")], "a");
+    app.native_queue.push(queued_track(&file("q"), "q"));
+    let revision = app.display_revisions().get(DisplayDomain::Queue);
+    at(&mut app, spotify_obs("a", 300));
+    assert_ne!(app.display_revisions().get(DisplayDomain::Queue), revision);
   }
 }

@@ -270,7 +270,8 @@ pub fn mixed_first(view: &CollectionView, shuffle: bool) -> Option<Command> {
     playlist: view.context_uri()?,
     order: Some(mixed_order(view, &all)),
     shown: None,
-    shuffle: Some(shuffle),
+    // Play leaves the player's own shuffle state to decide; the Shuffle button says it is on.
+    shuffle: shuffle.then_some(true),
     target: MixedTarget::First,
   })))
 }
@@ -2964,7 +2965,11 @@ mod local_row_tests {
     for shuffle in [false, true] {
       let play = mixed_play(vec![mixed_first(&view, shuffle).expect("a mixed start")]);
       assert_eq!(play.target, MixedTarget::First);
-      assert_eq!(play.shuffle, Some(shuffle));
+      assert_eq!(
+        play.shuffle,
+        shuffle.then_some(true),
+        "Play leaves shuffle alone"
+      );
       assert_eq!(play.order.map(|order| order.len()), Some(4));
     }
     let mut partial = mixed();

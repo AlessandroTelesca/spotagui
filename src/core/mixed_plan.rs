@@ -148,6 +148,27 @@ pub fn prev_before(order: &[Entry], from: usize, wrap: bool) -> Option<usize> {
     .map(|(at, _)| at)
 }
 
+/// Where the entry that sat at `at` in `old` sits in `new` (a playlist was edited), found by its
+/// uri; a song that appears twice is the copy nearest to the old place. `None` when it is gone.
+pub fn relocate(old: &[Entry], new: &[Entry], at: usize) -> Option<usize> {
+  let uri = &old.get(at)?.uri;
+  new
+    .iter()
+    .enumerate()
+    .filter(|(_, entry)| &entry.uri == uri)
+    .min_by_key(|(place, _)| place.abs_diff(at))
+    .map(|(place, _)| place)
+}
+
+/// Where the first playable entry after `at` of `old` that is still in `new` sits there: what
+/// follows an entry that was removed.
+pub fn relocate_after(old: &[Entry], new: &[Entry], at: usize) -> Option<usize> {
+  (at + 1..old.len())
+    .filter(|&place| old[place].is_playable())
+    .find_map(|place| relocate(old, new, place))
+    .filter(|&place| new[place].is_playable())
+}
+
 /// The first playable entry.
 pub fn first_playable(order: &[Entry]) -> Option<usize> {
   order.iter().position(Entry::is_playable)
@@ -385,6 +406,27 @@ mod tests {
     assert_eq!(step_back_pressed(&order, 2, Repeat::Off), Some(1));
     assert_eq!(step_back_pressed(&order, 0, Repeat::Off), None);
     assert_eq!(step_back_pressed(&order, 0, Repeat::All), Some(5));
+  }
+
+  #[test]
+  fn an_entry_is_found_again_after_an_edit_nearest_to_its_old_place() {
+    let old = vec![sp("a"), sp("b"), lo("c"), sp("b"), sp("d")];
+    // A row above was removed: everything moves up one.
+    let new = vec![sp("b"), lo("c"), sp("b"), sp("d")];
+    assert_eq!(relocate(&old, &new, 2), Some(1));
+    assert_eq!(relocate(&old, &new, 4), Some(3));
+    // A song twice: the copy nearest to where it was.
+    assert_eq!(relocate(&old, &new, 3), Some(2));
+    assert_eq!(relocate(&old, &new, 0), None);
+  }
+
+  #[test]
+  fn a_removed_entry_continues_with_what_followed_it() {
+    let old = vec![sp("a"), lo("c"), sp("d"), sp("e")];
+    let new = vec![sp("a"), sp("d"), sp("e")];
+    assert_eq!(relocate(&old, &new, 1), None);
+    assert_eq!(relocate_after(&old, &new, 1), Some(1));
+    assert_eq!(relocate_after(&old, &new, 3), None);
   }
 
   #[test]

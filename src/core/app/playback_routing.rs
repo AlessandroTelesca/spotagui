@@ -611,8 +611,11 @@ impl App {
       if !self.soloist_is_target() {
         return None;
       }
-      let anchor = self.soloist_link.as_ref()?.snapshot().position?;
-      Some(anchor.at(chrono::Utc::now().timestamp_millis()))
+      self
+        .soloist_link
+        .as_ref()?
+        .snapshot()
+        .position_at(chrono::Utc::now().timestamp_millis())
     }
     #[cfg(not(feature = "soloist"))]
     {
