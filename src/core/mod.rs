@@ -34,6 +34,10 @@ pub mod i18n;
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub mod input;
 pub mod limits;
+// Pure helpers for local-file playlist rows. Their callers are the window's (spotagui), which
+// arrive after the engine side, so nothing calls the matcher yet.
+#[allow(dead_code)]
+pub mod local_entry;
 pub mod migrations;
 pub mod onboarding;
 pub mod pagination;
