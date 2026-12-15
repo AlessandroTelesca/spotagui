@@ -94,7 +94,10 @@ impl Matcher {
 
   /// Whether any scanned file can be matched.
   pub fn has_files(&self) -> bool {
-    self.built.as_ref().is_some_and(|built| !built.files.is_empty())
+    self
+      .built
+      .as_ref()
+      .is_some_and(|built| !built.files.is_empty())
   }
 
   /// Whether `other` resolves every row the same way.

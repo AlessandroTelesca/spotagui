@@ -985,6 +985,22 @@ fn playback_view(
     show_known(item, reported.as_deref(), |uri| known_track(app, uri));
     dress_song_file(item);
   }
+  // A file of a playlist that mixes Spotify songs with local files plays from that playlist
+  // (the engine has no context for the file): the line names it, and its row is marked.
+  let file_context = app
+    .mixed_context()
+    .filter(|_| {
+      item
+        .as_ref()
+        .and_then(|item| item.uri.as_deref())
+        .is_some_and(|uri| uri.starts_with("file:"))
+    })
+    .map(str::to_owned);
+  let context_of = |snapshot: &crate::infra::media_metadata::PlaybackSnapshot| {
+    file_context
+      .clone()
+      .or_else(|| snapshot.context_uri.clone())
+  };
   PlaybackView {
     item,
     volume_percent: (*volume).min(100) as u8,
@@ -1005,18 +1021,16 @@ fn playback_view(
     quality: quality_label(quality.as_deref()).map(str::to_owned),
     context_image_url: snapshot.as_ref().and_then(|snapshot| {
       context_image(
-        snapshot.context_uri.as_deref(),
+        context_of(snapshot).as_deref(),
         app.all_playlists(),
         snapshot.metadata.image_url.as_deref(),
         mosaics,
       )
     }),
-    context_uri: snapshot
-      .as_ref()
-      .and_then(|snapshot| snapshot.context_uri.clone()),
+    context_uri: snapshot.as_ref().and_then(context_of),
     context_label: snapshot.as_ref().and_then(|snapshot| {
       context_label(
-        snapshot.context_uri.as_deref(),
+        context_of(snapshot).as_deref(),
         app.all_playlists(),
         &snapshot.metadata.album,
       )

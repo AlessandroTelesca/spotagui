@@ -34,6 +34,8 @@ pub struct Entry {
   pub file: Option<String>,
 }
 
+// The constructors are the runtime's (the window's frontend); the engine reads the fields.
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
 impl Entry {
   pub fn spotify(uri: impl Into<String>) -> Self {
     Self {

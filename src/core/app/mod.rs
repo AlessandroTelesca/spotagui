@@ -104,6 +104,7 @@ mod construction;
 mod context_switch;
 pub use context_switch::PendingSwitch;
 mod mixed_playlist;
+#[cfg_attr(not(feature = "spotagui"), allow(unused_imports))]
 pub use mixed_playlist::{MixedPlay, Target as MixedTarget, Transport as MixedTransport};
 mod discover;
 mod display_revisions;
