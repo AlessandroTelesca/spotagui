@@ -204,6 +204,14 @@ impl Library {
   }
 }
 
+impl Drop for Library {
+  /// A scan still running when the engine stops ends at its next file instead of holding the
+  /// runtime's shutdown up.
+  fn drop(&mut self) {
+    self.generation.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
 /// The page's content for `songs`: each song's cover is addressed by its file URI.
 fn view_of(mut songs: Vec<TrackInfo>) -> CollectionView {
   for song in &mut songs {

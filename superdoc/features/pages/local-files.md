@@ -1,0 +1,44 @@
+# Local files — one flat list of every song in the music folder
+
+A "Local files" entry in the [Library](library.md) opens a [collection-style page](collection.md) with the [track table](track-table.md) (sort, filter, select, play, queue) holding **every song found in the music folder and in all the folders below it, as one list**. Not one entry per subfolder: the user asked for one playlist with all the offline songs ("in the setting I should be able to set the folder where the music is and with that it should create a playlist where all the offline songs are, and from there I can add those songs to my other playlists"). Adding those songs to Spotify playlists is a later task; today it is switched off in one place (below).
+
+## How it works
+
+- **The folder** is the engine's `behavior.local_music_path` (`model.rs:LOCAL_FOLDER`), shared with the terminal app (default: the system's music folder). Preferences > Library has the row; see [preferences](../shell/preferences.md). Changing it rescans.
+- **The scan** is `infra/local/mod.rs:LocalSource::all_tracks`: the walk `playlists()` already uses (depth bound `MAX_SCAN_DEPTH`, link loops, hidden entries, unreadable folders skipped) but listing files, each path once; tags read by up to 4 threads (`SCAN_WORKERS`) with the same reader as the folder view (`track_info_from_path`). A file whose tags cannot be read (or whose reader panics) is still listed, named by its file name. Order: folder by folder, then track number, then title. Only an unreadable root is an error. Extensions: mp3, flac, ogg, m4a, aac, wav (`AUDIO_EXTENSIONS`: what the player can decode).
+- **The list is the runtime's, not `App`'s** (`src/runtime/local_library.rs:Library`), the way `smart_dj.rs` owns its session. It scans on the blocking pool at start, when the folder setting changes (`Library::tick`, every tick and right after an action) and on `Command::Load(Load::LocalFiles)` (`rescan`). Each scan carries a generation; a report of an older generation is dropped (`on_event`) and the running scan stops between files (`cancelled`). It publishes `Snapshot.local` (`LocalStatus`: folder, state, song count) and `Collections.local` (a `CollectionView` of `Kind::Local`, key `local`, each song's `image_url` set to its cover key).
+  *Why not `App` state:* the engine's shared `track_table`, `IoEvent::GetLocalPlaylists` and `Action::SelectSource` would put the folders of the terminal's Local source (and a browse scope that is persisted) in the way; the list would vanish when another playlist opens, and the scan would need the Spotify session (`runtime/egui.rs:load` returns early without one). Here no new `App` state or terminal side effect exists and the scan works with no login.
+- **States** (`model.rs:LocalState`): `NoFolder`, `Scanning { done, total }` (total is 0 until the walk is done, then "Reading N of M songs…"), `Ready`, `Missing` (not a readable folder; also a relative path, which would be read from wherever the program runs), `Empty` (no song). `LocalStatus::line` words them; the page's empty text is `collection.rs:local_empty_text`. A changed folder empties the list at once; "Rescan" keeps the old list until the new one is in.
+- **No saved page snapshot** (`collections::page_key(Kind::Local, _)` is `None`, so nothing is stored or restored). *Why:* a snapshot would show the old folder's songs after a change and, with the "engine answer with no rows does not hide a snapshot that has them" rule, an emptied folder would still show its old rows. Cost: a big folder shows "Scanning…" at every start until the tags are read (measured nowhere yet; see Known limits).
+
+## In the window
+
+- **Library:** one wide card above the playlists (`library.rs:local`, shown by `shows_local_card`: Playlists section, top level, no filter), outside the grid so folder, drag and sort code never see it. Its line is the scan state. A click opens `Page::LocalFiles` (`Pick::page` maps the stand-in uri `LOCAL_URI = "local:files"`); its play button plays the list through the same `play_all` as the page, or opens the page while nothing is listed (`pages/mod.rs:play_pick`).
+- **Page** (`Page::LocalFiles`, `Kind::Local`): hero with a folder glyph, "Local files", the line (the scan state until complete, then "N songs · duration") and the folder path as the description; Play, Shuffle, More ("Add all to queue" up to 100 rows, "Play next", "Rescan music folder"; no "Copy link"). No pin, save or follow button. `open_action` is `None` (nothing to ask the engine for).
+- **Playing:** `table::play`/`collection::play_all` send `Action::PlayUris { uris, offset }` (the shown order, from the row) and never a context: a `file://` context would be read as a single file by the engine (`infra/local/dispatch.rs`). The engine makes the whole list the decoded queue and reads the tags of the start file only, so a list of thousands starts at once.
+- **Shuffle** is the window's own: `collection.rs:play_all` sends the songs in a random order (`shuffled`, a seeded Fisher-Yates) and no `SetShuffle`. *Why:* `Action::SetShuffle(true)` toggles Spotify's shuffle when no local song plays yet, and the engine shuffles a new decoded queue only when its own shuffle flag was already on (the first song would be the list's first). The bar's shuffle button stays as it was.
+- **Queue, history, bar, left column:** a song's cover is addressed by the key `localcover:` + its exact `file://` uri (`model.rs:local_cover_key`; the cover cache turns it into the embedded picture, [cover-cache](../shell/cover-cache.md)). `TrackRow::of_track` (queue and history rows) and `publish.rs:dress_song_file` (the playing item) add it; the list's songs carry it from the scan. "Playing from" says "Local files" for a playing `file:` song with no engine context (`now/playing.rs:local_files_context`). A `file:` uri is the test, never `TrackInfo.is_local` alone: a Spotify playlist's own `spotify:local:` rows are `is_local` with no uri and stay greyed as before.
+
+## What a local song never offers
+
+No like, no share link, no Track info, no Go to artist or album (no ids), no "Show cover" (the picture may not exist), no removal from a playlist. **"Add to playlist" is decided in one place: `model.rs:can_join_playlist(uri)`**, true only for `spotify:track:` today. It gates the menu's "Add to playlist" and its `run` arms (`menu/mod.rs`), the row's playlist button (`table.rs:may_join_playlist`), the copy of Ctrl+C / Ctrl+X (`table.rs:track_uris`, `now/lists.rs:keyed`), the row and playing-track drag (`widgets/dnd.rs:Tracks::of_rows`, `now/playing.rs:tracks`) and the picker's uris (`menu/draw.rs:tracks_of`). Pasting only reads Spotify links, and Delete/Cut/Paste do nothing on this page (it is no playlist). The task that enables local songs in playlists changes that function (and what `clip.rs` parses and copies as links) and nothing else. Local rows keep Play next, Add to queue (the own queue takes `file:` songs), middle click, and the heart-less row.
+
+## Offline window
+
+`SPOTAGUI_OFFLINE_LOCAL` = `ready` (default, 120 invented songs under `/demo/Music`), `scanning`, `missing`, `empty`, `nofolder` (`offline.rs:seed_local`); typing a folder in Preferences answers in memory. Demo data: `demo.rs:local_page`. See [offline-demo](../shell/offline-demo.md).
+
+## Tests
+
+`infra/local/mod.rs`: `all_tracks_*` (nested folders as one flat list, untagged and broken files, link loops, missing and empty folder, cancel, progress), `expand_home`. `runtime/local_library.rs`: a folder change drops the older scan's answer, a late progress report changes nothing, a rescan keeps the list, each state, cover keys, a real scan end to end. `collection.rs`: play by URI with offset, shuffle, key and live slot, hero line, empty texts, draw at 360 and 1000 wide. `table.rs`: keys do nothing, row has no playlist button. `menu/tests.rs`: a local song's entries, groups, `run` guards, the one rule. `pages/mod.rs`: card opens and plays. `prefs/`: the Library tab rows, states, Save, Rescan. `now/playing.rs`, `model.rs`, `publish.rs`, `nav.rs`, `widgets/dnd.rs`.
+
+## Known limits
+
+- A big folder is rescanned at every start (no snapshot), with 4 tag-reading threads; the time for thousands of files was not measured in a real run.
+- Local songs have no left-column Playlists tab row and no omnibox entry yet.
+- "Add all to queue" takes the first 100 rows like every page.
+- A song's embedded cover needs the cover worker; a song without one shows the placeholder.
+- The folder is a typed path (no picker); a cleared field is not saved (the engine would fall back to the system's music folder at the next start).
+
+## Related
+
+[Library](library.md), [Collection page](collection.md), [Track table](track-table.md), [Context menu](context-menu.md), [Preferences](../shell/preferences.md), [Cover cache](../shell/cover-cache.md), `src/infra/local/` and `src/infra/queue/AGENTS.md` for the engine side.

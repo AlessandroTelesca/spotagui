@@ -367,7 +367,7 @@ impl LocalSource {
             *slot = Some(info);
           }
           let finished = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-          if finished % PROGRESS_EVERY == 0 || finished == total {
+          if finished.is_multiple_of(PROGRESS_EVERY) || finished == total {
             progress(finished, total);
           }
         });

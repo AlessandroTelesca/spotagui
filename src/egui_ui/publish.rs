@@ -937,12 +937,7 @@ fn playback_view(
   });
   if let Some(item) = item.as_mut() {
     show_known(item, reported.as_deref(), |uri| known_track(app, uri));
-    // A song file has no picture URL: its cover is read from the file (see `local_cover_key`).
-    if item.image_url.is_none() {
-      item.image_url = item.uri.as_deref().and_then(super::model::local_cover_key);
-    }
-    // The engine joins a song's artists into one string: none is an empty one, not no artist.
-    item.artists.retain(|artist| !artist.trim().is_empty());
+    dress_song_file(item);
   }
   PlaybackView {
     item,
@@ -981,6 +976,16 @@ fn playback_view(
       )
     }),
   }
+}
+
+/// What a song file needs that the engine's playback view does not carry: no picture URL (its
+/// cover is read from the file, see `local_cover_key`), and the artists joined into one string,
+/// which is empty for a song with none (an empty name is no artist).
+fn dress_song_file(item: &mut NowPlaying) {
+  if item.image_url.is_none() {
+    item.image_url = item.uri.as_deref().and_then(super::model::local_cover_key);
+  }
+  item.artists.retain(|artist| !artist.trim().is_empty());
 }
 
 /// Shows the track that really plays from what the window already knows. The engine's item can
@@ -2557,5 +2562,25 @@ mod known_track_tests {
     assert!(show_known(&mut bare, None, |_| Some(known.clone())));
     assert_eq!(bare.image_url.as_deref(), Some("http://c/s.jpg"));
     assert_eq!(bare.title, "Song");
+  }
+
+  #[test]
+  fn a_playing_song_file_gets_its_cover_key_and_an_artistless_one_no_empty_artist() {
+    let mut song = playing("file:///music/a%20b.mp3", "Song");
+    song.artists = vec![String::new()];
+    dress_song_file(&mut song);
+    assert_eq!(
+      song.image_url.as_deref(),
+      Some("localcover:file:///music/a%20b.mp3")
+    );
+    assert!(song.artists.is_empty());
+    let mut tagged = playing("file:///music/b.mp3", "Song");
+    tagged.artists = vec!["Band".into()];
+    dress_song_file(&mut tagged);
+    assert_eq!(tagged.artists, ["Band"]);
+    // A Spotify track keeps what the engine gave: no key, and no cover invented.
+    let mut spotify = playing("spotify:track:a", "Song");
+    dress_song_file(&mut spotify);
+    assert_eq!(spotify.image_url, None);
   }
 }

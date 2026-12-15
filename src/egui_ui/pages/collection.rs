@@ -2377,6 +2377,87 @@ mod tests {
     }
   }
 
+  /// The texts the Local files page paints at window width `width` for the scan in `scenario`,
+  /// and how far right anything reached.
+  fn local_page_texts(scenario: &str, width: f32) -> (Vec<String>, f32) {
+    let mut snapshot = Snapshot::default();
+    crate::egui_ui::offline::seed_local(&mut snapshot, scenario);
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let mut state = State::default();
+    let (mut texts, mut right) = (Vec::new(), 0.0f32);
+    for _ in 0..3 {
+      let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 700.0))),
+        ..Default::default()
+      };
+      let mut commands = Vec::new();
+      let mut output = ctx.run_ui(input, |ui| {
+        let mut picks = Vec::new();
+        show(
+          ui,
+          &Page::LocalFiles,
+          &snapshot,
+          &mut state,
+          &Covers::off(),
+          &Palette::NEUTRAL,
+          &mut picks,
+          &mut commands,
+        );
+        right = ui.min_rect().right();
+      });
+      texts.clear();
+      fn walk(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
+        match shape {
+          egui::epaint::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+          egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, texts)),
+          _ => {}
+        }
+      }
+      for clipped in &output.shapes {
+        walk(&clipped.shape, &mut texts);
+      }
+      output.textures_delta.clear();
+    }
+    (texts, right)
+  }
+
+  #[test]
+  fn the_local_page_draws_its_hero_and_rows_at_a_narrow_and_a_wide_window() {
+    for width in [360.0, 1000.0] {
+      let (texts, right) = local_page_texts("ready", width);
+      assert!(right <= width + 0.5, "{width}: {right}");
+      for wanted in ["Local files", "Play", "Shuffle", "/demo/Music"] {
+        assert!(
+          texts.iter().any(|t| t == wanted),
+          "{width}: {wanted:?} in {texts:?}"
+        );
+      }
+      assert!(
+        texts.iter().any(|t| t.starts_with("120 songs")),
+        "{width}: {texts:?}"
+      );
+      // A folder is no album, artist or show: no follow control on the page.
+      assert!(!texts.iter().any(|t| t == "Follow" || t == "Following"));
+    }
+  }
+
+  #[test]
+  fn each_empty_state_of_the_local_page_draws_its_reason() {
+    for (scenario, words) in [
+      ("scanning", "Looking for songs…"),
+      ("missing", "was not found"),
+      ("empty", "No songs found in"),
+      ("nofolder", "No music folder is set"),
+    ] {
+      let (texts, _) = local_page_texts(scenario, 700.0);
+      assert!(
+        texts.iter().any(|t| t.contains(words)),
+        "{scenario}: {texts:?}"
+      );
+    }
+  }
+
   /// Drags one row of an own playlist page down by `dy` points through whole frames of `show`,
   /// starting `y` points from the top; the commands of the release frame.
   fn drag_on_page(view: CollectionView, y: f32, dy: f32, scrolled: f32) -> Vec<Command> {

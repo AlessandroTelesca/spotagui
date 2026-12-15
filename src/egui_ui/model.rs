@@ -38,8 +38,9 @@ pub fn is_local_uri(uri: &str) -> bool {
   uri.starts_with("file:")
 }
 
-/// The prefix of the key the cover cache reads a local song's embedded picture by.
-pub const LOCAL_COVER_PREFIX: &str = "localcover:";
+/// The prefix of the key the cover cache reads a local song's embedded picture by (the cache
+/// owns it: `cache/local_art.rs`).
+pub const LOCAL_COVER_PREFIX: &str = super::cache::LOCAL_COVER_PREFIX;
 
 /// The key to put where the window expects an image URL for the local song `uri`: the prefix and
 /// the song's exact `file://` URI (`localcover:file:///music/a%20b.mp3`). The cover cache reads
@@ -1360,5 +1361,62 @@ mod tests {
       ..Default::default()
     };
     assert_eq!(view.titles(), vec!["native", "from spotify"]);
+  }
+
+  #[test]
+  fn a_local_songs_cover_key_is_the_prefix_and_its_exact_file_uri_and_nothing_else_has_one() {
+    assert_eq!(
+      local_cover_key("file:///music/a%20b.mp3").as_deref(),
+      Some("localcover:file:///music/a%20b.mp3")
+    );
+    for other in [
+      "spotify:track:abc",
+      "spotify:local:Artist:Album:Title:180",
+      "https://i.scdn.co/image/x",
+      "",
+    ] {
+      assert_eq!(local_cover_key(other), None, "{other:?}");
+    }
+    assert_eq!(LOCAL_COVER_PREFIX, "localcover:");
+  }
+
+  #[test]
+  fn queue_and_history_rows_of_a_song_file_carry_its_cover_key() {
+    let mut song = crate::egui_ui::demo::track("Song", "Artist", 1);
+    song.uri = Some("file:///music/a.mp3".into());
+    song.image_url = None;
+    assert_eq!(
+      TrackRow::of_track(&song).image_url.as_deref(),
+      Some("localcover:file:///music/a.mp3")
+    );
+    // A track with a cover of its own keeps it; a Spotify track without one stays without.
+    let mut own = song.clone();
+    own.image_url = Some("https://example.org/own.jpg".into());
+    assert_eq!(
+      TrackRow::of_track(&own).image_url.as_deref(),
+      Some("https://example.org/own.jpg")
+    );
+    song.uri = Some("spotify:track:abc".into());
+    assert_eq!(TrackRow::of_track(&song).image_url, None);
+  }
+
+  #[test]
+  fn the_local_status_line_names_each_state() {
+    let line = |state, songs| {
+      LocalStatus {
+        folder: "/m".into(),
+        state,
+        songs,
+      }
+      .line()
+    };
+    assert_eq!(line(LocalState::Ready, 3), "3 songs");
+    assert_eq!(line(LocalState::Empty, 0), "No songs found");
+    assert_eq!(line(LocalState::Missing, 0), "Folder not found");
+    assert_eq!(line(LocalState::NoFolder, 0), "No music folder set");
+    assert_eq!(
+      line(LocalState::Scanning { done: 0, total: 0 }, 0),
+      "Scanning…"
+    );
   }
 }

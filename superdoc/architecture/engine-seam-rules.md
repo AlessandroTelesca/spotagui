@@ -14,7 +14,7 @@ needs (a match arm, regenerated bindings), never behaviour changes. Keep the `sr
 traps in mind (rule 2): an additive edit that moves a coupling counter is still a failed gate. Read
 the folder's `AGENTS.md` (`src/core/action/`, `src/infra/network/`, `src/infra/audio/`, ...) first.
 Engine-side edits so far: `Cargo.toml`/`Cargo.lock`, `src/lib.rs`, `src/runtime/mod.rs`,
-`src/runtime/logging.rs`, and `src/infra/audio/analyzer.rs` (the opt-in input levelling,
+`src/runtime/logging.rs`, and `src/infra/local/mod.rs` (additive: `LocalSource::all_tracks`, the flat scan of every song under the music root with the existing walk and tag reader, and `expand_home`; used only by `runtime/local_library.rs`), `src/egui_ui/widgets/dnd.rs` (one line: the add-to-playlist rule `model::can_join_playlist`), and `src/infra/audio/analyzer.rs` (the opt-in input levelling,
 `normalise_input`, and the opt-in lighter smoothing, `set_noise_reduction`, with `Cava::set_noise_reduction` in `cavacore/mod.rs` and a re-export in `infra/audio/mod.rs`; both set only by `src/runtime/egui.rs`; the terminal's analyzer is unchanged).
 To check: `git diff <upstream merge-base> HEAD --stat` outside `src/egui_ui/`.
 

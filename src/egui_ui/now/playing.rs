@@ -525,4 +525,52 @@ mod tests {
       None
     );
   }
+
+  fn playing_file(uri: &str) -> Snapshot {
+    let mut view = playing(None, None);
+    Arc::make_mut(&mut view.playback).item.as_mut().unwrap().uri = Some(uri.into());
+    view
+  }
+
+  #[test]
+  fn a_playing_song_file_plays_from_the_local_files_list_and_cannot_be_dragged_to_a_playlist() {
+    let view = playing_file("file:///music/a.mp3");
+    let from = playing_from(&view).unwrap();
+    assert_eq!(from.name, "Local files");
+    assert_eq!(from.card.uri, LOCAL_URI);
+    assert!(tracks(&view).is_none());
+    // A Spotify track with no context still has no "Playing from" line.
+    assert_eq!(playing_from(&playing(None, None)), None);
+    // A context the engine names wins over the guess.
+    let mut named = playing_file("file:///music/a.mp3");
+    Arc::make_mut(&mut named.playback).context_uri = Some("spotify:playlist:p".into());
+    Arc::make_mut(&mut named.playback).context_label = Some(("playlist".into(), "Mine".into()));
+    assert_eq!(playing_from(&named).unwrap().name, "Mine");
+  }
+
+  #[test]
+  fn the_playing_song_file_is_found_in_the_local_list_and_its_menu_has_no_playlist_or_like() {
+    use crate::egui_ui::model::Collections;
+    let page = crate::egui_ui::demo::local_page();
+    let song = page.tracks[7].clone();
+    let mut view = playing_file(song.uri.as_deref().unwrap());
+    view.collections = Arc::new(Collections {
+      local: Some(Arc::new(page)),
+      ..Collections::default()
+    });
+    let found = track(&view).unwrap();
+    assert_eq!(found.name, song.name);
+    assert!(found.is_local);
+    let list = menu::entries(&subject(&view).unwrap(), &Place::Playing);
+    let labels: Vec<_> = list.iter().map(menu::Entry::label).collect();
+    assert_eq!(labels, vec!["Add to queue"]);
+  }
+
+  #[test]
+  fn a_song_file_known_only_from_the_playback_view_is_still_marked_local() {
+    let view = playing_file("file:///music/a.mp3");
+    let found = track(&view).unwrap();
+    assert!(found.is_local);
+    assert_eq!(found.id, None);
+  }
 }
