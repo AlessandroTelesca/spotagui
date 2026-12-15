@@ -9,7 +9,7 @@ use super::model::{
   can_join_playlist, playlist_uri_of, CollectionView, Kind, LocalRow, LocalWhy, Node, Snapshot,
 };
 use crate::core::action::Action;
-use crate::core::local_entry::{is_local_uri, parse_uri};
+use crate::core::local_entry::{is_local_uri, parse_uri, LocalEntry};
 use crate::core::plugin_api::TrackInfo;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,32 +69,65 @@ pub fn apply_insert_entries(
     .saturating_add(u32::try_from(entries.len()).unwrap_or(u32::MAX));
 }
 
-/// Where each song of the Local files list sits, by the entry a playlist would hold for it.
-fn local_places(snapshot: &Snapshot) -> HashMap<String, usize> {
-  let mut places = HashMap::new();
-  if let Some(page) = snapshot.collections.local.as_deref() {
-    for (at, track) in page.tracks.iter().enumerate() {
-      if let Some(uri) = playlist_uri_of(track) {
-        places.entry(uri).or_insert(at);
+/// The songs of the Local files list, searched for the one a playlist entry was built from.
+/// Nothing is built per song: a song is looked at by its title first, then its seconds, and only
+/// the few left have their entry built for the exact comparison.
+struct Places<'a> {
+  songs: &'a [TrackInfo],
+  /// Where each title sits (ascending), built once for a batch of entries; `None` for a single
+  /// entry, which one pass over the songs serves better than building a map.
+  by_title: Option<HashMap<&'a str, Vec<usize>>>,
+}
+
+impl<'a> Places<'a> {
+  /// `batch`: how many entries will be looked up.
+  fn new(snapshot: &'a Snapshot, batch: usize) -> Self {
+    let songs: &[TrackInfo] = snapshot
+      .collections
+      .local
+      .as_deref()
+      .map_or(&[], |page| page.tracks.as_slice());
+    let by_title = (batch > 1).then(|| {
+      let mut map: HashMap<&str, Vec<usize>> = HashMap::new();
+      for (at, song) in songs.iter().enumerate() {
+        map.entry(song.name.as_str()).or_default().push(at);
       }
+      map
+    });
+    Places { songs, by_title }
+  }
+
+  /// The first song whose playlist entry is exactly `uri`, which parses as `entry`. A song that
+  /// matches has the entry's title and whole seconds, so any other is skipped unbuilt.
+  fn find(&self, uri: &str, entry: &LocalEntry) -> Option<&'a TrackInfo> {
+    let fits = |song: &TrackInfo| {
+      song.duration_ms / 1000 == entry.seconds && playlist_uri_of(song).as_deref() == Some(uri)
+    };
+    match &self.by_title {
+      Some(map) => map
+        .get(entry.title.as_str())?
+        .iter()
+        .map(|&at| &self.songs[at])
+        .find(|song| fits(song)),
+      None => self
+        .songs
+        .iter()
+        .filter(|song| song.name == entry.title)
+        .find(|song| fits(song)),
     }
   }
-  places
 }
+
+/// The longest a local entry's length is taken to be, in milliseconds: the width of the playing
+/// item's duration, so a pasted entry cannot make the rows' total overflow.
+const ENTRY_MS_MAX: u64 = u32::MAX as u64;
 
 /// A row for the local entry `uri` as the window shows it before the engine reads the playlist:
 /// the song of the Local files list the entry was built from, with its file, else a row made of
 /// the entry's own words with no file yet.
-fn local_entry(
-  snapshot: &Snapshot,
-  places: &HashMap<String, usize>,
-  uri: &str,
-) -> Option<(TrackInfo, Option<LocalRow>)> {
-  let page = snapshot.collections.local.as_deref();
-  if let Some(song) = places
-    .get(uri)
-    .and_then(|&at| page.and_then(|page| page.tracks.get(at)))
-  {
+fn local_entry(places: &Places, uri: &str) -> Option<(TrackInfo, Option<LocalRow>)> {
+  let entry = parse_uri(uri)?;
+  if let Some(song) = places.find(uri, &entry) {
     let file = song.uri.clone()?;
     let mut row = song.clone();
     row.uri = None;
@@ -102,7 +135,6 @@ fn local_entry(
     row.is_local = true;
     return Some((row, Some(LocalRow::matched(uri.to_owned(), file))));
   }
-  let entry = parse_uri(uri)?;
   let row = TrackInfo {
     generated_name: None,
     uri: None,
@@ -112,7 +144,7 @@ fn local_entry(
       .into_iter()
       .collect(),
     album: entry.album,
-    duration_ms: entry.seconds * 1000,
+    duration_ms: entry.seconds.saturating_mul(1000).min(ENTRY_MS_MAX),
     id: None,
     album_id: None,
     artist_refs: Vec::new(),
@@ -136,16 +168,13 @@ fn entries_for(
   uris: &[String],
   lookup: &impl Fn(&Snapshot, &str) -> Option<TrackInfo>,
 ) -> Option<Vec<(TrackInfo, Option<LocalRow>)>> {
-  let places = if uris.iter().any(|uri| is_local_uri(uri)) {
-    local_places(snapshot)
-  } else {
-    HashMap::new()
-  };
+  let locals = uris.iter().filter(|uri| is_local_uri(uri)).count();
+  let places = Places::new(snapshot, locals);
   uris
     .iter()
     .map(|uri| {
       if is_local_uri(uri) {
-        local_entry(snapshot, &places, uri)
+        local_entry(&places, uri)
       } else {
         lookup(snapshot, uri).map(|track| (track, None))
       }
@@ -232,6 +261,10 @@ pub fn optimistic(
       uris,
       position,
     } => {
+      // A playlist the window holds no page of has nothing to show the rows on.
+      if !holds_playlist(snapshot, playlist) {
+        return;
+      }
       if let Some(entries) = entries_for(snapshot, uris, &lookup) {
         on_playlist(snapshot, playlist, |view| {
           apply_insert_entries(view, *position, &entries)
@@ -334,7 +367,10 @@ pub fn optimistic_action(
   if let Action::AddTrackToPlaylist { playlist, track } = action {
     // The track lands at the end. Only a page that holds the whole list can show that at once;
     // a list still paging in gets it with the engine's reload. An unknown track waits for it too.
-    if let Some(entries) = entries_for(snapshot, std::slice::from_ref(track), &lookup) {
+    let entries = holds_playlist(snapshot, playlist)
+      .then(|| entries_for(snapshot, std::slice::from_ref(track), &lookup))
+      .flatten();
+    if let Some(entries) = entries {
       on_playlist(snapshot, playlist, |view| {
         if !view.has_more {
           let end = view.tracks.len();
@@ -570,6 +606,14 @@ pub fn vet(command: Command) -> Option<Command> {
     }
     other => Some(other),
   }
+}
+
+/// Whether the window holds a page of `playlist` (the engine's slot or one from disk): an edit
+/// has rows to change only then.
+fn holds_playlist(snapshot: &Snapshot, playlist: &str) -> bool {
+  let is = |view: &CollectionView| view.kind == Kind::Playlist && view.key == playlist;
+  snapshot.collections.playlist.as_deref().is_some_and(is)
+    || snapshot.cached.iter().any(|held| is(&held.view))
 }
 
 /// Runs `edit` on the open playlist (the engine's slot and the page snapshots from disk) that is
@@ -1163,6 +1207,156 @@ mod move_tests {
     assert_eq!(added.artists, vec!["Some One".to_owned()]);
     assert_eq!(added.duration_ms, 61_000);
     assert!(view.local(3).is_some_and(|local| local.file.is_none()));
+  }
+
+  /// The entry a playlist holds for `song`.
+  fn entry_of(song: &TrackInfo) -> String {
+    use crate::core::local_entry::{build_uri, join_artists};
+    build_uri(
+      &join_artists(&song.artists),
+      &song.album,
+      &song.name,
+      song.duration_ms,
+    )
+  }
+
+  #[test]
+  fn every_song_of_the_list_is_found_the_same_alone_and_in_a_batch() {
+    let page = crate::egui_ui::demo::local_page();
+    let mut snapshot = Snapshot::default();
+    Arc::make_mut(&mut snapshot.collections).local = Some(Arc::new(page.clone()));
+    let uris: Vec<String> = page.tracks.iter().map(entry_of).collect();
+    let batch = Places::new(&snapshot, uris.len());
+    let single = Places::new(&snapshot, 1);
+    for (at, uri) in uris.iter().enumerate() {
+      let entry = parse_uri(uri).unwrap();
+      // The first song with this entry, by building every uri as the list was searched before.
+      let first = page
+        .tracks
+        .iter()
+        .find(|song| playlist_uri_of(song).as_deref() == Some(uri.as_str()))
+        .unwrap();
+      assert!(first.uri.is_some());
+      for places in [&batch, &single] {
+        let found = places.find(uri, &entry).expect("the song is found");
+        assert_eq!(found.uri, first.uri, "song {at}");
+      }
+    }
+  }
+
+  #[test]
+  fn the_first_of_two_equal_songs_wins_alone_and_in_a_batch() {
+    let mut page = crate::egui_ui::demo::local_page();
+    let mut twin = page.tracks[3].clone();
+    twin.uri = Some("file:///elsewhere/twin.mp3".into());
+    page.tracks.push(twin);
+    let entry = entry_of(&page.tracks[3]);
+    for batch in [1, 5] {
+      let mut snapshot = with_local_row();
+      Arc::make_mut(&mut snapshot.collections).local = Some(Arc::new(page.clone()));
+      let places = Places::new(&snapshot, batch);
+      let (_, local) = local_entry(&places, &entry).unwrap();
+      assert_eq!(
+        local.and_then(|local| local.file),
+        page.tracks[3].uri,
+        "batch of {batch}"
+      );
+    }
+  }
+
+  #[test]
+  fn a_song_with_the_title_but_another_length_is_not_the_entry() {
+    let mut page = crate::egui_ui::demo::local_page();
+    let mut other = page.tracks[3].clone();
+    other.duration_ms += 60_000;
+    other.uri = Some("file:///other.mp3".into());
+    let entry = entry_of(&other);
+    page.tracks.truncate(4);
+    let mut snapshot = Snapshot::default();
+    Arc::make_mut(&mut snapshot.collections).local = Some(Arc::new(page));
+    let (_, local) = local_entry(&Places::new(&snapshot, 1), &entry).unwrap();
+    assert!(local.is_some_and(|local| local.file.is_none()));
+  }
+
+  #[test]
+  fn a_batch_of_entries_gives_each_its_own_row_and_an_unknown_one_its_own_words() {
+    let mut snapshot = with_local_row();
+    let page = crate::egui_ui::demo::local_page();
+    let known = [entry_of(&page.tracks[1]), entry_of(&page.tracks[7])];
+    Arc::make_mut(&mut snapshot.collections).local = Some(Arc::new(page.clone()));
+    let call = Call::AddTracksAt {
+      playlist: "p".into(),
+      uris: vec![
+        known[0].clone(),
+        "spotify:local:X:Y:Nowhere:9".into(),
+        known[1].clone(),
+      ],
+      position: 3,
+    };
+    optimistic(&mut snapshot, &call, |_, _| None);
+    let view = held(&snapshot);
+    assert_eq!(view.tracks.len(), 6);
+    assert_eq!(
+      view.local(3).and_then(|local| local.file.as_deref()),
+      page.tracks[1].uri.as_deref()
+    );
+    assert!(view.local(4).is_some_and(|local| local.file.is_none()));
+    assert_eq!(view.tracks[4].name, "Nowhere");
+    assert_eq!(
+      view.local(5).and_then(|local| local.file.as_deref()),
+      page.tracks[7].uri.as_deref()
+    );
+  }
+
+  #[test]
+  fn nothing_is_looked_up_for_a_playlist_the_window_holds_no_page_of() {
+    let looked = std::cell::Cell::new(0);
+    let lookup = |_: &Snapshot, _: &str| {
+      looked.set(looked.get() + 1);
+      None
+    };
+    let mut snapshot = with_local_row();
+    Arc::make_mut(&mut snapshot.collections).local =
+      Some(Arc::new(crate::egui_ui::demo::local_page()));
+    let before = snapshot.clone();
+    let call = Call::AddTracksAt {
+      playlist: "not open".into(),
+      uris: vec!["spotify:track:abc".into()],
+      position: 0,
+    };
+    optimistic(&mut snapshot, &call, &lookup);
+    let action = Action::AddTrackToPlaylist {
+      playlist: "not open".into(),
+      track: "spotify:track:abc".into(),
+    };
+    optimistic_action(&mut snapshot, &action, &lookup);
+    assert_eq!(looked.get(), 0);
+    assert_eq!(held(&snapshot).tracks.len(), held(&before).tracks.len());
+    // The open playlist still looks the track up.
+    let open = Action::AddTrackToPlaylist {
+      playlist: "p".into(),
+      track: "spotify:track:abc".into(),
+    };
+    optimistic_action(&mut snapshot, &open, &lookup);
+    assert_eq!(looked.get(), 1);
+  }
+
+  #[test]
+  fn an_entry_with_an_impossible_length_is_shown_without_overflowing() {
+    let mut snapshot = with_local_row();
+    let entry = "spotify:local:a:b:c:18446744073709551615";
+    let action = Action::AddTrackToPlaylist {
+      playlist: "p".into(),
+      track: entry.into(),
+    };
+    optimistic_action(&mut snapshot, &action, |_, _| None);
+    optimistic_action(&mut snapshot, &action, |_, _| None);
+    let view = held(&snapshot);
+    let added = view.tracks.last().unwrap();
+    assert_eq!(added.duration_ms, ENTRY_MS_MAX);
+    // The page's total time (summed with a plain `+` as it is drawn) cannot overflow either.
+    let total: u64 = view.tracks.iter().map(|track| track.duration_ms).sum();
+    assert!(total > 2 * ENTRY_MS_MAX);
   }
 
   #[test]
