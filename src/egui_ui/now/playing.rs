@@ -6,8 +6,10 @@
 use crate::core::plugin_api::TrackInfo;
 use crate::egui_ui::link::Command;
 use crate::egui_ui::menu::{self, Act, Place, Subject};
-use crate::egui_ui::model::{Card, CardKind, NowPlaying, Snapshot};
-use crate::egui_ui::pages::LIKED_URI;
+use crate::egui_ui::model::{
+  can_join_playlist, is_local_uri, Card, CardKind, NowPlaying, Snapshot,
+};
+use crate::egui_ui::pages::{LIKED_URI, LOCAL_URI};
 use crate::egui_ui::style::Palette;
 use crate::egui_ui::widgets::dnd;
 use eframe::egui::{CursorIcon, Id, Rect, Response, Sense, Ui};
@@ -43,6 +45,7 @@ pub(crate) fn known(view: &Snapshot, uri: &str) -> Option<TrackInfo> {
     .chain(&view.collections.album)
     .chain(&view.collections.artist)
     .chain(&view.collections.liked)
+    .chain(&view.collections.local)
     .map(|page| page.as_ref())
     .chain(view.cached.iter().map(|cached| cached.view.as_ref()));
   let mut matches = queue
@@ -90,7 +93,7 @@ fn of_item(item: &NowPlaying) -> TrackInfo {
     album_id: item.album_id.clone(),
     artist_refs: item.artist_refs.clone(),
     is_playable: true,
-    is_local: false,
+    is_local: item.uri.as_deref().is_some_and(is_local_uri),
     track_number: 0,
     explicit: false,
     image_url: item.image_url.clone(),
@@ -123,14 +126,11 @@ pub fn context_cover(view: &Snapshot) -> Option<&str> {
     })
 }
 
-/// What dragging the cover or the title carries: the playing track (a Spotify track: an episode
-/// cannot go into a playlist).
+/// What dragging the cover or the title carries: the playing track, when a playlist may take it
+/// (`model::can_join_playlist`: an episode cannot go into a playlist, nor today a local song).
 pub fn tracks(view: &Snapshot) -> Option<dnd::Tracks> {
   let item = view.playback.item.as_ref()?;
-  let uri = item
-    .uri
-    .as_deref()
-    .filter(|uri| uri.starts_with("spotify:track:"))?;
+  let uri = item.uri.as_deref().filter(|uri| can_join_playlist(uri))?;
   Some(dnd::Tracks::one(
     uri,
     &item.title,
@@ -162,7 +162,9 @@ pub struct PlayingFrom {
 /// named from the library, else from the name the engine published. `None` when there is no
 /// context or no name for it.
 pub fn playing_from(view: &Snapshot) -> Option<PlayingFrom> {
-  let uri = view.playback.context_uri.as_deref()?;
+  let Some(uri) = view.playback.context_uri.as_deref() else {
+    return local_files_context(view);
+  };
   let library = &view.library;
   let label = view
     .playback
@@ -193,6 +195,20 @@ pub fn playing_from(view: &Snapshot) -> Option<PlayingFrom> {
     "user" if uri.ends_with(":collection") => liked(),
     _ => None,
   }?;
+  Some(PlayingFrom {
+    name: card.name.clone(),
+    card,
+  })
+}
+
+/// A song file plays from the Local files list (the engine has no context for it): the line
+/// names that list and opens its page.
+fn local_files_context(view: &Snapshot) -> Option<PlayingFrom> {
+  let playing = view.playback.item.as_ref()?.uri.as_deref()?;
+  if !is_local_uri(playing) {
+    return None;
+  }
+  let card = named(CardKind::Playlist, LOCAL_URI, Some("Local files"))?;
   Some(PlayingFrom {
     name: card.name.clone(),
     card,

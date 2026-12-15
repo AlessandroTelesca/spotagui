@@ -26,6 +26,37 @@ pub enum Phase {
   Failed(String),
 }
 
+/// The key of the Local files page (`CollectionView.key`).
+pub const LOCAL_KEY: &str = "local";
+
+/// The engine setting that holds the music folder (`behavior.local_music_path`), shared with the
+/// terminal app; `Action::SetSetting` addresses it by this id.
+pub const LOCAL_FOLDER: &str = "behavior.local_music_path";
+
+/// Whether `uri` names a song file on this computer (the Local files list's songs).
+pub fn is_local_uri(uri: &str) -> bool {
+  uri.starts_with("file:")
+}
+
+/// The prefix of the key the cover cache reads a local song's embedded picture by.
+pub const LOCAL_COVER_PREFIX: &str = "localcover:";
+
+/// The key to put where the window expects an image URL for the local song `uri`: the prefix and
+/// the song's exact `file://` URI (`localcover:file:///music/a%20b.mp3`). The cover cache reads
+/// the picture inside the file and treats a song without one as a miss. `None` for any other URI.
+pub fn local_cover_key(uri: &str) -> Option<String> {
+  is_local_uri(uri).then(|| format!("{LOCAL_COVER_PREFIX}{uri}"))
+}
+
+/// The one rule for whether a song may be added to a Spotify playlist: the "Add to playlist"
+/// entries and buttons, the row drag, the playlist picker's rows and what a copy takes all ask
+/// here. Today only a Spotify track may. A local song is a file on this computer, which a Spotify
+/// playlist cannot hold; the task that lets the user add local songs to their own playlists
+/// changes this function and nothing else.
+pub fn can_join_playlist(uri: &str) -> bool {
+  uri.starts_with("spotify:track:")
+}
+
 /// The item that is playing (or paused), flattened to strings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NowPlaying {
@@ -134,7 +165,10 @@ impl TrackRow {
     TrackRow {
       title: track.name.clone(),
       artists: track.artists.join(", "),
-      image_url: track.image_url.clone(),
+      image_url: track
+        .image_url
+        .clone()
+        .or_else(|| track.uri.as_deref().and_then(local_cover_key)),
       uri: track.uri.clone(),
       track: Some(track.clone()),
     }
@@ -432,6 +466,8 @@ pub enum Kind {
   Artist,
   Liked,
   Podcast,
+  /// The Local files list: every song under the music folder (`runtime/local_library.rs`).
+  Local,
 }
 
 /// One collection page's content: the header facts and the rows, built from the engine's state
@@ -545,7 +581,8 @@ impl CollectionView {
       Kind::Album => Some(format!("spotify:album:{}", self.key)),
       Kind::Artist => Some(format!("spotify:artist:{}", self.key)),
       Kind::Podcast => Some(format!("spotify:show:{}", self.key)),
-      Kind::Liked => None,
+      // The songs are files, not a Spotify context: the page plays them by URI.
+      Kind::Liked | Kind::Local => None,
     }
   }
 }
@@ -559,6 +596,8 @@ pub struct Collections {
   pub artist: Option<Arc<CollectionView>>,
   pub podcast: Option<Arc<CollectionView>>,
   pub liked: Option<Arc<CollectionView>>,
+  /// The Local files list. Written by `runtime/local_library.rs`, not by the `Publisher`.
+  pub local: Option<Arc<CollectionView>>,
 }
 
 impl Collections {
@@ -569,6 +608,7 @@ impl Collections {
       Kind::Artist => self.artist.as_ref(),
       Kind::Podcast => self.podcast.as_ref(),
       Kind::Liked => self.liked.as_ref(),
+      Kind::Local => self.local.as_ref(),
     }
   }
 
@@ -579,6 +619,7 @@ impl Collections {
       Kind::Artist => &mut self.artist,
       Kind::Podcast => &mut self.podcast,
       Kind::Liked => &mut self.liked,
+      Kind::Local => &mut self.local,
     }
   }
 }
@@ -965,6 +1006,63 @@ impl Stale {
   }
 }
 
+/// How the scan of the music folder stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalState {
+  /// No folder is set.
+  NoFolder,
+  /// Looking for songs and reading their tags; `total` is 0 until the folder walk is done.
+  Scanning { done: usize, total: usize },
+  /// The list is complete.
+  Ready,
+  /// The folder does not exist or cannot be read.
+  Missing,
+  /// The folder holds no song.
+  Empty,
+}
+
+/// The Local files list's state and the folder it was made from (the list itself is the
+/// `Collections.local` view). Published by `runtime/local_library.rs`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalStatus {
+  /// The folder as typed in Preferences (empty when none is set).
+  pub folder: String,
+  pub state: LocalState,
+  /// How many songs the list holds.
+  pub songs: usize,
+}
+
+impl Default for LocalStatus {
+  /// Before the engine's first scan has answered.
+  fn default() -> Self {
+    LocalStatus {
+      folder: String::new(),
+      state: LocalState::Scanning { done: 0, total: 0 },
+      songs: 0,
+    }
+  }
+}
+
+impl LocalStatus {
+  /// One line for a card or a row: "Scanning…", "1,204 songs", "Folder not found" and so on.
+  pub fn line(&self) -> String {
+    match self.state {
+      LocalState::NoFolder => "No music folder set".to_owned(),
+      LocalState::Scanning { done, total } if total > 0 => {
+        format!("Reading {done} of {total} songs…")
+      }
+      LocalState::Scanning { .. } => "Scanning…".to_owned(),
+      LocalState::Ready => super::catalogue::count_label(self.songs as u32, "song", "songs"),
+      LocalState::Missing => "Folder not found".to_owned(),
+      LocalState::Empty => "No songs found".to_owned(),
+    }
+  }
+
+  pub fn is_scanning(&self) -> bool {
+    matches!(self.state, LocalState::Scanning { .. })
+  }
+}
+
 /// How far a Smart DJ analysis run has got (the engine's `FeaturesProgress`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnalysisProgress {
@@ -1024,6 +1122,8 @@ pub struct Snapshot {
   pub info: Arc<InfoView>,
   /// Smart DJ: the button and the Queue tab's label.
   pub smart_dj: Arc<super::smartdj::DjView>,
+  /// The Local files list's scan state (its songs are `collections.local`).
+  pub local: Arc<LocalStatus>,
   pub position: Position,
   pub stale: Stale,
 }
@@ -1052,6 +1152,7 @@ impl Default for Snapshot {
       onboarding: Arc::default(),
       info: Arc::default(),
       smart_dj: Arc::default(),
+      local: Arc::default(),
       position: Position::new(0, Instant::now()),
       stale: Stale::default(),
     }

@@ -806,9 +806,9 @@ impl Publisher {
       // complete, not after each of its pages: a long playlist would be encoded dozens of times.
       let opening = current.slot(kind).is_none_or(|held| held.key != view.key);
       if opening || !view.has_more {
-        self
-          .pages
-          .store(&collections::page_key(view.kind, &view.key), &view);
+        if let Some(key) = collections::page_key(view.kind, &view.key) {
+          self.pages.store(&key, &view);
+        }
       }
       *next
         .get_or_insert_with(|| (*current).clone())
@@ -937,6 +937,12 @@ fn playback_view(
   });
   if let Some(item) = item.as_mut() {
     show_known(item, reported.as_deref(), |uri| known_track(app, uri));
+    // A song file has no picture URL: its cover is read from the file (see `local_cover_key`).
+    if item.image_url.is_none() {
+      item.image_url = item.uri.as_deref().and_then(super::model::local_cover_key);
+    }
+    // The engine joins a song's artists into one string: none is an empty one, not no artist.
+    item.artists.retain(|artist| !artist.trim().is_empty());
   }
   PlaybackView {
     item,

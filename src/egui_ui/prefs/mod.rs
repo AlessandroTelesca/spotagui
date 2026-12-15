@@ -9,6 +9,7 @@ pub mod audio;
 pub mod colour;
 mod dropdown;
 mod modal;
+mod music;
 
 use super::keys::Cmd;
 use super::link::Command;
@@ -39,6 +40,8 @@ pub struct State {
   pub open: bool,
   /// What is typed into the Soloist key field; dropped when the sheet closes.
   pub soloist: soloist::State,
+  /// The music folder being typed (the Library tab); dropped when the sheet closes.
+  folder: music::Folder,
   /// No engine: the cache sizes are made up instead of measured.
   pub demo: bool,
   /// spotagui's own caches: where they are and their caps. Set once at start.
@@ -84,6 +87,7 @@ impl State {
   pub fn close(&mut self, ctx: &Context) {
     self.open = false;
     self.soloist = soloist::State::default();
+    self.folder = music::Folder::default();
     ctx.request_repaint();
   }
 
@@ -95,9 +99,10 @@ impl State {
     }
   }
 
-  /// The Soloist key field is being edited, so Escape must only leave the field.
+  /// The Soloist key field or the music folder's path field is being edited, so Escape must only
+  /// leave the field.
   pub fn editing(&self) -> bool {
-    self.open && self.soloist.editing()
+    self.open && (self.soloist.editing() || self.folder.editing())
   }
 }
 
@@ -438,7 +443,10 @@ fn tab_content(
       lyrics_row(ui, palette, env, &mut out.commands);
       scroll_row(ui, palette, &mut out.commands);
     }
-    Tab::Library => folders_row(ui, palette, env, &mut out.commands),
+    Tab::Library => {
+      music::rows(ui, view, state, palette, out);
+      folders_row(ui, palette, env, &mut out.commands);
+    }
     Tab::Keyboard => {
       let width = prefs::pill_width(ui, "Show cheat sheet");
       prefs::row(

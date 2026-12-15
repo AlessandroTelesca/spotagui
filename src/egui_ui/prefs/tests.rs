@@ -199,6 +199,9 @@ fn placement(view: &Snapshot) -> Vec<(String, Tab)> {
     ("Glow style".into(), Tab::Appearance),
     ("Lyrics timing".into(), Tab::Appearance),
     ("Scroll speed".into(), Tab::Appearance),
+    ("Music folder".into(), Tab::Library),
+    ("Folder path".into(), Tab::Library),
+    ("Rescan the folder".into(), Tab::Library),
     ("Folders first".into(), Tab::Library),
     ("Keyboard shortcuts".into(), Tab::Keyboard),
     ("Covers".into(), Tab::Advanced),
@@ -1085,4 +1088,89 @@ fn opening_on_a_tab_goes_there_whichever_tab_was_used_last() {
   state.open_on(&ctx, Tab::Playback);
   assert!(state.open);
   assert_eq!(state.tab, Tab::Playback);
+}
+
+/// The Library tab on its own, with the Local files scan in `scenario` (`offline::seed_local`).
+fn library_tab(scenario: &str) -> Harness {
+  let mut view = snapshot(&[]);
+  offline::seed_local(&mut view, scenario);
+  let mut h = Harness::modal(view, WINDOW);
+  h.state.tab = Tab::Library;
+  h.settle();
+  h
+}
+
+#[test]
+fn the_library_tab_shows_the_music_folder_what_the_scan_found_and_a_rescan_button() {
+  let mut h = library_tab("ready");
+  for wanted in [
+    "Music folder",
+    "Folder path",
+    "Rescan the folder",
+    "Folders first",
+  ] {
+    assert!(h.has(wanted), "missing {wanted:?} in {:?}", h.texts);
+  }
+  assert!(h.has("120 songs"), "{:?}", h.texts);
+  assert!(
+    h.has("/demo/Music"),
+    "the field shows the held folder: {:?}",
+    h.texts
+  );
+  let at = h.text("Rescan").unwrap().center();
+  assert_eq!(
+    h.click(at),
+    vec![Command::Load(crate::egui_ui::link::Load::LocalFiles)]
+  );
+}
+
+#[test]
+fn each_state_of_the_scan_has_its_words_and_rescan_waits_while_it_runs() {
+  for (scenario, words) in [
+    ("missing", "Folder not found"),
+    ("empty", "No songs found"),
+    ("nofolder", "No music folder set"),
+  ] {
+    let h = library_tab(scenario);
+    assert!(h.has(words), "{scenario}: {:?}", h.texts);
+  }
+  let mut h = library_tab("scanning");
+  assert!(h.has("Reading 40 of 120 songs…"), "{:?}", h.texts);
+  let at = h.text("Rescan").unwrap().center();
+  assert!(h.click(at).is_empty(), "no second scan while one runs");
+}
+
+#[test]
+fn save_sends_the_typed_folder_and_the_field_goes_back_to_the_held_one() {
+  let mut h = library_tab("ready");
+  h.state.folder = music::Folder::typed("/other/Music");
+  h.settle();
+  let at = h.text("Save").unwrap().center();
+  let sent = h.click(at);
+  assert_eq!(
+    sent,
+    super::music::save_command("/other/Music", None)
+      .into_iter()
+      .collect::<Vec<_>>()
+  );
+  h.settle();
+  assert!(
+    h.has("/demo/Music"),
+    "the typed text is dropped once sent: {:?}",
+    h.texts
+  );
+}
+
+#[test]
+fn closing_the_sheet_drops_a_typed_folder() {
+  let mut h = library_tab("ready");
+  h.state.folder = music::Folder::typed("/half/typed");
+  h.state.close(&h.ctx);
+  h.state.open(&h.ctx);
+  h.settle();
+  assert!(
+    h.has("/demo/Music") && !h.has("/half/typed"),
+    "{:?}",
+    h.texts
+  );
 }

@@ -57,14 +57,14 @@ impl Tracks {
     }
   }
 
-  /// The Spotify tracks among `rows` (URI, title, cover), in the order given: one track is
+  /// The tracks a playlist may take (`model::can_join_playlist`) among `rows` (URI, title, cover), in the order given: one track is
   /// named, several are "N tracks"; the cover is the first one's. None when no row is a track.
   pub fn of_rows<'a>(
     rows: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
   ) -> Option<Tracks> {
     let mut tracks: Option<Tracks> = None;
     for (uri, title, image) in rows {
-      if !uri.starts_with("spotify:track:") {
+      if !crate::egui_ui::model::can_join_playlist(uri) {
         continue;
       }
       match &mut tracks {
@@ -402,6 +402,12 @@ mod tests {
     assert_eq!(tracks.image_url.as_deref(), Some("img-a"));
     assert_eq!(tracks.ghost_text(), "2 tracks");
     assert_eq!(Tracks::of_rows([("local:file", "Local", None)]), None);
+    // A song file of the Local files list is no drag payload either: a Spotify playlist cannot
+    // take it (the rule is `model::can_join_playlist`).
+    assert_eq!(
+      Tracks::of_rows([("file:///music/a.mp3", "Local", None)]),
+      None
+    );
   }
 
   #[test]

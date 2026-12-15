@@ -266,15 +266,17 @@ pub fn liked_view(app: &App) -> Option<CollectionView> {
   })
 }
 
-/// The page snapshot a collection is saved under.
-pub fn page_key(kind: Kind, key: &str) -> PageKey {
-  match kind {
+/// The page snapshot a collection is saved under; none for the Local files list, which is read
+/// again from the folder at every start instead (`runtime/local_library.rs`).
+pub fn page_key(kind: Kind, key: &str) -> Option<PageKey> {
+  Some(match kind {
     Kind::Playlist => PageKey::Playlist(key.to_owned()),
     Kind::Album => PageKey::Album(key.to_owned()),
     Kind::Artist => PageKey::Artist(key.to_owned()),
     Kind::Podcast => PageKey::Podcast(key.to_owned()),
     Kind::Liked => PageKey::Liked,
-  }
+    Kind::Local => return None,
+  })
 }
 
 /// The ids among `tracks` that the engine counts as liked.
