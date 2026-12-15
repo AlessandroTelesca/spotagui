@@ -203,6 +203,7 @@ pub fn start_unit_at_close(had_own_child: bool, enabled: bool) -> bool {
 
 /// The start of `--soloist-service`: run, or leave with a reason (exit code 0, so the unit does
 /// not restart).
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
 pub fn service_verdict(
   engine_is_soloist: bool,
   binary_exists: bool,
@@ -222,6 +223,7 @@ pub fn service_verdict(
 // ---- the events file ----
 
 /// A line of Soloist's output for the events file: only one that means something, redacted.
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
 pub fn event_line(line: &str, key: &str) -> Option<String> {
   logline::parse_line(line)?;
   Some(logline::redact(line, key))
@@ -395,6 +397,7 @@ pub fn pid_alive(pid: u32) -> bool {
 
 /// Run Soloist as the service's only child until it exits or `shutdown` resolves; returns the
 /// exit code. Writes the events file (truncated first) and never `.spotatui-child.pid`.
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
 pub async fn run_child(config: &Config, shutdown: impl std::future::Future<Output = ()>) -> i32 {
   use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
   if let Err(error) = std::fs::create_dir_all(&config.data_dir)
@@ -475,6 +478,7 @@ pub async fn run_child(config: &Config, shutdown: impl std::future::Future<Outpu
 }
 
 /// Load the config the way the window does, then run Soloist. The process exit code.
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
 #[cfg(unix)]
 pub fn run_soloist_service() -> i32 {
   use crate::core::user_config::{PlaybackEngine, UserConfig};

@@ -1882,7 +1882,15 @@ mod tests {
     publisher.publish(&app, Instant::now());
     let first = shared.snapshot().settings;
     assert!(first.has_soloist);
-    assert_eq!(first.rows.len(), 5);
+    // The at-login row is there only where a systemd user manager runs.
+    assert_eq!(
+      first
+        .rows
+        .iter()
+        .filter(|row| row.id != "behavior.soloist_at_login")
+        .count(),
+      5
+    );
     // A status-only change rebuilds the view, finds it equal and keeps the same `Arc`.
     let mut app = app;
     app.set_status_message("hello", 5);

@@ -457,6 +457,7 @@ async fn clear_orphan(config: &Config) {
   tokio::time::sleep(Duration::from_secs(2)).await;
 }
 
+#[cfg_attr(not(feature = "spotagui"), allow(dead_code))]
 pub(super) async fn terminate_child(child: &mut Child) {
   terminate(child).await;
 }
